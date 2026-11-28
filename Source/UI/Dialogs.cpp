@@ -747,7 +747,7 @@ public:
         for (auto& t : edit.allTracks())
             for (auto& l : t->automation)
                 if (l.isKnown() && ! l.points.empty() && ! l.on)
-                    off.add (t->name + " " + edit.laneName (l.target).toLowerCase());
+                    off.add (t->name + " " + (l.target.kind == AutoKind::param ? edit.laneName (*t, l.target) : edit.laneName (l.target).toLowerCase()));
         const auto overridden = edit.describeOverridden();
         String text;
         if (overridden.isNotEmpty())

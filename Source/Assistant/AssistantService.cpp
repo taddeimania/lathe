@@ -145,7 +145,7 @@ var Service::callLongTool (const String& name, const var& args, const std::atomi
                     for (auto& t : ctx.edit.allTracks())
                         for (auto& l : t->automation)
                             if (l.isKnown() && ! l.points.empty() && ! l.on)
-                                off.add (t->name + " " + ctx.edit.laneName (l.target).toLowerCase());
+                                off.add (t->name + " " + (l.target.kind == AutoKind::param ? ctx.edit.laneName (*t, l.target) : ctx.edit.laneName (l.target).toLowerCase()));
                     String n;
                     if (const auto o = ctx.edit.describeOverridden(); o.isNotEmpty())
                         n << "Automation overridden (the person moved the control, so it plays as they set it, not as the lane says): " << o << ". ";

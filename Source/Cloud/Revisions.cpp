@@ -430,20 +430,28 @@ Result createCloudSong (Client& client, LocalStore& store, const String& name, c
     away pushes from older apps, so a bandmate who hasn't updated can't push the lanes away. */
 String requiredAppVersion (const var& project)
 {
-    auto has = [] (const var& ch)
+    // 0: none, 1: lanes (0.17.0), 2: plug-in parameter lanes (0.17.1; 0.17.0 keeps them but
+    // drops the plug-ins' tags they go by when it saves).
+    auto need = [] (const var& ch)
     {
+        int n = 0;
         if (auto* lanes = ch["automation"].getArray())
             for (auto& l : *lanes)
-                if (l["points"].size() > 0 || ! StringArray { "volume", "pan", "mute", "send" }.contains (l["target"]["kind"].toString()))
-                    return true;
-        return false;
+            {
+                const auto kind = l["target"]["kind"].toString();
+                if (kind == "param")
+                    n = jmax (n, 2);
+                else if (l["points"].size() > 0 || ! StringArray { "volume", "pan", "mute", "send" }.contains (kind))
+                    n = jmax (n, 1);
+            }
+        return n;
     };
+    int n = need (project["master"]);
     for (auto* key : { "tracks", "returns" })
         if (auto* list = project[key].getArray())
             for (auto& ch : *list)
-                if (has (ch))
-                    return Edit::kAutomationAppVersion;
-    return has (project["master"]) ? String (Edit::kAutomationAppVersion) : String();
+                n = jmax (n, need (ch));
+    return n == 2 ? String (Edit::kParamAutomationAppVersion) : n == 1 ? String (Edit::kAutomationAppVersion) : String();
 }
 
 PushOutcome push (Client& client, LocalStore& store, Snapshot& snap, const String& parent,

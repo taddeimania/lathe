@@ -90,6 +90,14 @@ struct AudioInput
 
 struct PluginSlot
 {
+    /** A permanent tag ("p-" and 16 hex digits), unique on its track: automation lanes find their
+        plug-in by it, so they stay on it when the chain is reordered, and Cloud merges by it.
+        Slots from before tags get one when they're loaded. */
+    String uid = newUid();
+    static String newUid()
+    {
+        return "p-" + String::toHexString (Random::getSystemRandom().nextInt64()).paddedLeft ('0', 16).getLastCharacters (16);
+    }
     PluginDescription description;
     std::unique_ptr<AudioPluginInstance> instance;   // null when the plug-in is missing
     std::atomic<bool> bypassed { false };
@@ -98,6 +106,18 @@ struct PluginSlot
     double preparedRate = 0.0;
     int preparedBlock = 0;
     std::unique_ptr<Component> window;   // editor window; destroyed before the instance
+    /** Parameter lanes overridden by turning the knob (by parameter id): the knob's own value
+        plays until re-enabled. The audio thread reads the flags; the map changes only on the
+        message thread. Not saved, not undone. */
+    std::map<String, std::shared_ptr<std::atomic<bool>>> paramOverrides;
+    /** The flag for a parameter (made the first time). Message thread. */
+    std::shared_ptr<std::atomic<bool>> overrideFlag (const String& paramId)
+    {
+        auto& f = paramOverrides[paramId];
+        if (f == nullptr)
+            f = std::make_shared<std::atomic<bool>> (false);
+        return f;
+    }
 
     ~PluginSlot()   { window.reset(); instance.reset(); }
 
@@ -355,8 +375,27 @@ public:
     float controlValue (const Track&, const AutoTarget&) const;
     /** The send a send lane drives, or null (the return is gone, or the track doesn't send to it). */
     std::shared_ptr<Send> sendFor (const Track&, const AutoTarget&) const;
-    /** "Volume", "Pan", "Mute", "Send to Reverb" (or "Send to a deleted return"). */
+    /** "Volume", "Pan", "Mute", "Send to Reverb" (or "Send to a deleted return"), and for a
+        plug-in's parameter "Poly Synth: Cutoff" (needs the track: "Removed plug-in: Cutoff" if
+        it isn't on it). */
     String laneName (const AutoTarget&) const;
+    String laneName (const Track&, const AutoTarget&) const;
+    /** A value in the lane's units as the control shows it: "-6.0 dB", "25% L", and a plug-in
+        parameter's own text ("2.5 kHz", "Saw"). */
+    String formatLaneValue (const Track&, const AutoTarget&, float value) const;
+    /** The plug-in a parameter lane drives, on its track, or null. */
+    static std::shared_ptr<PluginSlot> pluginFor (const Track&, const AutoTarget&);
+    /** The parameter a lane drives (the plug-in loaded and the parameter there), or null. */
+    static AudioProcessorParameter* parameterFor (const Track&, const AutoTarget&);
+    /** A parameter's id as lanes keep it: a device's parameter id, a VST3's ParamID. */
+    static String parameterId (const AudioProcessorParameter&);
+    /** The lane target for one of a plug-in's parameters (its name and steps filled in). */
+    static AutoTarget parameterTarget (const PluginSlot&, const AudioProcessorParameter&);
+    /** The parameters a lane can drive on a plug-in: automatable, not JUCE's MIDI CC ones. */
+    static std::vector<AudioProcessorParameter*> automatableParameters (const PluginSlot&);
+    /** A plug-in is being taken off a track for good: its lanes go with it (one undo step brings
+        both back). Not for moving it along the chain. */
+    void removePluginLanes (Track&, const PluginSlot&);
     /** Is the lane playing (on, has points) but overridden by a moved control? */
     bool isOverridden (const Track&, const AutoTarget&) const;
     /** The lane drives its control right now: active and not overridden. */
@@ -389,6 +428,8 @@ public:
     int loadedFormat = kFormatVersion;
     /** What Lathe Cloud is told a song with automation needs ("requires"). */
     static constexpr const char* kAutomationAppVersion = "0.17.0";
+    /** ...and one with plug-in parameter lanes. */
+    static constexpr const char* kParamAutomationAppVersion = "0.17.1";
 
     // --- clip editing helpers (all positions in beats)
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */

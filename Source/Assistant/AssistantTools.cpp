@@ -345,10 +345,14 @@ var Tools::automationOf (const Track& t, bool full) const
         if (l.target.kind == AutoKind::send)
             if (auto bus = edit.findTrackByUid (l.target.bus))
                 name = "send to " + bus->name;
+        if (l.target.kind == AutoKind::param)
+            name = "plugin:" + edit.laneName (t, l.target).replace (String::fromUTF8 (" \xe2\x80\xba "), "/");
         const String state = ! l.isKnown() ? "kept, can't play here"
                            : ! l.on ? "off"
                            : edit.isOverridden (t, l.target) ? "overridden (the person moved the control, so it plays as they set it)"
                            : (l.target.kind == AutoKind::send && edit.sendFor (t, l.target) == nullptr) ? "no send to that return"
+                           : (l.target.kind == AutoKind::param && Edit::pluginFor (t, l.target) == nullptr) ? "its plug-in isn't on the track"
+                           : (l.target.kind == AutoKind::param && Edit::parameterFor (t, l.target) == nullptr) ? "its plug-in or parameter is missing here"
                            : "playing";
         if (! l.isKnown())
         {
@@ -378,8 +382,8 @@ var Tools::automationOf (const Track& t, bool full) const
         {
             var po = obj();
             set (po, "bar", rounded (toBar (p.beat), 0.001));
-            set (po, "value", automation::formatValue (l.target.kind, p.value));
-            if (p.shape == AutoShape::step && ! automation::isDiscrete (l.target.kind))
+            set (po, "value", edit.formatLaneValue (t, l.target, p.value));
+            if (p.shape == AutoShape::step && ! automation::isDiscrete (l.target))
                 set (po, "shape", "step");
             else if (p.shape == AutoShape::curve)
             {
@@ -405,8 +409,8 @@ var Tools::automationOf (const Track& t, bool full) const
                 hi = jmax (hi, p.value);
             }
             set (lo, "points_count", (int) pts.size());
-            set (lo, "lowest", automation::formatValue (l.target.kind, lo_));
-            set (lo, "highest", automation::formatValue (l.target.kind, hi));
+            set (lo, "lowest", edit.formatLaneValue (t, l.target, lo_));
+            set (lo, "highest", edit.formatLaneValue (t, l.target, hi));
             Array<var> ends { pointVar (pts.front()), pointVar (pts.back()) };
             set (lo, "first_and_last_points", ends);
             set (lo, "note", "Over 64 points, so they aren't all listed. set_automation with from_bar and to_bar replaces part of it.");
@@ -1433,6 +1437,10 @@ std::shared_ptr<PluginSlot> findPluginOn (Track& t, const var& key, String& erro
     return {};
 }
 
+// Defined with the plug-in settings tools, below.
+AudioProcessorParameter* findParam (AudioPluginInstance& instance, const var& key, String& error);
+std::optional<float> parseValue (AudioProcessorParameter& p, const var& value, String& error, String& note);
+
 int pluginRole (const PluginSlot& s, const String& catalogKind)
 {
     // 0 = generator, 1 = instrument, 2 = effect
@@ -1654,6 +1662,7 @@ var Tools::editSession (const var& args, String& status)
             {
                 slot->window.reset();
                 removePluginSlot (*t, slot);
+                edit.removePluginLanes (*t, *slot);
                 return "Removed " + slot->getName() + " from " + quoted (t->name);
             }
             if (action == "move_plugin")
@@ -2091,11 +2100,47 @@ var Tools::editSession (const var& args, String& status)
             if (t == nullptr) return {};
             const bool clearing = action == "clear_automation";
 
-            // Which lane: volume, pan, mute, or a send (with "return", or "send:Verb").
+            // Which lane: volume, pan, mute, a send (with "return", or "send:Verb"), or a plug-in's
+            // parameter ("plugin" with "plugin" and "param", or "plugin:Poly Synth/Cutoff").
             auto laneArg = c.getProperty ("lane", {}).toString().trim();
             std::optional<AutoTarget> target;
             String retName = c.getProperty ("return", {}).toString().trim();
-            if (laneArg.startsWithIgnoreCase ("send"))
+            AudioProcessorParameter* param = nullptr;
+            if (laneArg.startsWithIgnoreCase ("plugin") || laneArg.startsWithIgnoreCase ("param")
+                || (laneArg.isEmpty() && hasKey (c, "param")))
+            {
+                var pluginKey = c.getProperty ("plugin", {}), paramKey = c.getProperty ("param", {});
+                if (const auto rest = laneArg.fromFirstOccurrenceOf (":", false, false).trim(); rest.isNotEmpty())
+                {
+                    pluginKey = rest.upToLastOccurrenceOf ("/", false, false).trim();
+                    paramKey = rest.fromLastOccurrenceOf ("/", false, false).trim();
+                    if (! rest.contains ("/")) { error = "write a plug-in lane as \"plugin:Poly Synth/Cutoff\" (or give \"plugin\" and \"param\")."; return {}; }
+                }
+                if (pluginKey.toString().trim().isEmpty() || paramKey.toString().trim().isEmpty())
+                {
+                    error = "a plug-in lane needs \"plugin\" (its name or position on the track) and \"param\" (as get_plugin_params lists it).";
+                    return {};
+                }
+                auto slot = findPluginOn (*t, pluginKey, error);
+                if (slot == nullptr) return {};
+                if (slot->instance == nullptr)
+                {
+                    // Not installed here: its lanes can still be cleared, by the name they remember.
+                    for (auto& l : t->automation)
+                        if (l.target.kind == AutoKind::param && l.target.plugin == slot->uid
+                            && (l.target.param == paramKey.toString() || l.target.name.equalsIgnoreCase (paramKey.toString().trim())))
+                            target = l.target;
+                    if (! target || ! clearing) { error = slot->getName() + " isn't installed on this computer, so its parameters can't be automated here."; return {}; }
+                }
+                else
+                {
+                    param = findParam (*slot->instance, paramKey, error);
+                    if (param == nullptr) return {};
+                    if (! param->isAutomatable()) { error = quoted (param->getName (64).trim()) + " on " + slot->getName() + " can't be automated."; return {}; }
+                    target = Edit::parameterTarget (*slot, *param);
+                }
+            }
+            else if (laneArg.startsWithIgnoreCase ("send"))
             {
                 const auto rest = laneArg.fromFirstOccurrenceOf (":", false, false).trim();
                 const auto rest2 = laneArg.substring (4).trim().trimCharactersAtStart (" ").fromFirstOccurrenceOf ("to ", false, true).trim();
@@ -2115,7 +2160,7 @@ var Tools::editSession (const var& args, String& status)
             else if (laneArg.equalsIgnoreCase ("pan"))  target = AutoTarget::pan();
             else if (laneArg.equalsIgnoreCase ("mute")) target = AutoTarget::mute();
             else if (laneArg.isEmpty() && clearing) {}
-            else { error = "\"lane\" is \"volume\", \"pan\", \"mute\" or \"send\" (with \"return\")."; return {}; }
+            else { error = "\"lane\" is \"volume\", \"pan\", \"mute\", \"send\" (with \"return\") or \"plugin\" (with \"plugin\" and \"param\")."; return {}; }
             if (target && target->kind == AutoKind::mute && t->isMaster()) { error = "the master has no mute lane."; return {}; }
 
             const bool ranged = hasKey (c, "from_bar") || hasKey (c, "to_bar");
@@ -2138,13 +2183,32 @@ var Tools::editSession (const var& args, String& status)
                 for (auto& l : t->automation)
                     if (l.isKnown() && (! target || l.target == *target))
                         edit.reenableAutomation (t.get(), &l.target);
-                if (n == 0) { error = quoted (t->name) + " has no " + (target ? edit.laneName (*target).toLowerCase() + " " : String()) + "automation to clear."; return {}; }
-                return "Cleared " + (target ? edit.laneName (*target).toLowerCase() + " automation" : String ("automation")) + " on " + quoted (t->name) + span;
+                auto laneWords = [&] { return target->kind == AutoKind::param ? edit.laneName (*t, *target) : edit.laneName (*target).toLowerCase(); };
+                if (n == 0) { error = quoted (t->name) + " has no " + (target ? laneWords() + " " : String()) + "automation to clear."; return {}; }
+                return "Cleared " + (target ? laneWords() + " automation" : String ("automation")) + " on " + quoted (t->name) + span;
             }
 
             const auto kind = target->kind;
+            String valueError;
             auto valueOf = [&] (const var& v, float& out) -> bool
             {
+                if (param != nullptr)
+                {
+                    // In the parameter's own units, as set_plugin_params takes them ("2.5 kHz",
+                    // 40, "Saw", on/off), or "25%" of the knob's travel.
+                    const auto text = v.toString().trim();
+                    if (v.isString() && text.endsWith ("%") && ! param->getLabel().contains ("%")
+                        && ! param->getCurrentValueAsText().contains ("%"))
+                        return automation::parseValue (AutoKind::param, text, out);
+                    String note;
+                    valueError.clear();
+                    if (auto n = parseValue (*param, v, valueError, note))
+                    {
+                        out = automation::clampValue (*target, *n);
+                        return true;
+                    }
+                    return false;
+                }
                 if (v.isBool()) { out = (bool) v ? 1.0f : 0.0f; return kind == AutoKind::mute; }
                 if (v.isInt() || v.isInt64() || v.isDouble())
                 {
@@ -2166,7 +2230,8 @@ var Tools::editSession (const var& args, String& status)
                 else return false;
                 return true;
             };
-            const String units = kind == AutoKind::pan ? "-1 (left) to 1 (right), or \"30% L\", \"C\""
+            const String units = kind == AutoKind::param ? "in the parameter's own units, as get_plugin_params shows them (a number, \"2.5 kHz\", a choice's name, on/off), or \"25%\" of the knob's travel"
+                               : kind == AutoKind::pan ? "-1 (left) to 1 (right), or \"30% L\", \"C\""
                                : kind == AutoKind::mute ? "\"muted\" or \"on\" (true/false)"
                                                         : "dB, -70 (or \"-inf\") to +6";
 
@@ -2179,7 +2244,7 @@ var Tools::editSession (const var& args, String& status)
                     if (bar < 1.0) { error = "each point needs a \"bar\", 1 or more (17.5 is halfway through bar 17)."; return {}; }
                     AutoPoint pt;
                     pt.beat = toBeats (bar);
-                    if (! valueOf (p.getProperty ("value", {}), pt.value)) { error = "a point's \"value\" is " + units + "."; return {}; }
+                    if (! valueOf (p.getProperty ("value", {}), pt.value)) { error = valueError.isNotEmpty() ? valueError : "a point's \"value\" is " + units + "."; return {}; }
                     if (! shapeOf (p, pt)) { error = "\"shape\" is \"straight\" (the default), \"curve\" (with \"bend\", -1 to 1) or \"step\"."; return {}; }
                     if (ranged && (pt.beat < from - 1.0e-6 || (to >= 0.0 && pt.beat > to + 1.0e-6)))
                     {
@@ -2205,12 +2270,12 @@ var Tools::editSession (const var& args, String& status)
             {
                 if (! hasKey (c, "from_bar") || ! hasKey (c, "to_bar") || to <= from) { error = "a ramp needs from_bar and to_bar (after it)."; return {}; }
                 float a = 0.0f, b = 0.0f;
-                if (! valueOf (c["start"], a) || ! valueOf (c["end"], b)) { error = "\"start\" and \"end\" are " + units + "."; return {}; }
+                if (! valueOf (c["start"], a) || ! valueOf (c["end"], b)) { error = valueError.isNotEmpty() ? valueError : "\"start\" and \"end\" are " + units + "."; return {}; }
                 AutoPoint shape;
                 if (! shapeOf (c, shape)) { error = "\"shape\" is \"straight\", \"curve\" (with \"bend\") or \"step\"."; return {}; }
                 automation::ramp (lane, from, to, a, b, shape.shape, shape.tension);
-                what = edit.laneName (*target) + " on " + quoted (t->name) + " ramps " + automation::formatValue (kind, a) + " to "
-                       + automation::formatValue (kind, b) + " over bars " + barText (from) + " to " + barText (to);
+                what = edit.laneName (*t, *target) + " on " + quoted (t->name) + " ramps " + edit.formatLaneValue (*t, *target, a) + " to "
+                       + edit.formatLaneValue (*t, *target, b) + " over bars " + barText (from) + " to " + barText (to);
             }
             else
             {
@@ -2220,12 +2285,13 @@ var Tools::editSession (const var& args, String& status)
                     lane.points = list;
                     automation::sort (lane);
                 }
-                what = edit.laneName (*target) + " automation on " + quoted (t->name) + ": " + String ((int) list.size())
+                what = edit.laneName (*t, *target) + " automation on " + quoted (t->name) + ": " + String ((int) list.size())
                        + (list.size() == 1 ? " point" : " points") + span;
             }
             edit.reenableAutomation (t.get(), &*target);
             if (! hadLane)
-                what << " (before its first point it holds there; the control's own value is kept for when the lane is off)";
+                what << (kind == AutoKind::param ? " (before its first point it holds there; with the lane off, the knob stays where the lane left it)"
+                                                 : " (before its first point it holds there; the control's own value is kept for when the lane is off)");
             if (wasOverridden)
                 what << ". The person had moved that control, overriding the lane; it plays the lane again now";
             if (! lane.on)
@@ -2422,6 +2488,24 @@ std::optional<float> parseValue (AudioProcessorParameter& p, const var& value, S
         if (ranged != nullptr && text.endsWithChar ('%') && ranged->getNormalisableRange().end <= 1.0f)
             return ranged->convertTo0to1 (jlimit (ranged->getNormalisableRange().start, ranged->getNormalisableRange().end,
                                                   text.dropLastCharacters (1).trim().getFloatValue() / 100.0f));
+        // Lathe's own knobs read only a plain number from text, so units are worked out here:
+        // "2.5 kHz" is 2500 on a control in Hz, "1.2 s" is 1200 on one in milliseconds.
+        if (ranged != nullptr && dynamic_cast<AudioParameterFloat*> (&p) != nullptr)
+        {
+            const auto lower = text.toLowerCase().removeCharacters (" ");
+            double x = lower.getDoubleValue();
+            const auto unitsOf = [&] (float v) { return ranged->getText (ranged->convertTo0to1 (v), 32).toLowerCase(); };
+            const bool inMs = unitsOf (ranged->getNormalisableRange().start).contains ("ms");
+            if (lower.endsWith ("khz") || (lower.endsWith ("k") && ! lower.endsWith ("db")))
+                x *= 1000.0;
+            else if (inMs && lower.endsWith ("s") && ! lower.endsWith ("ms"))
+                x *= 1000.0;
+            const auto& r = ranged->getNormalisableRange();
+            const auto clamped = jlimit ((double) r.start, (double) r.end, x);
+            if (clamped != x)
+                note = text + " is outside the knob's range, so it's " + ranged->getText (ranged->convertTo0to1 ((float) clamped), 32);
+            return ranged->convertTo0to1 ((float) clamped);
+        }
         return jlimit (0.0f, 1.0f, p.getValueForText (text));
     }
 
@@ -2489,6 +2573,8 @@ var Tools::getPluginParams (const var& args) const
                 set (o, "unit", p.getLabel().trim());
         }
         set (o, "default", paramText (p, p.getDefaultValue()));
+        if (const auto* lane = Edit::findLane (*t, Edit::parameterTarget (*slot, p)); lane != nullptr && ! lane->points.empty())
+            set (o, "automation", ! lane->on ? "a lane, off" : edit.isOverridden (*t, lane->target) ? "a lane, overridden" : "a lane plays it (value is where it is now)");
         list.add (o);
     }
 
@@ -2547,12 +2633,18 @@ var Tools::setPluginParams (const var& args, String& status)
     {
         auto& p = *step.param;
         const auto before = currentText (p);
+        const auto target = Edit::parameterTarget (*slot, p);
+        const bool wasAutomated = edit.isAutomated (*t, target);
         p.beginChangeGesture();
         p.setValueNotifyingHost (step.value);
         p.endChangeGesture();
+        if (wasAutomated)
+            edit.overrideAutomation (*t, target);   // as turning the knob does
         String line = p.getName (64).trim() + ": " + before + " -> " + currentText (p);
         if (step.note.isNotEmpty())
             line << " (" << step.note << ")";
+        if (wasAutomated)
+            line << " (it has an automation lane: that's overridden now, so this value plays; set_automation on it plays the lane again)";
         done.add (line);
     }
     edit.markDirty();

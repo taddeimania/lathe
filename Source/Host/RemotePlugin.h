@@ -36,6 +36,11 @@ public:
     /** Told (on the message thread) when the host goes away. */
     std::function<void()> onStopped;
 
+    /** Automation (audio thread, the thread that calls processBlock, just before it): the
+        parameter goes to `value` (normalised) at that sample of the next block. Doesn't allocate;
+        the changes ride in the shared block, and the host splits the plug-in's pass at them. */
+    void queueParameter (int index, float value, int sampleOffset) noexcept;
+
     /** Opens or closes the plug-in's own window (in the host). */
     void showWindow();
     void hideWindow();
@@ -75,6 +80,9 @@ private:
     std::atomic<bool> stopped { false };
     std::atomic<bool> offline { false };
     uint32_t lastSeq = 0;      // audio thread
+    struct PendingParam { int index; int offset; float value; };
+    std::array<PendingParam, 1024> pending {};   // audio thread: for the next processBlock
+    int pendingCount = 0;
     double rate = 48000.0;
     int block = 512;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);

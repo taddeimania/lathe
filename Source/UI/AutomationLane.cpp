@@ -1,5 +1,6 @@
 #include "AutomationLane.h"
 #include "Arrangement.h"
+#include "../Devices/Device.h"
 
 namespace lathe
 {
@@ -16,6 +17,9 @@ float playedValue (const Edit& edit, const Track& t, const AutoTarget& target)
             if (auto s = edit.sendFor (t, target))
                 return s->playedDb.load();
             return kSilenceDb;
+        case AutoKind::param:
+            // The engine sets the parameter itself; its value is what the lane played.
+            return edit.controlValue (t, target);
         default: return 0.0f;
     }
 }
@@ -41,7 +45,7 @@ bool takeOver (AppContext& ctx, Track& t, const AutoTarget& target)
             if (auto s = ctx.edit.sendFor (t, target))
                 s->levelDb = v;
             break;
-        default: break;
+        default: break;   // a parameter keeps the value the lane left it at
     }
     return ctx.edit.overrideAutomation (t, target);
 }
@@ -168,12 +172,61 @@ void hideLane (Edit& edit, Track& t, const AutoTarget& target)
     edit.automationChanged();
 }
 
+void installDeviceHooks (AppContext& ctx)
+{
+    // The track, plug-in and lane target a device's parameter is, if it's in the song.
+    auto find = [&ctx] (devices::Device& device, const String& paramId, std::shared_ptr<Track>& track, AutoTarget& target)
+    {
+        for (auto& t : ctx.edit.allTracks())
+            for (auto& slot : t->plugins)
+                if (slot->instance.get() == &device)
+                    for (auto* p : slot->instance->getParameters())
+                        if (Edit::parameterId (*p) == paramId)
+                        {
+                            track = t;
+                            target = Edit::parameterTarget (*slot, *p);
+                            return true;
+                        }
+        return false;
+    };
+    auto& hooks = devices::automationHooks();
+    hooks.state = [&ctx, find] (devices::Device& d, const String& id)
+    {
+        std::shared_ptr<Track> t;
+        AutoTarget target;
+        if (! find (d, id, t, target))
+            return 0;
+        const auto* lane = Edit::findLane (*t, target);
+        if (lane == nullptr || lane->points.empty())
+            return 0;
+        return ! lane->on ? 3 : ctx.edit.isOverridden (*t, target) ? 2 : 1;
+    };
+    hooks.clicked = [&ctx, find] (devices::Device& d, const String& id, bool wasOverridden)
+    {
+        std::shared_ptr<Track> t;
+        AutoTarget target;
+        if (! find (d, id, t, target))
+            return;
+        ctx.edit.reenableAutomation (t.get(), &target);   // the click on the knob grabbed it
+        ctx.edit.sendChangeMessage();
+        if (! wasOverridden)
+            showLane (ctx, t, target);
+    };
+    hooks.menu = [&ctx, find] (devices::Device& d, const String& id, Component& anchor)
+    {
+        std::shared_ptr<Track> t;
+        AutoTarget target;
+        if (find (d, id, t, target))
+            showControlMenu (ctx, anchor, t, target);
+    };
+}
+
 void showControlMenu (AppContext& ctx, Component& anchor, const std::shared_ptr<Track>& t, const AutoTarget& target)
 {
     PopupMenu m;
     const auto* lane = Edit::findLane (*t, target);
     const bool has = lane != nullptr && ! lane->points.empty();
-    m.addSectionHeader (ctx.edit.laneName (target) + " automation");
+    m.addSectionHeader (ctx.edit.laneName (*t, target) + " automation");
     m.addItem (1, "Show Automation");
     m.addItem (2, "Re-enable Automation", ctx.edit.isOverridden (*t, target));
     m.addItem (3, "Clear Automation", has);
@@ -190,7 +243,8 @@ void showControlMenu (AppContext& ctx, Component& anchor, const std::shared_ptr<
                          else if (r == 3)
                          {
                              ctx.edit.commitUndoStep();
-                             ctx.edit.labelNextStep ("Cleared " + ctx.edit.laneName (target).toLowerCase() + " automation on \"" + t->name + "\"", false);
+                             ctx.edit.labelNextStep ("Cleared " + (target.kind == AutoKind::param ? ctx.edit.laneName (*t, target) : ctx.edit.laneName (target).toLowerCase())
+                                                     + " automation on \"" + t->name + "\"", false);
                              if (auto* l = Edit::findLane (*t, target))
                                  l->points.clear();
                              ctx.edit.reenableAutomation (t.get(), &target);
@@ -226,7 +280,7 @@ void AutoDot::refresh()
     {
         state = s;
         setVisible (s != 0);
-        const auto name = ctx.edit.laneName (target);
+        const auto name = track != nullptr ? ctx.edit.laneName (*track, target) : ctx.edit.laneName (target);
         setTooltip (s == 1 ? name + " follows its automation. Move the control to take over; click to show the lane."
                   : s == 2 ? name + " automation is overridden: you moved the control. Click to re-enable it."
                            : name + " has automation that's turned off. Click to show the lane.");
@@ -349,7 +403,7 @@ int AutomationLaneView::segmentAt (double beat) const
 
 String AutomationLaneView::readout (double beat, float value) const
 {
-    return autoui::barText (ctx.edit, beat) + "  " + automation::formatValue (target.kind, value);
+    return autoui::barText (ctx.edit, beat) + "  " + ctx.edit.formatLaneValue (*track, target, value);
 }
 
 void AutomationLaneView::paint (Graphics& g)
@@ -380,7 +434,7 @@ void AutomationLaneView::paint (Graphics& g)
     // the 0 dB / centre line
     {
         const float ref = target.kind == AutoKind::pan ? 0.0f : target.kind == AutoKind::mute ? 0.0f : 0.0f;
-        if (target.kind != AutoKind::mute)
+        if (target.kind != AutoKind::mute && target.kind != AutoKind::param)
         {
             g.setColour (Colours::white.withAlpha (0.05f));
             g.drawHorizontalLine (roundToInt (yFor (ref)), (float) clip.getX(), (float) clip.getRight());
@@ -585,7 +639,7 @@ void AutomationLaneView::mouseDown (const MouseEvent& e)
     }
 
     const double beat = owner.xToBeat (e.position.x);
-    if (e.mods.isAltDown() && lane() != nullptr && ! automation::isDiscrete (target.kind))
+    if (e.mods.isAltDown() && lane() != nullptr && ! automation::isDiscrete (target))
     {
         const int seg = segmentAt (beat);
         if (seg >= 0)
@@ -776,7 +830,7 @@ void AutomationLaneView::showMenu (const MouseEvent& e)
     const bool known = l == nullptr || l->isKnown();
 
     PopupMenu m;
-    if (known && l != nullptr && seg >= 0 && seg + 1 < (int) l->points.size() && ! automation::isDiscrete (target.kind))
+    if (known && l != nullptr && seg >= 0 && seg + 1 < (int) l->points.size() && ! automation::isDiscrete (target))
     {
         const auto shape = l->points[(size_t) seg].shape;
         PopupMenu::Item lin ("Straight"), cur ("Curve"), stp ("Step");
@@ -896,7 +950,7 @@ AutomationLaneHeader::AutomationLaneHeader (AppContext& c, std::shared_ptr<Track
 
 void AutomationLaneHeader::update()
 {
-    String name = ctx.edit.laneName (target);
+    String name = ctx.edit.laneName (*track, target);
     if (showTrackName)
         name = track->name + ": " + name;
     pick.setButtonText (name + String::fromUTF8 (" \xe2\x96\xbe"));   // ▾
@@ -916,10 +970,10 @@ void AutomationLaneHeader::tick()
     if (l != nullptr && ! l->isKnown())
         v = {};
     else if (l != nullptr && ! l->points.empty() && ctx.edit.isAutomated (*track, target))
-        v = automation::formatValue (target.kind, ctx.engine.isPlaying() ? autoui::playedValue (ctx.edit, *track, target)
-                                                                         : l->valueAt (ctx.engine.getPlayheadBeats()));
+        v = ctx.edit.formatLaneValue (*track, target, ctx.engine.isPlaying() ? autoui::playedValue (ctx.edit, *track, target)
+                                                                             : l->valueAt (ctx.engine.getPlayheadBeats()));
     else
-        v = automation::formatValue (target.kind, ctx.edit.controlValue (*track, target));
+        v = ctx.edit.formatLaneValue (*track, target, ctx.edit.controlValue (*track, target));
     if (ctx.edit.isOverridden (*track, target))
         v << "  (overridden)";
     else if (l != nullptr && ! l->points.empty() && ! l->on)
@@ -970,15 +1024,47 @@ void AutomationLaneHeader::mouseDown (const MouseEvent& e)
 void AutomationLaneHeader::showPicker()
 {
     PopupMenu m;
-    const auto targets = autoui::targetsFor (ctx.edit, *track);
-    for (size_t i = 0; i < targets.size(); ++i)
+    auto targets = autoui::targetsFor (ctx.edit, *track);
+    auto labelFor = [this] (const AutoTarget& t, String label)
     {
-        const auto* l = Edit::findLane (*track, targets[i]);
-        String label = ctx.edit.laneName (targets[i]);
+        const auto* l = Edit::findLane (*track, t);
         if (l != nullptr && ! l->points.empty())
             label << String::fromUTF8 ("  \xe2\x97\x8f");   // ● has points
-        m.addItem ((int) i + 1, label, true, targets[i] == target);
+        return label;
+    };
+    for (size_t i = 0; i < targets.size(); ++i)
+        m.addItem ((int) i + 1, labelFor (targets[i], ctx.edit.laneName (targets[i])), true, targets[i] == target);
+
+    // Plug-ins › a plug-in › its parameters (lanes with points marked, on the plug-in too).
+    bool anyPlugin = false;
+    for (auto& slot : track->plugins)
+    {
+        const auto params = Edit::automatableParameters (*slot);
+        if (params.empty())
+            continue;
+        if (! anyPlugin)
+            m.addSeparator();
+        anyPlugin = true;
+        PopupMenu sub;
+        bool marked = false, current = false;
+        for (auto* p : params)
+        {
+            const auto t = Edit::parameterTarget (*slot, *p);
+            const auto* l = Edit::findLane (*track, t);
+            marked = marked || (l != nullptr && ! l->points.empty());
+            current = current || t == target;
+            targets.push_back (t);
+            sub.addItem ((int) targets.size(), labelFor (t, p->getName (64).trim()), true, t == target);
+        }
+        m.addSubMenu (slot->getName() + (marked ? String::fromUTF8 ("  \xe2\x97\x8f") : String()), sub, true, nullptr, current);
     }
+    // Lanes whose plug-in or parameter isn't there (removed in a merge, or not installed here).
+    for (auto& l : track->automation)
+        if (l.target.kind == AutoKind::param && Edit::parameterFor (*track, l.target) == nullptr)
+        {
+            targets.push_back (l.target);
+            m.addItem ((int) targets.size(), labelFor (l.target, ctx.edit.laneName (*track, l.target) + " (not here)"), true, l.target == target);
+        }
     for (auto& l : track->automation)
         if (! l.isKnown())
         {
@@ -986,19 +1072,19 @@ void AutomationLaneHeader::showPicker()
             break;
         }
     m.addSeparator();
-    m.addItem (1000, "Add Another Lane");
-    m.addItem (1001, "Hide This Lane");
-    m.addItem (1002, "Hide All Lanes");
+    m.addItem (900000, "Add Another Lane");
+    m.addItem (900001, "Hide This Lane");
+    m.addItem (900002, "Hide All Lanes");
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (&pick),
                      [&edit = ctx.edit, t = track, current = target, targets] (int r)
                      {
                          if (r >= 1 && r <= (int) targets.size())
                              autoui::switchLane (edit, *t, current, targets[(size_t) r - 1]);
-                         else if (r == 1000)
+                         else if (r == 900000)
                              autoui::addLaneRow (edit, *t);
-                         else if (r == 1001)
+                         else if (r == 900001)
                              autoui::hideLane (edit, *t, current);
-                         else if (r == 1002)
+                         else if (r == 900002)
                          {
                              t->showAutomation = false;
                              edit.automationChanged();

@@ -25,7 +25,8 @@ namespace lathe::remote
 constexpr int kMaxChannels = 32;
 constexpr int kMaxBlock = 8192;
 constexpr int kMaxMidi = 2048;
-constexpr uint32_t kMagic = 0x4c48'5354;   // "LHST"
+constexpr int kMaxParamChanges = 1024;
+constexpr uint32_t kMagic = 0x4c48'5332;   // "LHS2": the block with parameter changes (0.17.1)
 /** How long without a ping before each side counts the other as gone. Generous: a first launch
     on a fresh machine can take seconds. Lathe doesn't wait for this to notice a crash: the host
     says its process id as soon as it connects and Lathe watches the process itself. */
@@ -38,6 +39,14 @@ struct MidiEvent
     int32_t sampleOffset;
     uint8_t size;
     uint8_t data[3];
+};
+
+/** A parameter change for this block (automation), applied by the host at that sample. */
+struct ParamChange
+{
+    int32_t index;          // the parameter's index on the plug-in
+    int32_t sampleOffset;   // in this block
+    float value;            // normalised
 };
 
 /** The shared block. Lathe writes the input and bumps requestSeq; the host processes in
@@ -58,6 +67,8 @@ struct Shared
     int32_t playing;
     MidiEvent midiIn[kMaxMidi];
     MidiEvent midiOut[kMaxMidi];
+    int32_t paramCount;                     // changes in params, in order of sampleOffset
+    ParamChange params[kMaxParamChanges];
     float audio[kMaxChannels][kMaxBlock];   // in place: input, then output
 };
 

@@ -108,6 +108,20 @@ private:
     mutable std::map<String, std::atomic<float>*> rawCache;
 };
 
+/** How a device's panel shows its knobs' automation. The app fills these in (Lathe's devices don't
+    know about tracks); empty, the panel shows none. Message thread. */
+struct AutomationHooks
+{
+    /** 0: no lane; 1: its lane plays it; 2: overridden (the knob was turned); 3: the lane is off. */
+    std::function<int (Device&, const String& paramId)> state;
+    /** The dot beside the knob was clicked: re-enable the lane if it was overridden, else show it
+        (the click lands on the knob too, which counts as grabbing it: so it's re-enabled either way). */
+    std::function<void (Device&, const String& paramId, bool wasOverridden)> clicked;
+    /** Right-click on a control: its automation menu (Show Automation, Re-enable, Clear). */
+    std::function<void (Device&, const String& paramId, Component& anchor)> menu;
+};
+AutomationHooks& automationHooks();
+
 //==============================================================================
 // The catalogue.
 

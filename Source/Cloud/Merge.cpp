@@ -371,7 +371,7 @@ private:
             }
             if (key == "automation")
             {
-                mergeLanes (out, b[k], y[k], t[k], label, locate);
+                mergeLanes (out, b[k], y[k], t[k], label, locate, y, t);
                 continue;
             }
             if (key == "showAutomation")
@@ -394,9 +394,10 @@ private:
 
     /** Automation lanes, one at a time (by what they drive): a lane changed on one side takes
         that side's; changed differently on both, you choose. Which lanes show is yours. */
-    void mergeLanes (DynamicObject& channel, const var& b, const var& y, const var& t, const String& label, Locate locate)
+    void mergeLanes (DynamicObject& channel, const var& b, const var& y, const var& t, const String& label, Locate locate,
+                     const var& channelY = {}, const var& channelT = {})
     {
-        auto keyOf = [] (const var& lane) { return JSON::toString (lane["target"], true); };
+        auto keyOf = [] (const var& lane) { return laneKey (lane["target"]); };
         auto content = [] (const var& lane)
         {
             if (! lane.isObject())
@@ -406,6 +407,11 @@ private:
             {
                 o->removeProperty ("shown");
                 o->removeProperty ("height");
+                // What a parameter lane remembers about its plug-in (names, steps) is a label,
+                // not a change: a plug-in update can rename a knob.
+                if (auto* to = o->getProperty ("target").getDynamicObject())
+                    for (auto* key : { "name", "pluginName", "steps" })
+                        to->removeProperty (key);
                 if (auto* pts = o->getProperty ("points").getArray(); pts != nullptr && pts->isEmpty()
                     && o->getProperty ("target")["kind"].toString() != "param")
                     return var();   // an empty lane is only a row someone opened
@@ -444,7 +450,21 @@ private:
                     const int n = lane["points"].size();
                     return "drew " + String (n) + (n == 1 ? " point" : " points") + (lane.getProperty ("on", true) ? String() : String (", turned off"));
                 };
-                conflict (label + ": " + name["target"]["kind"].toString() + " automation", words (ly), words (lt),
+                String what = name["target"]["kind"].toString();
+                if (what == "param")
+                {
+                    // "Poly Synth › Cutoff"
+                    String plugin;
+                    for (auto* ch : { &channelT, &channelY })
+                        if (auto* arr = (*ch)["plugins"].getArray())
+                            for (auto& p : *arr)
+                                if (plugin.isEmpty() && p["uid"].toString() == name["target"]["plugin"].toString())
+                                    if (auto xml = parseXML (p["description"].toString()))
+                                        plugin = xml->getStringAttribute ("name");
+                    what = (plugin.isNotEmpty() ? plugin : String ("a removed plug-in")) + String::fromUTF8 (" \xe2\x80\xba ")
+                           + (name["target"]["name"].toString().isNotEmpty() ? name["target"]["name"].toString() : name["target"]["param"].toString());
+                }
+                conflict (label + ": " + what + " automation", words (ly), words (lt),
                           [locate, key, mine, keyOf] (var& p)
                           {
                               auto* ch = locate (p);

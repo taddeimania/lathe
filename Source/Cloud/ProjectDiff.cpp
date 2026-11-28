@@ -234,6 +234,19 @@ void diffSends (const var& a, const var& b, const std::map<int, String>& returnN
     }
 }
 
+} // namespace
+
+/** What a lane drives, as a key: its kind and target, not the remembered name or steps. */
+String laneKey (const var& target)
+{
+    const auto kind = target["kind"].toString();
+    if (! StringArray { "volume", "pan", "mute", "send", "param" }.contains (kind))
+        return JSON::toString (target, true);   // a newer Lathe's: all of it
+    return target["kind"].toString() + "|" + target["bus"].toString() + "|" + target["plugin"].toString() + "|" + target["param"].toString();
+}
+
+namespace
+{
 /** What's said about a song's automation lanes: "volume automation added (bars 9-17, 6 points)",
     "pan automation changed in bars 12-14", "send to Verb automation removed". View state (which
     lanes show) and empty lanes don't count. */
@@ -243,17 +256,18 @@ struct DiffContext
     std::map<String, String> returnNamesByUid;
 };
 
-void diffAutomation (const var& a, const var& b, const DiffContext& dc, StringArray& changes)
+void diffAutomation (const var& a, const var& b, const DiffContext& dc, StringArray& changes,
+                     const var& pluginsBefore = {}, const var& pluginsAfter = {})
 {
     struct Lane { var data; String name; };
-    auto lanesOf = [&] (const var& list)
+    auto lanesOf = [&] (const var& list, const var& plugins, const var& otherPlugins)
     {
         std::map<String, Lane> out;
         for (auto& l : arrayOf (list))
         {
             const auto target = l["target"];
             const auto kind = target["kind"].toString();
-            const bool known = kind == "volume" || kind == "pan" || kind == "mute" || kind == "send";
+            const bool known = kind == "volume" || kind == "pan" || kind == "mute" || kind == "send" || kind == "param";
             if (known && arrayOf (l["points"]).isEmpty())
                 continue;
             String name = kind;
@@ -262,13 +276,25 @@ void diffAutomation (const var& a, const var& b, const DiffContext& dc, StringAr
                 auto it = dc.returnNamesByUid.find (target["bus"].toString());
                 name = "send to " + (it != dc.returnNamesByUid.end() ? it->second : String ("a return"));
             }
+            else if (kind == "param")
+            {
+                // "Poly Synth › Cutoff": the plug-in by its tag (in this copy, or the other).
+                String plugin;
+                for (auto* list2 : { &plugins, &otherPlugins })
+                    for (auto& p : arrayOf (*list2))
+                        if (plugin.isEmpty() && p["uid"].toString() == target["plugin"].toString())
+                            if (auto xml = parseXML (p["description"].toString()))
+                                plugin = xml->getStringAttribute ("name");
+                const auto param = target["name"].toString().isNotEmpty() ? target["name"].toString() : "parameter " + target["param"].toString();
+                name = (plugin.isNotEmpty() ? plugin : String ("a removed plug-in")) + String::fromUTF8 (" \xe2\x80\xba ") + param;
+            }
             else if (! known)
                 name = "a newer Lathe's";
-            out[JSON::toString (target, true)] = { l, name };
+            out[laneKey (target)] = { l, name };
         }
         return out;
     };
-    const auto before = lanesOf (a), after = lanesOf (b);
+    const auto before = lanesOf (a, pluginsBefore, pluginsAfter), after = lanesOf (b, pluginsAfter, pluginsBefore);
 
     auto bar = [&] (double beat) { return (int) std::floor (beat / dc.beatsPerBar + 1.0e-9) + 1; };
     auto bars = [&] (double from, double to)
@@ -359,7 +385,7 @@ StringArray channelChanges (const var& a, const var& b, const std::map<int, Stri
     diffEq (a["eq"], b["eq"], c, b["plugins"]);
     diffPlugins (a["plugins"], b["plugins"], c);
     diffClips (a["clips"], b["clips"], c);
-    diffAutomation (a["automation"], b["automation"], dc, c);
+    diffAutomation (a["automation"], b["automation"], dc, c, a["plugins"], b["plugins"]);
     return c;
 }
 } // namespace

@@ -276,6 +276,39 @@ public:
     }
 };
 
+/** A plug-in parameter for the automation tests: plain, 0..1, id "gain". */
+class GainParam : public AudioPluginInstance::HostedParameter
+{
+public:
+    String getParameterID() const override        { return "gain"; }
+    float getValue() const override               { return value.load(); }
+    void setValue (float v) override              { value = v; }
+    float getDefaultValue() const override        { return 1.0f; }
+    String getName (int n) const override         { return String ("Gain").substring (0, n); }
+    String getLabel() const override              { return {}; }
+    float getValueForText (const String& t) const override   { return t.getFloatValue(); }
+    std::atomic<float> value { 1.0f };
+};
+
+/** Multiplies by its Gain parameter, read once per pass (as most plug-ins read their knobs). */
+class ParamGainPlugin : public LatencyPlugin
+{
+public:
+    ParamGainPlugin() : LatencyPlugin (0)
+    {
+        auto p = std::make_unique<GainParam>();
+        gain = p.get();
+        addHostedParameter (std::move (p));
+    }
+    void processBlock (AudioBuffer<float>& b, MidiBuffer&) override
+    {
+        b.applyGain (gain->getValue());
+        ++passes;
+    }
+    GainParam* gain = nullptr;
+    int passes = 0;
+};
+
 std::shared_ptr<PluginSlot> makeTestSlot (std::unique_ptr<AudioPluginInstance> p, const String& name)
 {
     auto slot = std::make_shared<PluginSlot>();
@@ -901,6 +934,388 @@ void automationTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, 
         check (pl.l[(size_t) (2.0 * spb) - 1] < 1.0e-3f && loopErr < 2.0e-6f, "after a loop jump the lane starts again from the loop start (" + String (pl.l[(size_t) (2.0 * spb) - 1]) + ", " + String (loopErr) + ")");
         e.loopEnabled = false;
     }
+
+    // --- 0.17.1: plug-in parameter lanes
+    std::cout << "Automation: plug-in parameters (model, files, undo)" << std::endl;
+    {
+        Edit pe;
+        auto synth = pe.addTrack (TrackKind::audio, "Synth");
+        auto a = makeTestSlot (std::make_unique<ParamGainPlugin>(), "Gainer");
+        auto b = makeTestSlot (std::make_unique<ParamGainPlugin>(), "Gainer");
+        b->uid = a->uid;
+        insertPluginAt (*synth, -1, a);
+        insertPluginAt (*synth, -1, b);
+        check (a->uid.startsWith ("p-") && a->uid.length() == 18 && a->uid != b->uid, "plug-ins have tags, unique on their track (" + a->uid + ")");
+
+        auto* gp = a->instance->getParameters()[0];
+        const auto target = Edit::parameterTarget (*a, *gp);
+        check (target.kind == AutoKind::param && target.plugin == a->uid && target.param == "gain" && target.name == "Gain",
+               "a parameter lane goes by the plug-in's tag and the parameter's id");
+        gp->setValue (0.8f);
+        auto& lane = pe.laneFor (*synth, target);
+        check (lane.points.size() == 1 && std::abs (lane.points[0].value - 0.8f) < 1.0e-6f, "a new parameter lane starts at the knob's value");
+        automation::addPoint (lane, { 8.0, 0.2f });
+        check (pe.laneName (*synth, target) == String::fromUTF8 ("Gainer \xe2\x80\xba Gain") && pe.formatLaneValue (*synth, target, 0.5f).isNotEmpty(),
+               "its name is the plug-in and the parameter: " + pe.laneName (*synth, target));
+
+        AutoTarget sw = AutoTarget::parameter (a->uid, "mode", "Mode", 3);
+        AutoLane steps;
+        steps.target = sw;
+        automation::addPoint (steps, { 0.0, 0.3f, AutoShape::linear });
+        automation::addPoint (steps, { 4.0, 0.9f });
+        check (steps.points[0].value == 0.5f && steps.points[1].value == 1.0f && steps.points[0].shape == AutoShape::step
+                   && steps.valueAt (3.9) == 0.5f,
+               "a menu's lane snaps to its choices and steps between them");
+
+        // Reordering keeps the lane on its plug-in.
+        moveInChain (*synth, 0, 1);
+        check (Edit::pluginFor (*synth, target) == a && Edit::parameterFor (*synth, target) == gp, "moving the plug-in along the chain keeps its lane on it");
+
+        // Files: round trip, and a song saved by 0.17.0 (no tags) finds its plug-in again.
+        auto saved = pe.toVar (false);
+        auto makeGain = [] (const PluginDescription&, const MemoryBlock&, bool) { return makeTestSlot (std::make_unique<ParamGainPlugin>(), "Gainer"); };
+        Edit back;
+        check (back.loadFrom (saved, File(), makeGain).wasOk(), "a song with a parameter lane opens again");
+        auto bt = back.tracks[0];
+        const auto* bl = Edit::findLane (*bt, target);
+        check (bl != nullptr && bl->isKnown() && bl->points.size() == 2 && bl->target.name == "Gain" && Edit::parameterFor (*bt, target) != nullptr
+                   && bt->plugins[1]->uid == a->uid,
+               "...with the lane on the same plug-in, by its tag");
+        auto old = saved;
+        if (auto* plugins = old["tracks"][0]["plugins"].getArray())
+            for (auto& pv : *plugins)
+                pv.getDynamicObject()->removeProperty ("uid");
+        check (old["tracks"][0]["automation"][0]["target"]["pluginName"].toString() == "Gainer", "a lane notes its plug-in's name too");
+        Edit fromOld;
+        check (fromOld.loadFrom (old, File(), makeGain).wasOk() && Edit::parameterFor (*fromOld.tracks[0], target) != nullptr,
+               "a song saved by a Lathe that drops plug-in tags still finds the lane's plug-in");
+
+        // Removing the plug-in takes its lanes; undo brings both back.
+        pe.commitUndoStep();
+        removePluginSlot (*synth, a);
+        pe.removePluginLanes (*synth, *a);
+        pe.changed();
+        pe.commitUndoStep();
+        check (Edit::findLane (*synth, target) == nullptr, "removing a plug-in removes its automation");
+        pe.undo();
+        check (Edit::findLane (*synth, target) != nullptr && Edit::pluginFor (*synth, target) == a, "...and undo brings the plug-in back with its lanes");
+
+        // Overrides, for parameters.
+        check (pe.isAutomated (*synth, target) && pe.overrideAutomation (*synth, target) && pe.isOverridden (*synth, target),
+               "turning an automated knob overrides its lane");
+        check (pe.describeOverridden().contains ("Gain"), "the warning names it: " + pe.describeOverridden());
+        pe.reenableAutomation (synth.get());
+        check (! pe.isOverridden (*synth, target), "re-enabling the track's lanes includes its plug-ins'");
+
+        // Cloud: the summary names the plug-in and parameter; pushes need 0.17.1.
+        Edit c1;
+        auto ct = c1.addTrack (TrackKind::audio, "Pad");
+        auto cs = makeTestSlot (std::make_unique<ParamGainPlugin>(), "Gainer");
+        cs->description.name = "Gainer";
+        insertPluginAt (*ct, -1, cs);
+        const auto base = c1.toVar (false);
+        const auto ctarget = Edit::parameterTarget (*cs, *cs->instance->getParameters()[0]);
+        auto& cl = c1.laneFor (*ct, ctarget);
+        automation::addPoint (cl, { 16.0, 0.1f });
+        const auto withLane = c1.toVar (false);
+        const auto words = cloud::summariseChanges (base, withLane);
+        check (words.contains (String::fromUTF8 ("Gainer \xe2\x80\xba Gain automation added")), "the change summary names the plug-in and parameter: " + words);
+        check (cloud::requiredAppVersion (withLane) == "0.17.1", "a song with parameter lanes needs Lathe 0.17.1 to push");
+
+        // Merge: theirs moved a point; yours renamed nothing but has the lane under another
+        // remembered name (a plug-in update): still the same lane.
+        auto copyOf = [] (const var& v) { return JSON::parse (JSON::toString (v, true)); };
+        auto yours = copyOf (withLane);
+        yours["tracks"][0]["automation"][0]["target"].getDynamicObject()->setProperty ("name", "Gain (new name)");
+        Edit c2;
+        c2.loadFrom (withLane, File(), makeGain);
+        automation::addPoint (*Edit::findLane (*c2.tracks[0], ctarget), { 24.0, 0.6f });
+        const auto theirs = c2.toVar (false);
+        const auto merged = cloud::mergeProjects (withLane, yours, theirs);
+        int lanesAfter = 0;
+        for (auto& l : *merged.project["tracks"][0]["automation"].getArray())
+            lanesAfter += l["target"]["kind"].toString() == "param" ? 1 : 0;
+        check (merged.conflicts.empty() && lanesAfter == 1 && merged.project["tracks"][0]["automation"][0]["points"].size() == 3,
+               "merging goes by the lane's plug-in and parameter, not the name it remembers");
+        auto mine = copyOf (withLane);
+        mine["tracks"][0]["automation"][0].getDynamicObject()->setProperty ("points", Array<var> { var (Array<var> { 0.0, 0.5 }) });
+        const auto clash = cloud::mergeProjects (withLane, mine, theirs);
+        check (clash.conflicts.size() == 1 && clash.conflicts[0].what.contains (String::fromUTF8 ("Gainer \xe2\x80\xba Gain automation")),
+               "changed on both sides, the conflict names it: " + (clash.conflicts.empty() ? String() : clash.conflicts[0].what));
+    }
+
+    std::cout << "Automation: plug-in parameters (playback)" << std::endl;
+    {
+        Edit pe;
+        pe.workDir = dir.getChildFile ("automation-params");
+        pe.sampleRate = 48000.0;
+        pe.tempo = 120.0;
+        auto t = pe.addTrack (TrackKind::audio, "DC");
+        t->input.channel = -1;
+        t->plugins.push_back (makeTestSlot (std::make_unique<DcPlugin>(), "DC"));
+        auto gainSlot = makeTestSlot (std::make_unique<ParamGainPlugin>(), "Gainer");
+        t->plugins.push_back (gainSlot);
+        auto* gain = dynamic_cast<ParamGainPlugin*> (gainSlot->instance.get());
+        const auto target = Edit::parameterTarget (*gainSlot, *gain->gain);
+        gain->gain->setValue (1.0f);
+        auto& lane = pe.laneFor (*t, target);
+        lane.points.clear();
+        automation::addPoint (lane, { 1.0, 1.0f });
+        automation::addPoint (lane, { 3.0, 0.0f });
+        const int total = (int) (4.0 * spb);
+        const auto curve = AutoCurve::compile (*Edit::findLane (*t, target), spb, 0.0);
+        auto cell = [] (int64 n) { return n - ((n % Engine::kParameterGrid) + Engine::kParameterGrid) % Engine::kParameterGrid; };
+        auto want = [&] (int64 n) { return curve.valueAt ((double) cell (n)); };
+
+        const auto p256 = renderLive (host, pool, props, pe, 256, total);
+        int64 at = 0;
+        const float err = worstError (p256.l, 0, total, want, &at);
+        check (err < 1.0e-6f, "a parameter lane plays on the 64-sample grid, sample for sample (worst " + String (err, 8) + " at " + String (at) + ")");
+        check (std::abs (p256.l[(size_t) (2.0 * spb)] - 0.5f) < 0.01f, "...half way down at bar 1 beat 3");
+        const auto p997 = renderLive (host, pool, props, pe, 997, total);
+        const auto p64 = renderLive (host, pool, props, pe, 64, total);
+        check (sameSamples (p256.l, p997.l) && sameSamples (p256.l, p64.l), "the same at block sizes 64, 256 and 997, to the bit");
+        const auto mix = renderMix (host, pool, props, pe, 256, 0.0, 4.0);
+        check (sameSamples (p256.l, mix.l), "an export plays it exactly as playback does");
+        const auto part = renderMix (host, pool, props, pe, 997, 1.5, 1.0);
+        check (sameSamples (p256.l, part.l, (size_t) (1.5 * spb), (size_t) spb), "a render that starts in the middle matches");
+
+        // Several tracks on four threads.
+        for (int i = 0; i < 3; ++i)
+        {
+            auto o = pe.addTrack (TrackKind::audio, "DC " + String (i));
+            o->plugins.push_back (makeTestSlot (std::make_unique<DcPlugin>(), "DC"));
+            auto g2 = makeTestSlot (std::make_unique<ParamGainPlugin>(), "Gainer");
+            o->plugins.push_back (g2);
+            auto& l2 = pe.laneFor (*o, Edit::parameterTarget (*g2, *g2->instance->getParameters()[0]));
+            l2.points.clear();
+            automation::addPoint (l2, { 0.5 * i, 0.0f });
+            automation::addPoint (l2, { 2.0 + i, 1.0f, AutoShape::curve, 0.4f });
+            o->volumeDb = -12.0f;
+        }
+        const auto one = renderLive (host, pool, props, pe, 256, total, 1);
+        const auto four = renderLive (host, pool, props, pe, 256, total, 4);
+        check (sameSamples (one.l, four.l) && sameSamples (one.r, four.r), "four threads play parameter lanes identically to one, to the bit");
+        while (pe.tracks.size() > 1)
+            pe.removeTrack (pe.tracks.back()->id);
+
+        // Latency before the plug-in: its lane is read where its input left the timeline.
+        t->plugins.insert (t->plugins.begin() + 1, makeTestSlot (std::make_unique<LatencyPlugin> (100), "Latency"));
+        const auto pd = renderLive (host, pool, props, pe, 256, total);
+        const float latErr = worstError (pd.l, 100, total, [&] (int64 n) { return want (n - 100); });
+        check (latErr < 1.0e-6f, "with latency before the plug-in, its lane still lands on the drawn beat (worst " + String (latErr, 8) + ")");
+        t->plugins.erase (t->plugins.begin() + 1);
+
+        // Turning the knob overrides the lane (ParamWatch hears the gesture), and re-enabling
+        // puts the lane back.
+        const int grabAt = (int) (1.5 * spb) / 256 * 256;
+        const auto po = renderLive (host, pool, props, pe, 256, total, 1, [&] (Engine&, int64 done)
+        {
+            if (done == grabAt)
+            {
+                gain->gain->beginChangeGesture();
+                gain->gain->setValueNotifyingHost (0.25f);
+                gain->gain->endChangeGesture();
+            }
+        });
+        check (pe.isOverridden (*t, target), "grabbing an automated knob overrides its lane");
+        check (std::abs (po.l[(size_t) grabAt + 500] - 0.25f) < 1.0e-6f && std::abs (po.l[(size_t) total - 1] - 0.25f) < 1.0e-6f,
+               "...and from then on the knob's own value plays");
+        pe.reenableAutomation (t.get(), &target);
+        const auto pb = renderLive (host, pool, props, pe, 256, total);
+        check (worstError (pb.l, 0, total, want) < 1.0e-6f, "re-enabled, the lane plays again");
+
+        // A value change from the plug-in that's just what the lane played (an echo) isn't a grab.
+        const auto pecho = renderLive (host, pool, props, pe, 256, total, 1, [&] (Engine& eng, int64 done)
+        {
+            if (done == grabAt)
+                gain->gain->sendValueChangedMessageToListeners (curve.valueAt ((double) eng.getPlayheadBeats() * spb));
+        });
+        check (! pe.isOverridden (*t, target) && worstError (pecho.l, 0, total, want) < 1.0e-6f, "a plug-in echoing the lane's value doesn't override it");
+
+        // Lanes off, or a lane for a plug-in that's gone, play nothing.
+        Edit::findLane (*t, target)->on = false;
+        gain->gain->setValue (0.6f);
+        const auto poff = renderLive (host, pool, props, pe, 256, 2048);
+        check (std::abs (poff.l[2000] - 0.6f) < 1.0e-6f, "a lane that's off leaves the knob where it is");
+        Edit::findLane (*t, target)->on = true;
+
+        // A built-in device: its sound reads the raw value, which the lane sets too.
+        auto sat = std::shared_ptr<PluginSlot> (new PluginSlot());
+        for (auto& info : devices::all())
+            if (info.id == "saturator")
+            {
+                sat->description = devices::describe (info);
+                sat->instance = info.create();
+            }
+        auto* device = dynamic_cast<devices::Device*> (sat->instance.get());
+        check (device != nullptr, "the Saturator loads");
+        if (device != nullptr)
+        {
+            t->plugins.push_back (sat);
+            auto* mixParam = device->state.getParameter ("mix");
+            const auto mt = Edit::parameterTarget (*sat, *mixParam);
+            auto& ml = pe.laneFor (*t, mt);
+            ml.points.clear();
+            automation::addPoint (ml, { 0.0, 0.0f });
+            automation::addPoint (ml, { 2.0, 1.0f });
+            const auto mc = AutoCurve::compile (*Edit::findLane (*t, mt), spb, 0.0);
+            float worst = 0.0f;
+            renderLive (host, pool, props, pe, 64, (int) spb, 1, [&] (Engine&, int64 done)
+            {
+                if (done > 0)   // after the block before: the value its last grid cell set
+                    worst = jmax (worst, std::abs (device->get ("mix") - mc.valueAt ((double) (done - 64))));
+            });
+            check (worst < 1.0e-6f, "a device's knob follows its lane, in the value its sound reads (worst " + String (worst, 8) + ")");
+            check (std::abs (mixParam->getValue() - device->get ("mix")) < 1.0e-6f, "...and in the parameter the panel shows");
+            Edit::findLane (*t, mt)->points.clear();
+            t->plugins.pop_back();
+        }
+    }
+
+    std::cout << "Automation: plug-in parameters (the AI assistant)" << std::endl;
+    {
+        Edit s;
+        s.tempo = 120.0;
+        auto lead = s.addTrack (TrackKind::audio, "Lead");
+        auto sat = std::shared_ptr<PluginSlot> (new PluginSlot());
+        for (auto& info : devices::all())
+            if (info.id == "saturator")
+            {
+                sat->description = devices::describe (info);
+                sat->instance = info.create();
+            }
+        insertPluginAt (*lead, -1, sat);
+        Engine eng (host, pool, props);
+        eng.setEdit (&s);
+        assistant::Tools tools (s, eng);
+        String status;
+        auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        auto change = [&] (const String& json) { return tools.call ("edit_session", JSON::parse (R"({"changes":)" + json + "}"), status); };
+
+        auto r = change (R"([{"action":"set_automation","track":"Lead","lane":"plugin","plugin":"Saturator","param":"Output","from_bar":5,"to_bar":9,"start":-12,"end":"0 dB"}])");
+        check (! (bool) r["isError"] && text (r).contains ("-12.0 dB"), "set_automation ramps a plug-in's knob, in its own units: " + text (r));
+        auto* outParam = dynamic_cast<devices::Device*> (sat->instance.get())->state.getParameter ("output");
+        const auto target = Edit::parameterTarget (*sat, *outParam);
+        const auto* lane = Edit::findLane (*lead, target);
+        check (lane != nullptr && std::abs (lane->valueAt (16.0) - outParam->convertTo0to1 (-12.0f)) < 1.0e-4f
+                   && std::abs (lane->valueAt (32.0) - outParam->convertTo0to1 (0.0f)) < 1.0e-4f,
+               "...from -12 dB at bar 5 to 0 dB at bar 9");
+        {
+            Edit k;
+            auto kt = k.addTrack (TrackKind::midi, "Keys");
+            auto poly = std::make_shared<PluginSlot>();
+            for (auto& info : devices::all())
+                if (info.id == "poly") { poly->description = devices::describe (info); poly->instance = info.create(); }
+            insertPluginAt (*kt, -1, poly);
+            assistant::Tools kTools (k, eng);
+            const auto kr = kTools.call ("edit_session", JSON::parse (R"({"changes":[{"action":"set_automation","track":"Keys","lane":"plugin:Poly Synth/Cutoff","points":[{"bar":1,"value":"8 kHz"},{"bar":2,"value":"300 Hz"}]}]})"), status);
+            auto* cut = dynamic_cast<devices::Device*> (poly->instance.get())->state.getParameter ("cutoff");
+            const auto* kl = Edit::findLane (*kt, Edit::parameterTarget (*poly, *cut));
+            check (! (bool) kr["isError"] && kl != nullptr && std::abs (cut->convertFrom0to1 (kl->points[0].value) - 8000.0f) < 1.0f
+                       && std::abs (cut->convertFrom0to1 (kl->points[1].value) - 300.0f) < 1.0f,
+                   "values with units: \"8 kHz\" on a knob in Hz is 8000 Hz");
+        }
+        r = change (R"([{"action":"set_automation","track":"Lead","lane":"plugin:Saturator/Mix","points":[{"bar":1,"value":"25%"},{"bar":3,"value":"100%"}]}])");
+        check (! (bool) r["isError"], "\"plugin:Saturator/Mix\" names a lane too: " + text (r));
+        r = change (R"([{"action":"set_automation","track":"Lead","lane":"plugin","plugin":"Saturator","param":"Wobble","points":[{"bar":1,"value":1}]}])");
+        check ((bool) r["isError"] && text (r).contains ("Wobble"), "a parameter that isn't there is refused: " + text (r));
+
+        const auto d = JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"Lead"})"), status)));
+        bool listed = false;
+        for (auto& l : *d["automation"].getArray())
+            listed = listed || (l["lane"].toString() == "plugin:Saturator/Output" && l["points"][2]["value"].toString() == "-12.0 dB");
+        check (listed, "describe_track lists the lane as plugin:Saturator/Output, with values in dB: " + JSON::toString (d["automation"], true));
+
+        r = tools.call ("set_plugin_params", JSON::parse (R"({"track":"Lead","plugin":"Saturator","params":[{"param":"Output","value":-3}]})"), status);
+        check (! (bool) r["isError"] && text (r).contains ("overridden") && s.isOverridden (*lead, target),
+               "turning an automated knob with set_plugin_params overrides its lane, and says so");
+        r = change (R"([{"action":"clear_automation","track":"Lead","lane":"plugin","plugin":"Saturator","param":"Output"}])");
+        check (! (bool) r["isError"] && Edit::findLane (*lead, target)->points.empty() && ! s.isOverridden (*lead, target),
+               "clear_automation takes a parameter lane away");
+        r = change (R"([{"action":"remove_plugin","track":"Lead","plugin":"Saturator"}])");
+        bool anyParamLane = false;
+        for (auto& l : lead->automation)
+            anyParamLane = anyParamLane || l.target.kind == AutoKind::param;
+        check (! (bool) r["isError"] && ! anyParamLane, "remove_plugin takes its lanes with it");
+        eng.setEdit (nullptr);
+    }
+
+    std::cout << "Automation: plug-in parameters (VST3, inside Lathe and run separately)" << std::endl;
+    if (auto fixtures = File (SystemStats::getEnvironmentVariable ("LATHE_TEST_VST3_DIR", {})); fixtures.isDirectory()
+        && RemotePluginInstance::hostExecutable().existsAsFile())
+    {
+        VST3PluginFormat vst3;
+        OwnedArray<PluginDescription> found;
+        vst3.findAllTypesForFile (found, fixtures.getChildFile ("FlakyFixture.vst3").getFullPathName());
+        check (! found.isEmpty(), "FlakyFixture is there to test with");
+        for (const bool separate : { false, true })
+        {
+            if (found.isEmpty())
+                break;
+            const String how = separate ? " (run separately)" : " (inside Lathe)";
+            Edit pe;
+            pe.sampleRate = 48000.0;
+            pe.tempo = 120.0;
+            auto t = pe.addTrack (TrackKind::audio, "DC");
+            t->input.channel = -1;
+            t->plugins.push_back (makeTestSlot (std::make_unique<DcPlugin>(), "DC"));
+            String error;
+            auto slot = std::make_shared<PluginSlot>();
+            slot->description = *found[0];
+            slot->separate = separate;
+            if (separate)
+                slot->instance = RemotePluginInstance::create (*found[0], 48000.0, 997, {}, error);
+            else
+                slot->instance = vst3.createInstanceFromDescription (*found[0], 48000.0, 997, error);
+            check (slot->instance != nullptr, "it loads" + how + " " + error);
+            if (slot->instance == nullptr)
+                continue;
+            t->plugins.push_back (slot);
+            AudioProcessorParameter* g = nullptr;
+            for (auto* p : slot->instance->getParameters())
+                if (p->getName (64).trim() == "Gain")
+                    g = p;
+            check (g != nullptr, "its Gain parameter is there" + how + " (id " + (g != nullptr ? Edit::parameterId (*g) : String()) + ")");
+            if (g == nullptr)
+                continue;
+            static String insideId;
+            if (! separate)
+                insideId = Edit::parameterId (*g);
+            else
+                check (Edit::parameterId (*g) == insideId, "a parameter has the same id run separately as inside Lathe, so lanes follow a switch");
+
+            const auto target = Edit::parameterTarget (*slot, *g);
+            auto& lane = pe.laneFor (*t, target);
+            lane.points.clear();
+            automation::addPoint (lane, { 0.25, 1.0f });
+            automation::addPoint (lane, { 1.0, 0.2f, AutoShape::curve, -0.5f });
+            automation::addPoint (lane, { 1.5, 0.7f, AutoShape::step });
+            automation::addPoint (lane, { 1.75, 0.3f });
+            const int total = (int) (2.0 * spb);
+            const auto curve = AutoCurve::compile (*Edit::findLane (*t, target), spb, 0.0);
+            // The fixture's Gain is a JUCE AudioParameterFloat made from a min and max, which snaps
+            // to steps of 0.01.
+            auto want = [&] (int64 n)
+            {
+                const int64 c = n - ((n % Engine::kParameterGrid) + Engine::kParameterGrid) % Engine::kParameterGrid;
+                return std::round (curve.valueAt ((double) c) * 100.0f) / 100.0f;
+            };
+            const auto p256 = renderLive (host, pool, props, pe, 256, total);
+            int64 at = 0;
+            const float err = worstError (p256.l, 0, total, want, &at);
+            check (err < 1.0e-5f, "a VST3's parameter follows its lane on the 64-sample grid" + how + " (worst " + String (err, 8) + " at " + String (at) + ")");
+
+            const auto p997 = renderLive (host, pool, props, pe, 997, total);
+            check (sameSamples (p256.l, p997.l), "...the same at block sizes 256 and 997" + how);
+            const auto mix = renderMix (host, pool, props, pe, 256, 0.0, 2.0);
+            check (sameSamples (p256.l, mix.l), "...and in an export" + how);
+            check (std::abs (g->getValue() - curve.valueAt ((double) total - 1)) < 0.02f, "the parameter shows what the lane played" + how);
+            t->plugins.clear();   // the remote plug-in's process goes now
+        }
+    }
+    else
+        std::cout << "  (skipped: no LATHE_TEST_VST3_DIR or LatheHost)" << std::endl;
 }
 
 } // namespace

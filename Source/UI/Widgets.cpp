@@ -448,6 +448,7 @@ void removePlugin (AppContext& ctx, Track& t, const std::shared_ptr<PluginSlot>&
 {
     slot->window.reset();
     removePluginSlot (t, slot);
+    ctx.edit.removePluginLanes (t, *slot);   // its automation goes with it (undo brings both back)
     ctx.edit.changed();
 }
 

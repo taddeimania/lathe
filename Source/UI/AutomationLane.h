@@ -30,6 +30,9 @@ namespace autoui
     std::vector<AutoTarget> targetsFor (const Edit&, const Track&);
     /** "bar 17.3": a beat as a bar and a beat in it. */
     String barText (const Edit&, double beat);
+    /** Shows automation on Lathe's device panels (devices::automationHooks): a knob's dot, its
+        click (re-enable or show the lane) and its right-click menu. Once, at startup. */
+    void installDeviceHooks (AppContext&);
 }
 
 /** Right-click on a control (a fader, a pan or send knob) for its automation menu. The owner

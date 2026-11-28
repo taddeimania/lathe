@@ -27,6 +27,16 @@ static void settleEq (Track& t, int at)
 
 void insertPluginAt (Track& t, int index, std::shared_ptr<PluginSlot> slot, bool afterEq)
 {
+    // Tags are unique on a track (a copy of a plug-in already there gets its own).
+    for (bool clash = true; clash && slot != nullptr;)
+    {
+        clash = false;
+        for (auto& p : t.plugins)
+            if (p != slot && p->uid == slot->uid)
+                clash = true;
+        if (clash)
+            slot->uid = PluginSlot::newUid();
+    }
     const int n = (int) t.plugins.size();
     index = index < 0 ? n : jmin (index, n);
     if (t.eqPosition >= 0)
@@ -1101,7 +1111,8 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
             StringArray kinds;
             auto note = [&] (const AutoLane& l)
             {
-                const auto k = automation::kindName (l.target.kind);
+                const auto k = l.target.kind == AutoKind::param && l.target.name.isNotEmpty() ? l.target.name
+                                                                                              : automation::kindName (l.target.kind);
                 if (! kinds.contains (k)) kinds.add (k);
             };
             for (auto& l : y.automation)
@@ -1663,6 +1674,7 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
         else
             state = p->savedState;
 
+        po->setProperty ("uid", p->uid);
         po->setProperty ("state", state.toBase64Encoding());
         po->setProperty ("bypassed", p->bypassed.load());
         if (p->separate)
@@ -1690,7 +1702,16 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
     {
         Array<var> lanes;
         for (auto& l : t.automation)
-            lanes.add (automation::toVar (l));
+        {
+            auto lv = automation::toVar (l);
+            // The plug-in's name too: a Lathe from before plug-in tags (0.17.0) saves the chain
+            // without them, and this finds the plug-in again (see trackFromVar).
+            if (l.target.kind == AutoKind::param)
+                if (auto slot = pluginFor (t, l.target))
+                    if (auto* to = lv["target"].getDynamicObject())
+                        to->setProperty ("pluginName", slot->getName());
+            lanes.add (lv);
+        }
         o->setProperty ("automation", lanes);
     }
     if (t.showAutomation)
@@ -1796,6 +1817,12 @@ std::shared_ptr<Track> Edit::trackFromVar (const var& v, const File& baseDir, co
             if (auto slot = makePlugin (desc, state, (bool) p.getProperty ("separate", false)))
             {
                 slot->bypassed = (bool) p["bypassed"];
+                // Slots from before tags: by their place in the chain, the same in everyone's copy.
+                const auto uid = p["uid"].toString();
+                slot->uid = uid.isNotEmpty() ? uid : "p-at-" + String ((int) t->plugins.size());
+                for (auto& other : t->plugins)
+                    if (other->uid == slot->uid)
+                        slot->uid = PluginSlot::newUid();
                 t->plugins.push_back (slot);
             }
         }
@@ -1817,6 +1844,15 @@ std::shared_ptr<Track> Edit::trackFromVar (const var& v, const File& baseDir, co
             // One lane per target (a hand-edited file could repeat one): the first wins.
             if (lane.isKnown() && findLane (*t, lane.target) != nullptr)
                 continue;
+            // A parameter lane whose plug-in lost its tag (saved by 0.17.0, which doesn't keep
+            // them): the untagged plug-in with its name, first in the chain, takes the lane's tag.
+            if (lane.target.kind == AutoKind::param && pluginFor (*t, lane.target) == nullptr)
+                for (auto& slot : t->plugins)
+                    if (slot->uid.startsWith ("p-at-") && slot->getName() == lv["target"]["pluginName"].toString())
+                    {
+                        slot->uid = lane.target.plugin;
+                        break;
+                    }
             t->automation.push_back (std::move (lane));
         }
     t->showAutomation = (bool) v["showAutomation"];
@@ -2107,6 +2143,8 @@ AutoLane& Edit::laneFor (Track& t, const AutoTarget& target)
     }
     AutoLane lane;
     lane.target = target;
+    if (auto* p = parameterFor (t, target))
+        lane.target = parameterTarget (*pluginFor (t, target), *p);   // its name and steps
     lane.points.push_back ({ 0.0, controlValue (t, target), AutoShape::linear, 0.0f });
     automation::sort (lane);
     t.automation.push_back (std::move (lane));
@@ -2145,8 +2183,114 @@ float Edit::controlValue (const Track& t, const AutoTarget& target) const
             if (auto s = sendFor (t, target))
                 return s->levelDb.load();
             return kSilenceDb;
+        case AutoKind::param:
+            if (auto* p = parameterFor (t, target))
+                return automation::clampValue (target, p->getValue());
+            return 0.0f;
         default: return 0.0f;
     }
+}
+
+std::shared_ptr<PluginSlot> Edit::pluginFor (const Track& t, const AutoTarget& target)
+{
+    if (target.kind != AutoKind::param)
+        return nullptr;
+    for (auto& p : t.plugins)
+        if (p->uid == target.plugin)
+            return p;
+    return nullptr;
+}
+
+String Edit::parameterId (const AudioProcessorParameter& p)
+{
+    if (auto* w = dynamic_cast<const AudioProcessorParameterWithID*> (&p))
+        return w->paramID;
+    if (auto* h = dynamic_cast<const HostedAudioProcessorParameter*> (&p))
+        return h->getParameterID();
+    return String (p.getParameterIndex());
+}
+
+AudioProcessorParameter* Edit::parameterFor (const Track& t, const AutoTarget& target)
+{
+    auto slot = pluginFor (t, target);
+    if (slot == nullptr || slot->instance == nullptr)
+        return nullptr;
+    for (auto* p : slot->instance->getParameters())
+        if (parameterId (*p) == target.param)
+            return p;
+    return nullptr;
+}
+
+AutoTarget Edit::parameterTarget (const PluginSlot& slot, const AudioProcessorParameter& p)
+{
+    int steps = 0;
+    if (p.isBoolean())
+        steps = 2;
+    else if (p.isDiscrete())
+    {
+        const int n = p.getNumSteps();
+        steps = n >= 2 && n <= 1024 ? n : 0;
+    }
+    return AutoTarget::parameter (slot.uid, parameterId (p), p.getName (64).trim(), steps);
+}
+
+std::vector<AudioProcessorParameter*> Edit::automatableParameters (const PluginSlot& slot)
+{
+    std::vector<AudioProcessorParameter*> out;
+    if (slot.instance == nullptr)
+        return out;
+    for (auto* p : slot.instance->getParameters())
+        if (p->isAutomatable() && ! p->isMetaParameter() && ! p->getName (64).startsWith ("MIDI CC "))
+            out.push_back (p);
+    return out;
+}
+
+void Edit::removePluginLanes (Track& t, const PluginSlot& slot)
+{
+    for (auto& [id, flag] : slot.paramOverrides)
+        if (flag != nullptr)
+            flag->store (false);
+    const auto before = t.automation.size();
+    t.automation.erase (std::remove_if (t.automation.begin(), t.automation.end(),
+                                        [&] (const AutoLane& l) { return l.target.kind == AutoKind::param && l.target.plugin == slot.uid; }),
+                        t.automation.end());
+    if (t.automation.size() != before)
+    {
+        bool any = false;
+        for (auto& l : t.automation)
+            any = any || l.shown;
+        if (! any)
+            t.showAutomation = false;
+        needsAutomationUpdate = true;
+    }
+}
+
+String Edit::laneName (const Track& t, const AutoTarget& target) const
+{
+    if (target.kind != AutoKind::param)
+        return laneName (target);
+    auto slot = pluginFor (t, target);
+    String param = target.name;
+    if (auto* p = parameterFor (t, target))
+        param = p->getName (64).trim();
+    if (param.isEmpty())
+        param = "Parameter " + target.param;
+    return (slot != nullptr ? slot->getName() : String ("Removed plug-in")) + String::fromUTF8 (" \xe2\x80\xba ") + param;   // ›
+}
+
+String Edit::formatLaneValue (const Track& t, const AutoTarget& target, float value) const
+{
+    if (target.kind != AutoKind::param)
+        return automation::formatValue (target.kind, value);
+    if (auto* p = parameterFor (t, target))
+    {
+        auto text = p->getText (automation::clampValue (target, value), 64).trim();
+        if (const auto unit = p->getLabel().trim(); unit.isNotEmpty() && text.isNotEmpty() && ! text.endsWithIgnoreCase (unit))
+            text << " " << unit;
+        if (text.isNotEmpty())
+            return text;
+    }
+    return automation::formatValue (target.kind, value);
 }
 
 String Edit::laneName (const AutoTarget& target) const
@@ -2158,6 +2302,8 @@ String Edit::laneName (const AutoTarget& target) const
     }
     if (target.kind == AutoKind::unknown)
         return "Needs a newer Lathe";
+    if (target.kind == AutoKind::param)
+        return target.name.isNotEmpty() ? target.name : String ("A plug-in parameter");
     return automation::kindName (target.kind);
 }
 
@@ -2175,6 +2321,11 @@ bool Edit::isOverridden (const Track& t, const AutoTarget& target) const
             if (auto s = sendFor (t, target))
                 return s->overridden.load();
             return false;
+        case AutoKind::param:
+            if (auto slot = pluginFor (t, target))
+                if (auto it = slot->paramOverrides.find (target.param); it != slot->paramOverrides.end() && it->second != nullptr)
+                    return it->second->load();
+            return false;
         default: return false;
     }
 }
@@ -2185,6 +2336,8 @@ bool Edit::isAutomated (const Track& t, const AutoTarget& target) const
     if (lane == nullptr || ! lane->isActive())
         return false;
     if (target.kind == AutoKind::send && sendFor (t, target) == nullptr)
+        return false;
+    if (target.kind == AutoKind::param && parameterFor (t, target) == nullptr)
         return false;
     return ! isOverridden (t, target);
 }
@@ -2201,6 +2354,10 @@ bool Edit::overrideAutomation (Track& t, const AutoTarget& target)
         case AutoKind::send:
             if (auto s = sendFor (t, target))
                 s->overridden = true;
+            break;
+        case AutoKind::param:
+            if (auto slot = pluginFor (t, target))
+                slot->overrideFlag (target.param)->store (true);
             break;
         default: return false;
     }
@@ -2222,6 +2379,17 @@ void Edit::reenableAutomation (Track* track, const AutoTarget* target)
         else if (target->kind == AutoKind::send)
             if (auto s = sendFor (t, *target))
                 s->overridden = false;
+        if (target == nullptr)
+        {
+            for (auto& p : t.plugins)
+                for (auto& [id, flag] : p->paramOverrides)
+                    if (flag != nullptr)
+                        flag->store (false);
+        }
+        else if (target->kind == AutoKind::param)
+            if (auto slot = pluginFor (t, *target))
+                if (auto it = slot->paramOverrides.find (target->param); it != slot->paramOverrides.end() && it->second != nullptr)
+                    it->second->store (false);
     };
     if (track != nullptr)
         one (*track);
@@ -2254,7 +2422,8 @@ String Edit::describeOverridden() const
                + (tracksTouched.size() == 1 ? " track" : " tracks");
     StringArray parts;
     for (auto& o : list)
-        parts.add (o.track->name + " " + laneName (o.target).toLowerCase());
+        parts.add (o.track->name + " " + (o.target.kind == AutoKind::param ? laneName (*o.track, o.target)
+                                                                            : laneName (o.target).toLowerCase()));
     return parts.joinIntoString (", ");
 }
 

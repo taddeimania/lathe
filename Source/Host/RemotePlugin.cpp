@@ -365,6 +365,7 @@ public:
     void update (const var& d)
     {
         name = d["name"].toString();
+        id = d["id"].toString();
         label = d["label"].toString();
         defaultValue = (float) (double) d["default"];
         steps = (int) d.getProperty ("steps", AudioProcessor::getDefaultNumParameterSteps());
@@ -390,7 +391,11 @@ public:
             sendValueChangedMessageToListeners (v);
     }
 
-    String getParameterID() const override     { return String (index); }
+    /** The plug-in's own id for it (a VST3's ParamID), so a lane finds it in this process or
+        inside Lathe; its index if the host didn't say. */
+    String getParameterID() const override     { return id.isNotEmpty() ? id : String (index); }
+    /** Automation: the value the lane plays (the change itself goes in the shared block). */
+    void setFromAutomation (float v) noexcept  { value = v; }
     float getValue() const override            { return value.load(); }
     void setValue (float v) override
     {
@@ -449,7 +454,7 @@ public:
 private:
     RemotePluginInstance& owner;
     int index;
-    String name, label;
+    String name, id, label;
     float defaultValue = 0.0f;
     int steps = 0x7fffffff;
     bool discrete = false, boolean = false, automatable = true;
@@ -529,6 +534,22 @@ void RemotePluginInstance::adopt (std::unique_ptr<Connection> c, const var& load
                     return;
                 if (auto* p = dynamic_cast<Parameter*> (getParameters()[i]))
                     p->setFromHost (v, text, true);
+            });
+        }
+        else if (type == "gesture")
+        {
+            // A knob grabbed in the plug-in's window (its lane is overridden, see ParamWatch).
+            const int i = (int) msg["index"];
+            MessageManager::callAsync ([this, weak, i]
+            {
+                auto a = weak.lock();
+                if (a == nullptr || ! a->load())
+                    return;
+                if (auto* p = getParameters()[i])
+                {
+                    p->beginChangeGesture();
+                    p->endChangeGesture();
+                }
             });
         }
         else if (type == "latency")
@@ -709,8 +730,10 @@ void RemotePluginInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
     {
         letThrough (buffer, 0, total, midi);
         midi.clear();
+        pendingCount = 0;
         return;
     }
+    bool skipped = false;   // a piece didn't reach the host: its changes wait for the next block
 
     const int channels = jmin (buffer.getNumChannels(), remote::kMaxChannels);
     MidiBuffer midiOut;
@@ -737,6 +760,7 @@ void RemotePluginInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
         if (s->doneSeq.load (std::memory_order_acquire) != lastSeq)
         {
             letThrough (buffer, start, n, midi);
+            skipped = true;
             continue;
         }
 
@@ -756,6 +780,18 @@ void RemotePluginInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
         }
         s->midiInCount = count;
         s->midiOutCount = 0;
+        int changes = 0;
+        for (int i = 0; i < pendingCount && changes < remote::kMaxParamChanges; ++i)
+        {
+            const auto& pc = pending[(size_t) i];
+            if (pc.offset < start || (pc.offset >= start + n && start + n < total))
+                continue;
+            auto& e = s->params[changes++];
+            e.index = pc.index;
+            e.sampleOffset = jlimit (0, n - 1, pc.offset - start);
+            e.value = pc.value;
+        }
+        s->paramCount = changes;
         s->realtime = realtime ? 1 : 0;
         s->ppq = ppq + (double) start / jmax (1.0, rate) * bpm / 60.0;
         s->bpm = bpm;
@@ -802,6 +838,47 @@ void RemotePluginInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
 
     if (producesMidi() || ! midiOut.isEmpty())
         midi.swapWith (midiOut);
+
+    if (! skipped)
+    {
+        pendingCount = 0;
+        return;
+    }
+    // Keep each parameter's last value for the start of the next block, so a change the host
+    // missed isn't lost (the engine only sends changes).
+    int kept = 0;
+    for (int i = 0; i < pendingCount; ++i)
+    {
+        auto pc = pending[(size_t) i];
+        pc.offset = 0;
+        bool replaced = false;
+        for (int j = 0; j < kept; ++j)
+            if (pending[(size_t) j].index == pc.index)
+            {
+                pending[(size_t) j] = pc;
+                replaced = true;
+            }
+        if (! replaced)
+            pending[(size_t) kept++] = pc;
+    }
+    pendingCount = kept;
+}
+
+void RemotePluginInstance::queueParameter (int index, float value, int sampleOffset) noexcept
+{
+    if (auto* p = dynamic_cast<Parameter*> (getParameters()[index]))
+        p->setFromAutomation (value);
+    if (pendingCount >= (int) pending.size())
+        return;
+    // In order of position (the engine sends each lane in order; lanes interleave).
+    int at = pendingCount;
+    while (at > 0 && pending[(size_t) at - 1].offset > sampleOffset)
+    {
+        pending[(size_t) at] = pending[(size_t) at - 1];
+        --at;
+    }
+    pending[(size_t) at] = { index, sampleOffset, value };
+    ++pendingCount;
 }
 
 //==============================================================================

@@ -428,7 +428,7 @@ var toolDefinitions()
             { "name", prop ("string", "add_track, rename_track: the track's name (must differ from every other track's)") },
             { "plugins", object ({ { "type", "array" }, { "items", object ({ { "type", "string" } }) },
                                    { "description", "add_track: plug-ins to put on it, in order (names from list_plugins)" } }) },
-            { "plugin", prop ("string", "add_plugin: the plug-in's name. remove_plugin, move_plugin, set_plugin_on: its name or 1-based position on the track") },
+            { "plugin", prop ("string", "add_plugin: the plug-in's name. remove_plugin, move_plugin, set_plugin_on, and set_automation with lane \"plugin\": its name or 1-based position on the track. Removing a plug-in removes its automation") },
             { "position", prop ("integer", "add_track, move_track: place in the track list (1 = top). add_plugin, move_plugin: place in the chain (1 = first)") },
             { "on", prop ("boolean", "set_plugin_on: false bypasses it, true switches it back on. add_plugin: false adds it bypassed. "
                                      "set_eq with band: false switches that band off; without band: the whole channel EQ off or on") },
@@ -469,12 +469,16 @@ var toolDefinitions()
                                           "(default: the whole lane). A ramp: where it starts") },
             { "to_bar", prop ("number", "set_keys, set_automation, clear_automation: ...up to this bar; what was playing there "
                                         "carries on from it. A ramp: where it ends") },
-            { "lane", prop ("string", "set_automation, clear_automation: what the lane drives: \"volume\", \"pan\", \"mute\" or "
-                                      "\"send\" (with \"return\"). clear_automation without it: every lane on the track") },
+            { "lane", prop ("string", "set_automation, clear_automation: what the lane drives: \"volume\", \"pan\", \"mute\", "
+                                      "\"send\" (with \"return\") or \"plugin\" (with \"plugin\" and \"param\"; or \"plugin:Poly Synth/Cutoff\"), "
+                                      "a plug-in's knob: a filter opening over a build, more reverb mix in the last chorus. "
+                                      "clear_automation without it: every lane on the track") },
+            { "param", prop ("string", "set_automation, clear_automation with lane \"plugin\": the parameter's name, id or number, as get_plugin_params lists it") },
             { "points", object ({ { "type", "array" },
                                   { "items", schema ({ { "bar", prop ("number", "Where (1-based; 17.5 is halfway through bar 17)") },
                                                        { "value", prop ("string", "volume and send: dB (-6, \"-inf\"); pan: -1 to 1 or \"30% L\", \"C\"; "
-                                                                                  "mute: \"muted\" or \"on\". Numbers work too") },
+                                                                                  "mute: \"muted\" or \"on\"; a plug-in's parameter: in its own units as "
+                                                                                  "get_plugin_params shows them (800, \"2.5 kHz\", \"Saw\", on/off) or \"25%\" of the knob's travel. Numbers work too") },
                                                        { "shape", prop ("string", "How it travels to the next point: \"straight\" (default), "
                                                                                   "\"curve\" or \"step\" (holds, then jumps)") },
                                                        { "bend", prop ("number", "curve: -1 (starts slow) to 1 (starts fast); 0.5 by default") } },

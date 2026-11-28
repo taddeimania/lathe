@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "AutomationLane.h"
 #include "../Assistant/AssistantService.h"
 #include "GlobalKeys.h"
 #include "UndoHistory.h"
@@ -251,6 +252,7 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
         showDetail (true);
     };
     ctx.showStatus = [this] (const String& m) { setStatus (m); };
+    autoui::installDeviceHooks (ctx);   // automation dots and menus on Lathe's device panels
     ctx.openPluginBrowser = [this] { openPluginBrowser(); };
     ctx.showDevices = [this] { if (! detailShown || pianoRollShown) showDetail (false); };
 
@@ -1191,6 +1193,7 @@ void MainComponent::reloadMissingPlugins()
                 if (fresh->instance != nullptr)
                 {
                     fresh->bypassed = slot->bypassed.load();
+                    fresh->uid = slot->uid;
                     slot = fresh;
                     ++reloaded;
                 }

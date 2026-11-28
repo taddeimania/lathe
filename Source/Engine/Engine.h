@@ -116,6 +116,8 @@ public:
         virtual void render (AudioBuffer<float>& out, int len) noexcept = 0;
     };
     static constexpr int kPreviewBlock = 4096;
+    /** Plug-in parameter lanes set their parameters on this grid of the timeline (samples). */
+    static constexpr int kParameterGrid = 64;
     /** Installs (or, with nullptr, removes) the player. Message thread; once it returns, the
         audio thread no longer uses the old one. */
     void setOutsidePlayer (std::shared_ptr<OutsidePlayer>);
@@ -248,7 +250,7 @@ private:
     AudioBuffer<float> outsideScratch { 2, kPreviewBlock };
 
     std::unique_ptr<RenderGraph> buildGraph();
-    static std::unique_ptr<AutomationSet> compileAutomation (const Edit&, double sampleRate);
+    std::unique_ptr<AutomationSet> compileAutomation (Edit&, double sampleRate);
     void installGraph (std::unique_ptr<RenderGraph>);
     void refreshMidiDevices();
     MidiOutput* getMidiOutput (const String& name);
@@ -266,13 +268,17 @@ private:
     void renderTrack (RenderGraph&, RenderTrack&, int64 pos, int len, int offset, bool rolling,
                       const float* const* inDev, int numIn, bool realtime, bool notesOff);
     void mixTrack (RenderGraph&, RenderTrack&, int64 pos, int len, int offset, float* const* outDev, int numOut, bool realtime, bool anySolo);
-    void renderBuses (RenderGraph&, int len);
+    void renderBuses (RenderGraph&, int64 pos, int len);
     void renderTrackTimed (RenderGraph&, RenderTrack&, int64 pos, int len, int offset, bool rolling,
                            const float* const* inDev, int numIn, bool realtime, bool notesOff);
-    void renderBusTimed (RenderGraph&, RenderTrack&, int len);
+    void renderBusTimed (RenderGraph&, RenderTrack&, int64 pos, int len);
     bool worthSharing (const std::vector<RenderTrack>&) const noexcept;
     void updatePool();
-    void renderBus (RenderGraph&, RenderTrack&, int len);
+    void renderBus (RenderGraph&, RenderTrack&, int64 pos, int len);
+    /** One plug-in's pass over a block, with its parameter lanes read at `inputAt` (where the
+        sound reaching the track's first plug-in left the timeline) less the latency before it.
+        With lanes moving, it's split on a kParameterGrid-sample grid of the timeline. */
+    void runPlugin (RenderGraph&, RenderTrack&, size_t index, AudioBuffer<float>&, int len, int64 inputAt);
     void mixBus (RenderGraph&, RenderTrack&, int64 pos, int len, int offset, float* const* outDev, int numOut, bool anySolo, bool realtime);
     /** The fader, pan and mute, with their automation lanes read at timeline sample `at` (the
         position the sound at the fader comes from, after plug-in delay compensation). */

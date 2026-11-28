@@ -51,7 +51,19 @@ float fromCurve (AutoKind k, float c) noexcept
     return clampValue (k, c);
 }
 
+float clampValue (const AutoTarget& t, float v) noexcept
+{
+    v = clampValue (t.kind, v);
+    if (t.kind == AutoKind::param && t.steps >= 2)
+    {
+        const float n = (float) (t.steps - 1);
+        v = (float) roundToInt (v * n) / n;
+    }
+    return v;
+}
+
 bool isDiscrete (AutoKind k) noexcept   { return k == AutoKind::mute; }
+bool isDiscrete (const AutoTarget& t) noexcept   { return t.kind == AutoKind::mute || (t.kind == AutoKind::param && t.steps >= 2); }
 
 String formatValue (AutoKind k, float v)
 {
@@ -67,6 +79,8 @@ String formatValue (AutoKind k, float v)
         }
         case AutoKind::mute:
             return v >= 0.5f ? "muted" : "on";
+        case AutoKind::param:
+            return String (roundToInt (v * 1000.0f) / 10.0f, 1) + "%";
         default:
             return String (v, 3);
     }
@@ -83,6 +97,18 @@ bool parseValue (AutoKind k, const String& text, float& out)
         if (s == "muted" || s == "mute" || s == "off" || s == "1" || s == "true" || s == "yes")  { out = 1.0f; return true; }
         if (s == "on" || s == "unmuted" || s == "0" || s == "false" || s == "no" || s == "unmute") { out = 0.0f; return true; }
         return false;
+    }
+
+    if (k == AutoKind::param)
+    {
+        // The normalised value: "0.25", or "25%". (Values in the plug-in's own units are read
+        // by the assistant, which can ask the plug-in.)
+        const bool pc = s.endsWith ("%");
+        s = s.removeCharacters ("% ");
+        if (! s.containsOnly ("-+.0123456789") || ! s.containsAnyOf ("0123456789"))
+            return false;
+        out = jlimit (0.0f, 1.0f, pc ? s.getFloatValue() / 100.0f : s.getFloatValue());
+        return true;
     }
 
     if (k == AutoKind::pan)
@@ -140,6 +166,7 @@ String kindName (AutoKind k)
         case AutoKind::pan:    return "Pan";
         case AutoKind::mute:   return "Mute";
         case AutoKind::send:   return "Send";
+        case AutoKind::param:  return "Parameter";
         default:               return "Unknown";
     }
 }
@@ -152,6 +179,7 @@ String kindId (AutoKind k)
         case AutoKind::pan:    return "pan";
         case AutoKind::mute:   return "mute";
         case AutoKind::send:   return "send";
+        case AutoKind::param:  return "param";
         default:               return "unknown";
     }
 }
@@ -162,6 +190,7 @@ AutoKind kindFromId (const String& s) noexcept
     if (s == "pan")    return AutoKind::pan;
     if (s == "mute")   return AutoKind::mute;
     if (s == "send")   return AutoKind::send;
+    if (s == "param")  return AutoKind::param;
     return AutoKind::unknown;
 }
 
@@ -189,9 +218,9 @@ void sort (AutoLane& lane)
     for (auto& p : lane.points)
     {
         p.beat = jmax (0.0, p.beat);
-        p.value = clampValue (lane.target.kind, p.value);
+        p.value = clampValue (lane.target, p.value);
         p.tension = jlimit (-1.0f, 1.0f, p.tension);
-        if (isDiscrete (lane.target.kind))
+        if (isDiscrete (lane.target))
             p.shape = AutoShape::step;
     }
 }
@@ -199,8 +228,8 @@ void sort (AutoLane& lane)
 int addPoint (AutoLane& lane, AutoPoint p)
 {
     p.beat = jmax (0.0, p.beat);
-    p.value = clampValue (lane.target.kind, p.value);
-    if (isDiscrete (lane.target.kind))
+    p.value = clampValue (lane.target, p.value);
+    if (isDiscrete (lane.target))
         p.shape = AutoShape::step;
     auto it = std::upper_bound (lane.points.begin(), lane.points.end(), p.beat,
                                 [] (double b, const AutoPoint& q) { return b < q.beat; });
@@ -244,7 +273,7 @@ std::set<int> movePoints (AutoLane& lane, const std::set<int>& indices, double b
         auto& p = pts[(size_t) i];
         p.beat = jmax (0.0, p.beat + d);
         if (! exactlyEqual (curveDelta, 0.0f))
-            p.value = fromCurve (kind, toCurve (kind, p.value) + curveDelta);
+            p.value = clampValue (lane.target, fromCurve (kind, toCurve (kind, p.value) + curveDelta));
     }
     return chosen;
 }
@@ -263,7 +292,7 @@ namespace
         const auto& a = *(it - 1);
         const auto& b = *it;
         const auto k = lane.target.kind;
-        if (a.shape == AutoShape::step || isDiscrete (k))
+        if (a.shape == AutoShape::step || isDiscrete (lane.target))
             return a.value;
         const double span = b.beat - a.beat;
         const float t = span > 0.0 ? (float) ((beat - a.beat) / span) : 1.0f;
@@ -378,6 +407,15 @@ var toVar (const AutoLane& lane)
     t->setProperty ("kind", kindId (lane.target.kind));
     if (lane.target.kind == AutoKind::send)
         t->setProperty ("bus", lane.target.bus);
+    if (lane.target.kind == AutoKind::param)
+    {
+        t->setProperty ("plugin", lane.target.plugin);
+        t->setProperty ("param", lane.target.param);
+        if (lane.target.name.isNotEmpty())
+            t->setProperty ("name", lane.target.name);
+        if (lane.target.steps >= 2)
+            t->setProperty ("steps", lane.target.steps);
+    }
     o->setProperty ("target", var (t.get()));
     o->setProperty ("on", lane.on);
     o->setProperty ("shown", lane.shown);
@@ -387,7 +425,7 @@ var toVar (const AutoLane& lane)
     for (auto& p : lane.points)
     {
         Array<var> a { p.beat, p.value };
-        if (p.shape == AutoShape::step && ! isDiscrete (lane.target.kind))
+        if (p.shape == AutoShape::step && ! isDiscrete (lane.target))
             a.add ("step");
         else if (p.shape == AutoShape::curve)
         {
@@ -406,9 +444,19 @@ AutoLane fromVar (const var& v)
     const auto target = v["target"];
     lane.target.kind = kindFromId (target["kind"].toString());
     lane.target.bus = target["bus"].toString();
+    if (lane.target.kind == AutoKind::param)
+    {
+        lane.target.plugin = target["plugin"].toString();
+        lane.target.param = target["param"].toString();
+        lane.target.name = target["name"].toString();
+        lane.target.steps = jlimit (0, 1 << 20, (int) target["steps"]);
+        if (lane.target.steps < 2)
+            lane.target.steps = 0;
+    }
     lane.shown = v.hasProperty ("shown") ? (bool) v["shown"] : true;
     lane.height = v.hasProperty ("height") ? jlimit (28.0f, 240.0f, (float) (double) v["height"]) : 52.0f;
-    if (lane.target.kind == AutoKind::unknown || (lane.target.kind == AutoKind::send && lane.target.bus.isEmpty()))
+    if (lane.target.kind == AutoKind::unknown || (lane.target.kind == AutoKind::send && lane.target.bus.isEmpty())
+        || (lane.target.kind == AutoKind::param && (lane.target.plugin.isEmpty() || lane.target.param.isEmpty())))
     {
         lane.target.kind = AutoKind::unknown;
         lane.raw = JSON::parse (JSON::toString (v, true));
@@ -457,7 +505,7 @@ float AutoLane::valueAt (double beat) const
         return points.back().value;
     const auto& a = *(it - 1);
     const auto& b = *it;
-    if (a.shape == AutoShape::step || automation::isDiscrete (k))
+    if (a.shape == AutoShape::step || automation::isDiscrete (target))
         return a.value;
     const double span = b.beat - a.beat;
     const float t = span > 0.0 ? (float) ((beat - a.beat) / span) : 1.0f;
@@ -480,7 +528,7 @@ AutoCurve AutoCurve::compile (const AutoLane& lane, double samplesPerBeat, doubl
     AutoCurve c;
     c.kind = lane.target.kind;
     const auto k = lane.target.kind;
-    const bool discrete = automation::isDiscrete (k);
+    const bool discrete = automation::isDiscrete (lane.target);
     const auto& pts = lane.points;
 
     for (size_t i = 0; i < pts.size(); ++i)

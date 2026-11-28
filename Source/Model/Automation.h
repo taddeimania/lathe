@@ -34,22 +34,31 @@ struct AutoPoint
     bool operator!= (const AutoPoint& o) const noexcept   { return ! operator== (o); }
 };
 
-/** What a lane drives. `unknown`: a lane from a newer Lathe (plug-in parameters, say). It's
-    kept exactly as it was read and written back, never played or edited. */
-enum class AutoKind { volume, pan, mute, send, unknown };
+/** What a lane drives. `param`: a plug-in's parameter (0.17.1). `unknown`: a lane from a newer
+    Lathe. It's kept exactly as it was read and written back, never played or edited. */
+enum class AutoKind { volume, pan, mute, send, param, unknown };
 
 struct AutoTarget
 {
     AutoKind kind = AutoKind::volume;
     String bus;      // send: the return's uid
+    String plugin;   // param: the plug-in slot's uid (PluginSlot::uid, unique on its track)
+    String param;    // param: the parameter's id (a device's parameter id, a VST3's ParamID)
+    String name;     // param: the parameter's name when the lane was made (shown if it's gone)
+    int steps = 0;   // param: a switch or a menu has this many values (and the lane steps); 0: continuous
 
-    bool operator== (const AutoTarget& o) const noexcept   { return kind == o.kind && bus == o.bus; }
+    /** Same lane: kind and what it drives (not the remembered name or steps). */
+    bool operator== (const AutoTarget& o) const noexcept   { return kind == o.kind && bus == o.bus && plugin == o.plugin && param == o.param; }
     bool operator!= (const AutoTarget& o) const noexcept   { return ! operator== (o); }
 
-    static AutoTarget volume()                   { return { AutoKind::volume, {} }; }
-    static AutoTarget pan()                      { return { AutoKind::pan, {} }; }
-    static AutoTarget mute()                     { return { AutoKind::mute, {} }; }
-    static AutoTarget send (const String& uid)   { return { AutoKind::send, uid }; }
+    static AutoTarget volume()                   { return { AutoKind::volume, {}, {}, {}, {}, 0 }; }
+    static AutoTarget pan()                      { return { AutoKind::pan, {}, {}, {}, {}, 0 }; }
+    static AutoTarget mute()                     { return { AutoKind::mute, {}, {}, {}, {}, 0 }; }
+    static AutoTarget send (const String& uid)   { return { AutoKind::send, uid, {}, {}, {}, 0 }; }
+    static AutoTarget parameter (const String& pluginUid, const String& paramId, const String& paramName, int steps = 0)
+    {
+        return { AutoKind::param, {}, pluginUid, paramId, paramName, steps >= 2 ? steps : 0 };
+    }
 };
 
 struct AutoLane
@@ -73,24 +82,29 @@ struct AutoLane
 namespace automation
 {
     // --- units
+    // Plug-in parameters store the parameter's normalised value, 0..1, and run straight on it
+    // (the plug-in's own knob scale). Their text comes from the plug-in (Edit::formatLaneValue).
     /** The control's lowest and highest value and its resting value, in its own units. */
     float minValue (AutoKind) noexcept;
     float maxValue (AutoKind) noexcept;
     float defaultValue (AutoKind) noexcept;
     float clampValue (AutoKind, float) noexcept;
+    /** Also snaps a switch's or menu's parameter to one of its values. */
+    float clampValue (const AutoTarget&, float) noexcept;
     /** Its value on the curve's scale (0..1 for volume, sends and mute; -1..1 pan), and back. */
     float toCurve (AutoKind, float value) noexcept;
     float fromCurve (AutoKind, float curve) noexcept;
-    /** Discrete controls (mute) always step. */
+    /** Discrete controls (mute, a plug-in's switches and menus) always step. */
     bool isDiscrete (AutoKind) noexcept;
+    bool isDiscrete (const AutoTarget&) noexcept;
     /** "-6.0 dB", "-inf dB", "25% L", "C", "on" / "off". */
     String formatValue (AutoKind, float value);
     /** Reads "-6", "-6 dB", "-inf", "25L", "30% R", "C", "center", "on", "off", "muted"...
         False if it isn't one. */
     bool parseValue (AutoKind, const String&, float& out);
-    /** "Volume", "Pan", "Mute", "Send" (callers add the return's name). */
+    /** "Volume", "Pan", "Mute", "Send", "Parameter" (callers add the return's or plug-in's name). */
     String kindName (AutoKind);
-    String kindId (AutoKind);   // "volume", "pan", "mute", "send"
+    String kindId (AutoKind);   // "volume", "pan", "mute", "send", "param"
     AutoKind kindFromId (const String&) noexcept;
 
     // --- the shape of a segment

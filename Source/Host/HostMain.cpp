@@ -219,6 +219,11 @@ private:
             auto d = obj();
             auto* o = d.getDynamicObject();
             o->setProperty ("name", p->getName (128));
+            // Its own id (a VST3's ParamID): automation lanes go by it, in this process or in Lathe.
+            if (auto* h = dynamic_cast<HostedAudioProcessorParameter*> (p))
+                o->setProperty ("id", h->getParameterID());
+            else if (auto* w = dynamic_cast<AudioProcessorParameterWithID*> (p))
+                o->setProperty ("id", w->paramID);
             o->setProperty ("label", p->getLabel());
             o->setProperty ("default", p->getDefaultValue());
             o->setProperty ("value", p->getValue());
@@ -443,6 +448,17 @@ private:
         sendMessageToCoordinator (toBlock (msg));
     }
 
+    /** Someone grabbed a knob in the plug-in's window: Lathe overrides that knob's lane. */
+    void audioProcessorParameterChangeGestureBegin (AudioProcessor*, int index) override
+    {
+        if (fromLathe.load())
+            return;
+        auto msg = obj();
+        msg.getDynamicObject()->setProperty ("type", "gesture");
+        msg.getDynamicObject()->setProperty ("index", index);
+        sendMessageToCoordinator (toBlock (msg));
+    }
+
     void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override
     {
         if (d.latencyChanged)
@@ -462,8 +478,10 @@ private:
     void run() override
     {
         uint32_t lastDone = shared->doneSeq.load();
-        MidiBuffer midi;
+        MidiBuffer midi, midiPiece, midiOut;
         midi.ensureSize (remote::kMaxMidi * 8);
+        midiPiece.ensureSize (remote::kMaxMidi * 8);
+        midiOut.ensureSize (remote::kMaxMidi * 8);
         float* channels[remote::kMaxChannels] {};
         for (int ch = 0; ch < remote::kMaxChannels; ++ch)
             channels[ch] = shared->audio[ch];
@@ -491,12 +509,47 @@ private:
             }
 
             {
-                AudioBuffer<float> view (channels, numCh, n);
                 const ScopedLock sl (plugin->getCallbackLock());
+                const int changes = jlimit (0, remote::kMaxParamChanges, (int) shared->paramCount);
                 if (plugin->isSuspended())
+                {
+                    AudioBuffer<float> view (channels, numCh, n);
                     view.clear();
-                else
+                }
+                else if (changes == 0)
+                {
+                    AudioBuffer<float> view (channels, numCh, n);
                     plugin->processBlock (view, midi);
+                }
+                else
+                {
+                    // Automation: the pass is split where the parameters change (Lathe puts them
+                    // on its 64-sample grid), each piece after its changes are set.
+                    const auto& params = plugin->getParameters();
+                    float* piece[remote::kMaxChannels] {};
+                    midiOut.clear();
+                    int c = 0;
+                    for (int start = 0; start < n;)
+                    {
+                        while (c < changes && shared->params[c].sampleOffset <= start)
+                        {
+                            const auto& pc = shared->params[c++];
+                            if (auto* p = params[pc.index])
+                                p->setValue (jlimit (0.0f, 1.0f, pc.value));
+                        }
+                        const int end = c < changes ? jlimit (start + 1, n, (int) shared->params[c].sampleOffset) : n;
+                        const int len = end - start;
+                        for (int ch = 0; ch < numCh; ++ch)
+                            piece[ch] = channels[ch] + start;
+                        AudioBuffer<float> view (piece, numCh, len);
+                        midiPiece.clear();
+                        midiPiece.addEvents (midi, start, len, -start);
+                        plugin->processBlock (view, midiPiece);
+                        midiOut.addEvents (midiPiece, 0, len, start);
+                        start = end;
+                    }
+                    midi.swapWith (midiOut);
+                }
             }
 
             int out = 0;

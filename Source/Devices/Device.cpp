@@ -227,11 +227,56 @@ public:
                          + (hasStatus ? 30 : 0);
         setSize (width, height);
 
+        // Right-click any control for its automation menu.
+        for (auto* sec : sectionViews)
+            for (auto* v : sec->controls)
+                for (auto* c : { (Component*) v->knob.get(), (Component*) v->box.get(), (Component*) v->button.get() })
+                    if (c != nullptr)
+                        c->addMouseListener (this, false);
+
         syncFromDevice();
         startTimerHz (20);
     }
 
     ~DeviceEditor() override   { stopTimer(); }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        // Remember what a dot was before the knob under it hears the click as a grab.
+        dotStateAtDown = 0;
+        const auto at = e.getEventRelativeTo (this).getPosition();
+        for (auto* sec : sectionViews)
+            for (auto* v : sec->controls)
+                if (v->autoState != 0 && v->dot.expanded (3).contains (at))
+                    dotStateAtDown = v->autoState;
+        if (! e.mods.isPopupMenu() || ! automationHooks().menu)
+            return;
+        const auto* c = e.eventComponent;
+        for (auto* sec : sectionViews)
+            for (auto* v : sec->controls)
+                if (c != nullptr && (c == v->knob.get() || c == v->box.get() || c == v->button.get()
+                                     || (v->knob != nullptr && v->knob->isParentOf (c))))
+                {
+                    automationHooks().menu (device, v->param, *e.eventComponent);
+                    return;
+                }
+    }
+
+    void mouseUp (const MouseEvent& e) override
+    {
+        // The dot sits over the knob's corner, so the knob hears the click: a click there (not a
+        // turn) is the dot's.
+        if (e.mods.isPopupMenu() || ! e.mouseWasClicked())
+            return;
+        const auto at = e.getEventRelativeTo (this).getPosition();
+        for (auto* sec : sectionViews)
+            for (auto* v : sec->controls)
+                if (dotStateAtDown != 0 && v->dot.expanded (3).contains (at) && automationHooks().clicked)
+                {
+                    automationHooks().clicked (device, v->param, dotStateAtDown == 2);
+                    return;
+                }
+    }
 
     void paint (Graphics& g) override
     {
@@ -279,6 +324,25 @@ public:
             g.setFont (theme::font (12.0f));
             g.drawText (String (shownMeter, 1), r.removeFromBottom (18), Justification::centred, false);
         }
+
+        // Automation: a dot beside a knob its lane plays, a ring while it's overridden.
+        for (auto* sec : sectionViews)
+            for (auto* v : sec->controls)
+            {
+                if (v->autoState == 0)
+                    continue;
+                auto d = v->dot.toFloat();
+                if (v->autoState == 1)
+                {
+                    g.setColour (theme::accent);
+                    g.fillEllipse (d);
+                }
+                else
+                {
+                    g.setColour (v->autoState == 2 ? theme::accent : theme::textDim);
+                    g.drawEllipse (d.reduced (0.6f), 1.3f);
+                }
+            }
 
         // Status.
         if (status.isNotEmpty())
@@ -334,6 +398,7 @@ public:
                 // Every control's label sits on the same line as the knobs' labels.
                 auto top = cell.removeFromTop (76);
                 auto labelRow = cell.removeFromTop (18);
+                v.dot = Rectangle<int> (top.getRight() - 13, top.getY() + 3, 7, 7);
                 if (v.knob != nullptr)
                     v.knob->setBounds (top.reduced (6, 0));
                 else if (v.box != nullptr)
@@ -351,6 +416,8 @@ private:
     struct ControlView
     {
         String param;
+        int autoState = 0;     // automationHooks().state
+        Rectangle<int> dot;
         Label label;
         std::unique_ptr<Slider> knob;
         std::unique_ptr<ComboBox> box;
@@ -404,15 +471,34 @@ private:
         }
         if (actionButton.isVisible())
             actionButton.setToggleState (device.actionActive(), dontSendNotification);
+        bool dotsChanged = false;
         for (auto* s : sectionViews)
             for (auto* v : s->controls)
             {
+                // Follow automation: the engine sets the parameter without telling the
+                // attachments, so show what it plays (unless the control is being moved).
+                const float now = device.get (v->param.toRawUTF8());
+                if (v->knob != nullptr && ! v->knob->isMouseButtonDown() && std::abs (v->knob->getValue() - now) > 1.0e-6)
+                    v->knob->setValue (now, dontSendNotification);
+                else if (v->box != nullptr && ! v->box->isPopupActive() && v->box->getSelectedItemIndex() != roundToInt (now))
+                    v->box->setSelectedItemIndex (roundToInt (now), dontSendNotification);
+                else if (v->button != nullptr && v->button->getToggleState() != (now >= 0.5f))
+                    v->button->setToggleState (now >= 0.5f, dontSendNotification);
+                const int st = automationHooks().state ? automationHooks().state (device, v->param) : 0;
+                if (st != v->autoState)
+                {
+                    v->autoState = st;
+                    dotsChanged = true;
+                }
+
                 const bool active = device.isControlActive (v->param);
                 for (auto* c : { (Component*) v->knob.get(), (Component*) v->box.get(), (Component*) v->button.get() })
                     if (c != nullptr && c->isEnabled() != active)
                         c->setEnabled (active);
                 v->label.setAlpha (active ? 1.0f : 0.5f);
             }
+        if (dotsChanged)
+            repaint();
     }
 
     void timerCallback() override
@@ -436,9 +522,16 @@ private:
     Rectangle<int> meterBounds;
     String status;
     bool hasStatus = false;
+    int dotStateAtDown = 0;
     float shownMeter = 0.0f;
 };
 } // namespace
+
+AutomationHooks& automationHooks()
+{
+    static AutomationHooks hooks;
+    return hooks;
+}
 
 AudioProcessorEditor* Device::createEditor()
 {

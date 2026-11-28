@@ -77,6 +77,7 @@ struct RenderPlugin
     std::shared_ptr<PluginSlot> slot;
     AudioPluginInstance* processor = nullptr;
     int numChannels = 2;
+    int latencyBefore = 0;   // the latency of the plug-ins before it on its track (its input is this late)
 };
 
 struct RenderSend
@@ -124,6 +125,7 @@ struct RenderTrack
     int numChannels = 2;
     AudioBuffer<float> buffer;
     MidiBuffer midi;
+    MidiBuffer midiPiece, midiSplit;   // a plug-in's pass split for automation (runPlugin)
     AudioBuffer<float> scratch;     // this track's own temp buffer (clip reading), so tracks can render at once
     bool heardElsewhere = false;    // set while rendering, used while mixing (see renderTrack)
     float costUs = 0.0f;            // how long rendering takes (running average), to hand out heavy tracks first
@@ -161,9 +163,31 @@ struct AutomationSet
                     return curve;
             return nullptr;
         }
+
+        /** A plug-in parameter lane, resolved to what it sets. */
+        struct Param
+        {
+            const PluginSlot* slot = nullptr;
+            AudioProcessorParameter* param = nullptr;
+            const AutoCurve* curve = nullptr;
+            const std::atomic<bool>* overridden = nullptr;
+            // How it's set: a built-in device also gets its raw value (what its sound reads); a
+            // plug-in run separately gets a change in the next block's table (RemoteShared).
+            std::atomic<float>* deviceRaw = nullptr;
+            RangedAudioParameter* ranged = nullptr;
+            RemotePluginInstance* remote = nullptr;
+            int index = 0;
+            mutable float last = -1.0f;   // what it was set to last (the track's render thread only)
+        };
+        std::vector<Param> params;   // in chain order
     };
 
     std::vector<std::unique_ptr<AutoCurve>> curves;
+    // Kept alive while the set is (the parameters belong to their plug-ins). Declared before the
+    // watches, so those stop listening first.
+    std::vector<std::shared_ptr<PluginSlot>> slots;
+    std::vector<std::shared_ptr<std::atomic<bool>>> flags;
+    std::vector<std::unique_ptr<AudioProcessorParameter::Listener>> watches;
     std::vector<std::pair<const Track*, Lanes>> byTrack;   // sorted by track
 
     const Lanes* find (const Track* t) const noexcept
@@ -253,9 +277,17 @@ struct RecordSession
 };
 
 //==============================================================================
+namespace
+{
+    /** While a plug-in's pass is split for automation (Engine::runPlugin): how far into the block
+        this piece starts, so the plug-in sees its own position. Per render thread. */
+    thread_local int64 playHeadPieceOffset = 0;
+}
+
 Optional<AudioPlayHead::PositionInfo> HostPlayHead::getPosition() const
 {
     PositionInfo info;
+    const int64 position = this->position + playHeadPieceOffset;
     info.setBpm (bpm);
     info.setTimeSignature (TimeSignature { num, den });
     info.setTimeInSamples (position);
@@ -739,6 +771,8 @@ std::shared_ptr<PluginSlot> Engine::remakeSlot (PluginSlot& slot, bool separate,
         state = slot.savedState;
     auto fresh = makeSlot (slot.description, state, error, separate);
     fresh->bypassed = slot.bypassed.load();
+    fresh->uid = slot.uid;   // the same plug-in: its lanes stay on it
+    fresh->paramOverrides = slot.paramOverrides;
     return fresh;
 }
 
@@ -809,6 +843,7 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
             p.slot = slot;
             p.processor = slot->instance.get();
             p.numChannels = jmax (2, p.processor->getTotalNumInputChannels(), p.processor->getTotalNumOutputChannels());
+            p.latencyBefore = rt.latency;
             rt.numChannels = jmax (rt.numChannels, p.numChannels);
             if (! slot->bypassed)
                 rt.latency += p.processor->getLatencySamples();
@@ -820,6 +855,8 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
         rt.buffer.setSize (rt.numChannels, bs);
         rt.buffer.clear();
         rt.midi.ensureSize (4096);
+        rt.midiPiece.ensureSize (4096);
+        rt.midiSplit.ensureSize (4096);
         rt.scratch.setSize (2, bs);
 
         if (t->isMidi())
@@ -1075,7 +1112,63 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
     return g;
 }
 
-std::unique_ptr<AutomationSet> Engine::compileAutomation (const Edit& e, double sr)
+namespace
+{
+/** Listens to an automated plug-in parameter: turning the knob (in Lathe's device panel or the
+    plug-in's own window) overrides its lane, as moving a fader does. A gesture (a knob grabbed)
+    always counts. A change without one counts when it's on the message thread and isn't a value
+    the lane has just played (some plug-ins echo what the host set). */
+struct ParamWatch final : public AudioProcessorParameter::Listener
+{
+    ParamWatch (AudioProcessorParameter& p, std::shared_ptr<std::atomic<bool>> f, Edit& e, const AutoCurve& c,
+                const std::atomic<int64>& pos, double rate)
+        : param (p), flag (std::move (f)), edit (e), curve (c), position (pos), sampleRate (rate)
+    {
+        param.addListener (this);
+    }
+    ~ParamWatch() override   { param.removeListener (this); }
+
+    void parameterValueChanged (int, float v) override
+    {
+        if (flag->load() || ! MessageManager::existsAndIsCurrentThread())
+            return;
+        // What the lane played over the last second (messages from a plug-in run separately
+        // come a little late), and just ahead.
+        const double now = (double) position.load();
+        float lo = 1.0f, hi = 0.0f;
+        for (int k = 0; k <= 32; ++k)
+        {
+            const float y = curve.valueAt (now - sampleRate + k * (sampleRate * 1.1 / 32.0));
+            lo = jmin (lo, y);
+            hi = jmax (hi, y);
+        }
+        if (v >= lo - 0.002f && v <= hi + 0.002f)
+            return;
+        takeOver();
+    }
+
+    void parameterGestureChanged (int, bool starting) override
+    {
+        if (starting && ! flag->load())
+            takeOver();
+    }
+
+    void takeOver()
+    {
+        flag->store (true);
+        edit.sendChangeMessage();   // the lane goes grey; the engine reads the flag
+    }
+
+    AudioProcessorParameter& param;
+    std::shared_ptr<std::atomic<bool>> flag;
+    Edit& edit;
+    const AutoCurve& curve;
+    const std::atomic<int64>& position;
+    double sampleRate;
+};
+} // namespace
+
+std::unique_ptr<AutomationSet> Engine::compileAutomation (Edit& e, double sr)
 {
     auto set = std::make_unique<AutomationSet>();
     const double spb = e.samplesPerBeat (sr);
@@ -1089,7 +1182,9 @@ std::unique_ptr<AutomationSet> Engine::compileAutomation (const Edit& e, double 
         {
             if (! lane.isActive())
                 continue;
-            set->curves.push_back (std::make_unique<AutoCurve> (AutoCurve::compile (lane, spb, declick)));
+            // A parameter changes on the 64-sample grid, and a step lands there as a step (the
+            // plug-in smooths its own controls).
+            set->curves.push_back (std::make_unique<AutoCurve> (AutoCurve::compile (lane, spb, lane.target.kind == AutoKind::param ? 0.0 : declick)));
             const auto* curve = set->curves.back().get();
             switch (lane.target.kind)
             {
@@ -1103,9 +1198,41 @@ std::unique_ptr<AutomationSet> Engine::compileAutomation (const Edit& e, double 
                         any = true;
                     }
                     break;
+                case AutoKind::param:
+                {
+                    auto slot = Edit::pluginFor (*t, lane.target);
+                    auto* param = Edit::parameterFor (*t, lane.target);
+                    if (slot == nullptr || param == nullptr)
+                        break;   // the plug-in is missing, or the parameter is gone: kept, not played
+                    AutomationSet::Lanes::Param pl;
+                    pl.slot = slot.get();
+                    pl.param = param;
+                    pl.curve = curve;
+                    pl.index = param->getParameterIndex();
+                    auto flag = slot->overrideFlag (lane.target.param);
+                    pl.overridden = flag.get();
+                    if (auto* device = dynamic_cast<devices::Device*> (slot->instance.get()))
+                    {
+                        pl.ranged = dynamic_cast<RangedAudioParameter*> (param);
+                        pl.deviceRaw = pl.ranged != nullptr ? device->state.getRawParameterValue (lane.target.param) : nullptr;
+                    }
+                    pl.remote = dynamic_cast<RemotePluginInstance*> (slot->instance.get());
+                    set->watches.push_back (std::make_unique<ParamWatch> (*param, flag, e, *curve, positionSamples, sr));
+                    set->flags.push_back (std::move (flag));
+                    set->slots.push_back (slot);
+                    lanes.params.push_back (pl);
+                    any = true;
+                    break;
+                }
                 default: break;
             }
         }
+        // In chain order, so a plug-in's lanes sit together.
+        std::stable_sort (lanes.params.begin(), lanes.params.end(), [&] (const auto& a, const auto& b)
+        {
+            auto order = [&] (const PluginSlot* s) { for (size_t i = 0; i < t->plugins.size(); ++i) if (t->plugins[i].get() == s) return i; return t->plugins.size(); };
+            return order (a.slot) < order (b.slot);
+        });
         if (any)
             set->byTrack.push_back ({ t.get(), std::move (lanes) });
     }
@@ -1865,10 +1992,10 @@ void Engine::renderTrackTimed (RenderGraph& g, RenderTrack& rt, int64 pos, int l
     noteCost (rt, start, realtime && measureThisBlock.load (std::memory_order_relaxed));
 }
 
-void Engine::renderBusTimed (RenderGraph& g, RenderTrack& rt, int len)
+void Engine::renderBusTimed (RenderGraph& g, RenderTrack& rt, int64 pos, int len)
 {
     const auto start = Time::getHighResolutionTicks();
-    renderBus (g, rt, len);
+    renderBus (g, rt, pos, len);
     noteCost (rt, start, measureThisBlock.load (std::memory_order_relaxed));
 }
 
@@ -1912,21 +2039,21 @@ void Engine::renderTracks (RenderGraph& g, int64 pos, int len, int offset, bool 
     }
 }
 
-void Engine::renderBuses (RenderGraph& g, int len)
+void Engine::renderBuses (RenderGraph& g, int64 pos, int len)
 {
     if (! worthSharing (g.buses))
     {
         for (auto& rt : g.buses)
-            renderBusTimed (g, rt, len);
+            renderBusTimed (g, rt, pos, len);
         return;
     }
 
-    BlockJob job { this, &g, &g.busTasks, 0, len, 0, 0, false, false, false, nullptr };
+    BlockJob job { this, &g, &g.busTasks, pos, len, 0, 0, false, false, false, nullptr };
     sortByCost (g.busTasks, g.buses);
     renderPool->run ((int) g.busTasks.size(), [] (void* context, int i)
     {
         auto& j = *static_cast<BlockJob*> (context);
-        j.engine->renderBusTimed (*j.g, j.g->buses[(*j.tasks)[(size_t) i]], j.len);
+        j.engine->renderBusTimed (*j.g, j.g->buses[(*j.tasks)[(size_t) i]], j.pos, j.len);
     }, &job);
 }
 
@@ -2039,7 +2166,7 @@ void Engine::renderChunk (RenderGraph& g, int64 pos, int len, int offset, bool r
                 c.sum.addFrom (ch, 0, c.trackSum, ch, 0, len);
         }
 
-    renderBuses (g, len);
+    renderBuses (g, pos, len);
     for (auto& rt : g.buses)
         mixBus (g, rt, pos, len, offset, outDev, numOut, anySoloBus, realtime);
 
@@ -2050,11 +2177,7 @@ void Engine::renderChunk (RenderGraph& g, int64 pos, int len, int offset, bool r
     {
         if (i == m.eqAfter)
             m.track->rtEq.process (m.track->eq, m.buffer, len, g.sampleRate);
-        auto& p = m.plugins[i];
-        if (p.slot->bypassed.load())
-            continue;
-        AudioBuffer<float> view (m.buffer.getArrayOfWritePointers(), p.numChannels, len);
-        p.processor->processBlock (view, m.midi);
+        runPlugin (g, m, i, m.buffer, len, pos - g.trackLatency - g.busLatency);
     }
     if (m.eqAfter >= m.plugins.size())
         m.track->rtEq.process (m.track->eq, m.buffer, len, g.sampleRate);
@@ -2340,6 +2463,119 @@ void Engine::addToOutput (const AudioBuffer<float>& buf, int len, int offset, in
 // different threads at once. mixTrack then adds it into the shared places (cue mixes, sends,
 // buses, master, hardware) and has to run in g.order, one track at a time: always summing in
 // the same order keeps the output identical to the bit, however the rendering was shared out.
+void Engine::runPlugin (RenderGraph& g, RenderTrack& rt, size_t index, AudioBuffer<float>& buf, int len, int64 inputAt)
+{
+    auto& p = rt.plugins[index];
+    // Its parameter lanes (they sit together, in chain order), read where its input left the
+    // timeline: after the plug-ins before it, and their latency.
+    const AutomationSet::Lanes::Param* first = nullptr;
+    int count = 0;
+    if (const auto* lanes = lanesFor (g, *rt.track))
+        for (auto& pl : lanes->params)
+            if (pl.slot == p.slot.get())
+            {
+                if (first == nullptr)
+                    first = &pl;
+                ++count;
+            }
+            else if (first != nullptr)
+                break;
+
+    const bool bypassed = p.slot->bypassed.load();
+    auto process = [&] (AudioBuffer<float>& view, MidiBuffer& midi)
+    {
+        if (! bypassed)
+            p.processor->processBlock (view, midi);
+    };
+
+    if (count == 0)
+    {
+        AudioBuffer<float> view (buf.getArrayOfWritePointers(), p.numChannels, len);
+        process (view, rt.midi);
+        return;
+    }
+
+    constexpr int64 grid = kParameterGrid;
+    const int64 at = inputAt - p.latencyBefore;
+    auto cellOf = [] (int64 x) { const int64 r = x % grid; return x - (r < 0 ? r + grid : r); };
+    auto set = [] (const AutomationSet::Lanes::Param& pl, float v) noexcept
+    {
+        pl.last = v;
+        pl.param->setValue (v);
+        if (pl.deviceRaw != nullptr && pl.ranged != nullptr)
+            pl.deviceRaw->store (pl.ranged->convertFrom0to1 (v));
+    };
+
+    // A plug-in run separately: each change goes in the block's table with its position, and
+    // LatheHost splits the plug-in's pass there (one trip to it per block, as always).
+    if (first->remote != nullptr)
+    {
+        for (int k = 0; k < count; ++k)
+        {
+            const auto& pl = first[k];
+            if (pl.overridden->load (std::memory_order_relaxed))
+                continue;
+            for (int64 cell = cellOf (at); cell < at + len; cell += grid)
+            {
+                const float v = pl.curve->valueAt ((double) cell);
+                if (exactlyEqual (v, pl.last))
+                    continue;
+                pl.last = v;
+                pl.remote->queueParameter (pl.index, v, (int) jmax ((int64) 0, cell - at));
+            }
+        }
+        AudioBuffer<float> view (buf.getArrayOfWritePointers(), p.numChannels, len);
+        process (view, rt.midi);
+        return;
+    }
+
+    // In this process: if every lane holds still over the block, set them once; otherwise the
+    // pass is split on the grid, each piece with its cell's values. The values are a function of
+    // the timeline alone, so the sound doesn't depend on the block size.
+    bool flat = true;
+    for (int k = 0; k < count && flat; ++k)
+        if (! first[k].overridden->load (std::memory_order_relaxed))
+        {
+            const int64 c0 = cellOf (at);
+            flat = first[k].curve->isFlat ((double) c0, (int) (at + len - c0));
+        }
+
+    if (flat)
+    {
+        for (int k = 0; k < count; ++k)
+            if (! first[k].overridden->load (std::memory_order_relaxed))
+                if (const float v = first[k].curve->valueAt ((double) cellOf (at)); ! exactlyEqual (v, first[k].last))
+                    set (first[k], v);
+        AudioBuffer<float> view (buf.getArrayOfWritePointers(), p.numChannels, len);
+        process (view, rt.midi);
+        return;
+    }
+
+    float* chans[kMaxChannels] {};
+    const int numCh = jmin (p.numChannels, buf.getNumChannels(), (int) kMaxChannels);
+    rt.midiSplit.clear();
+    for (int s = 0; s < len;)
+    {
+        const int64 cell = cellOf (at + s);
+        const int n = (int) jmin ((int64) (len - s), cell + grid - (at + s));
+        for (int k = 0; k < count; ++k)
+            if (! first[k].overridden->load (std::memory_order_relaxed))
+                if (const float v = first[k].curve->valueAt ((double) cell); ! exactlyEqual (v, first[k].last))
+                    set (first[k], v);
+        for (int ch = 0; ch < numCh; ++ch)
+            chans[ch] = buf.getWritePointer (ch, s);
+        AudioBuffer<float> view (chans, numCh, n);
+        rt.midiPiece.clear();
+        rt.midiPiece.addEvents (rt.midi, s, n, -s);
+        playHeadPieceOffset = s;
+        process (view, rt.midiPiece);
+        playHeadPieceOffset = 0;
+        rt.midiSplit.addEvents (rt.midiPiece, 0, n, s);
+        s += n;
+    }
+    rt.midi.swapWith (rt.midiSplit);
+}
+
 void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, int offset, bool rolling,
                           const float* const* inDev, int numIn, bool realtime, bool notesOff)
 {
@@ -2514,12 +2750,7 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
     {
         if (i == rt.eqAfter)
             t.rtEq.process (t.eq, buf, len, g.sampleRate);
-        auto& p = rt.plugins[i];
-        if (! p.slot->bypassed.load())
-        {
-            AudioBuffer<float> view (buf.getArrayOfWritePointers(), p.numChannels, len);
-            p.processor->processBlock (view, rt.midi);
-        }
+        runPlugin (g, rt, i, buf, len, pos);
         if ((int) i == rt.midiTapAfter)
             captureMidi();
     }
@@ -2588,20 +2819,17 @@ void Engine::mixTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, int 
 // A bus's block, in the same two halves as a track's: renderBus (its plug-ins, on any thread,
 // once every track has been mixed into it) and mixBus (into the cue mixes and the master, in
 // order).
-void Engine::renderBus (RenderGraph& g, RenderTrack& rt, int len)
+void Engine::renderBus (RenderGraph& g, RenderTrack& rt, int64 pos, int len)
 {
     auto& t = *rt.track;
     rt.midi.clear();
 
+    // What comes in left the timeline trackLatency samples ago (the tracks are lined up).
     for (size_t i = 0; i < rt.plugins.size(); ++i)
     {
         if (i == rt.eqAfter)
             t.rtEq.process (t.eq, rt.buffer, len, g.sampleRate);
-        auto& p = rt.plugins[i];
-        if (p.slot->bypassed.load())
-            continue;
-        AudioBuffer<float> view (rt.buffer.getArrayOfWritePointers(), p.numChannels, len);
-        p.processor->processBlock (view, rt.midi);
+        runPlugin (g, rt, i, rt.buffer, len, pos - g.trackLatency);
     }
 
     if (rt.eqAfter >= rt.plugins.size())
