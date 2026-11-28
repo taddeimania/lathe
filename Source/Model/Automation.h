@@ -1,0 +1,154 @@
+#pragma once
+
+#include "../Common.h"
+#include <set>
+
+namespace lathe
+{
+//==============================================================================
+// Automation: lanes of points that move a control over the song (docs/automation.md).
+//
+// A lane belongs to a track (or return, bus, or the master) and drives one control: its volume,
+// pan or mute, or a send level. Points sit at song positions in beats and hold a value in the
+// control's own units (dB, -1..1 pan, 0/1 mute). Between points the value travels in a straight
+// line, a bend, or holds until the next one (a step). Volume and send curves run on the
+// fader's scale (dbToFaderPos), so a straight line sounds like pushing the fader steadily.
+//
+// Nothing here touches the audio thread: the engine compiles lanes into AutoCurves (positions
+// in samples, values on the curve's scale) and reads those.
+//==============================================================================
+
+enum class AutoShape { linear = 0, curve = 1, step = 2 };
+
+struct AutoPoint
+{
+    double beat = 0.0;
+    float value = 0.0f;                    // in the lane's own units
+    AutoShape shape = AutoShape::linear;   // how it travels to the next point
+    float tension = 0.0f;                  // -1..1 for `curve`: < 0 starts slow, > 0 starts fast
+
+    bool operator== (const AutoPoint& o) const noexcept
+    {
+        return exactlyEqual (beat, o.beat) && exactlyEqual (value, o.value) && shape == o.shape && exactlyEqual (tension, o.tension);
+    }
+    bool operator!= (const AutoPoint& o) const noexcept   { return ! operator== (o); }
+};
+
+/** What a lane drives. `unknown`: a lane from a newer Lathe (plug-in parameters, say). It's
+    kept exactly as it was read and written back, never played or edited. */
+enum class AutoKind { volume, pan, mute, send, unknown };
+
+struct AutoTarget
+{
+    AutoKind kind = AutoKind::volume;
+    String bus;      // send: the return's uid
+
+    bool operator== (const AutoTarget& o) const noexcept   { return kind == o.kind && bus == o.bus; }
+    bool operator!= (const AutoTarget& o) const noexcept   { return ! operator== (o); }
+
+    static AutoTarget volume()                   { return { AutoKind::volume, {} }; }
+    static AutoTarget pan()                      { return { AutoKind::pan, {} }; }
+    static AutoTarget mute()                     { return { AutoKind::mute, {} }; }
+    static AutoTarget send (const String& uid)   { return { AutoKind::send, uid }; }
+};
+
+struct AutoLane
+{
+    AutoTarget target;
+    std::vector<AutoPoint> points;   // in order of beat; two may share a beat (a jump)
+    bool on = true;                  // off: ignored, the control keeps its own value
+    bool shown = true;               // drawn under the track while the track shows its lanes
+    float height = 52.0f;            // its row in the arrangement
+    var raw;                         // unknown lanes: what was read, written back as it was
+
+    bool isKnown() const noexcept    { return target.kind != AutoKind::unknown; }
+    /** Plays: on, known and has points. (An overridden control is the engine's business.) */
+    bool isActive() const noexcept   { return on && isKnown() && ! points.empty(); }
+    /** The value at a beat, in the lane's units (no declick; what the lane draws). */
+    float valueAt (double beat) const;
+    /** Same content (what undo and Cloud compare): points, target and on; not the view state. */
+    bool sameContent (const AutoLane& o) const;
+};
+
+namespace automation
+{
+    // --- units
+    /** The control's lowest and highest value and its resting value, in its own units. */
+    float minValue (AutoKind) noexcept;
+    float maxValue (AutoKind) noexcept;
+    float defaultValue (AutoKind) noexcept;
+    float clampValue (AutoKind, float) noexcept;
+    /** Its value on the curve's scale (0..1 for volume, sends and mute; -1..1 pan), and back. */
+    float toCurve (AutoKind, float value) noexcept;
+    float fromCurve (AutoKind, float curve) noexcept;
+    /** Discrete controls (mute) always step. */
+    bool isDiscrete (AutoKind) noexcept;
+    /** "-6.0 dB", "-inf dB", "25% L", "C", "on" / "off". */
+    String formatValue (AutoKind, float value);
+    /** Reads "-6", "-6 dB", "-inf", "25L", "30% R", "C", "center", "on", "off", "muted"...
+        False if it isn't one. */
+    bool parseValue (AutoKind, const String&, float& out);
+    /** "Volume", "Pan", "Mute", "Send" (callers add the return's name). */
+    String kindName (AutoKind);
+    String kindId (AutoKind);   // "volume", "pan", "mute", "send"
+    AutoKind kindFromId (const String&) noexcept;
+
+    // --- the shape of a segment
+    /** Where a segment's value has got to, 0..1, a fraction t of the way along it. */
+    float shapeAt (AutoShape, float tension, float t) noexcept;
+
+    // --- editing (all keep the points in order and values in range)
+    void sort (AutoLane&);
+    /** Adds a point and returns its index (after any already at that beat). */
+    int addPoint (AutoLane&, AutoPoint);
+    void removePoints (AutoLane&, const std::set<int>& indices);
+    /** Moves the chosen points by a number of beats and an amount on the curve's scale, as one
+        block: they keep their spacing and never cross the unchosen points next to them, and
+        never go before beat 0. Returns the indices the moved points have afterwards. */
+    std::set<int> movePoints (AutoLane&, const std::set<int>& indices, double beats, float curveDelta);
+    /** Replaces everything from `from` up to (not including) `to` with `list` (beats from `from`
+        to `to`). The value at `from` is kept up to it, and the value the lane had at `to` carries
+        on from there, unless `list` has a point right at `to` (then that carries on, until the
+        lane's next point). to < 0: to the end. */
+    void replaceRange (AutoLane&, std::vector<AutoPoint> list, double from, double to);
+    /** Takes out the points from `from` up to `to`, keeping the lane's values at both edges
+        (so the rest still plays the same). to < 0: to the end. */
+    void clearRange (AutoLane&, double from, double to);
+    /** A ramp from `start` at `from` to `end` at `to`, replacing the points between. Before it
+        the lane plays as it did; after it, it heads from `end` for its next point. */
+    void ramp (AutoLane&, double from, double to, float start, float end, AutoShape, float tension = 0.0f);
+    /** The point indices between two beats (inclusive). */
+    std::set<int> pointsIn (const AutoLane&, double from, double to);
+
+    // --- files
+    var toVar (const AutoLane&);
+    /** A lane from a file. Lanes this Lathe doesn't know come back as kind `unknown`, holding
+        the original in `raw`. */
+    AutoLane fromVar (const var&);
+}
+
+//==============================================================================
+/** A lane compiled for playback: positions in samples, values on the curve's scale, steps
+    and jumps turned into short ramps (declicks) so nothing clicks. Built on the message
+    thread; the audio thread only reads it (valueAt and fill don't allocate). */
+struct AutoCurve
+{
+    AutoKind kind = AutoKind::volume;
+    struct Node { double x; float y; AutoShape shape; float tension; };
+    std::vector<Node> nodes;
+
+    /** declick: how long a step or a jump takes, in samples (0: instant). */
+    static AutoCurve compile (const AutoLane&, double samplesPerBeat, double declick);
+
+    bool empty() const noexcept   { return nodes.empty(); }
+    float valueAt (double x) const noexcept;
+    /** out[n] = valueAt (x0 + n) for n in [0, len). */
+    void fill (double x0, int len, float* out) const noexcept;
+    /** True if the value doesn't change over [x0, x0 + len). */
+    bool isFlat (double x0, int len) const noexcept;
+};
+
+/** How long a step or jump takes in playback: 3 ms. */
+constexpr double kAutomationDeclickSeconds = 0.003;
+
+} // namespace lathe

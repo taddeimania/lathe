@@ -66,6 +66,9 @@ public:
 
 private:
     var trackSummary (const Track&) const;
+    /** A track's automation lanes: what each drives, whether it plays, and its points (all of
+        them up to 64, else a summary). `full` false: one line for describe_session. */
+    var automationOf (const Track&, bool full) const;
     var pluginList (const Track&) const;
     String describeInput (const Track&) const;
     String describeOutput (const Track&) const;

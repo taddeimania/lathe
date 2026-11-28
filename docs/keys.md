@@ -22,7 +22,8 @@ Every shortcut in one place. On the Mac use Cmd; on Windows and Linux, Ctrl.
 | Cmd/Ctrl+J | Join the selected clips on each track into one clip (audio is rendered to a new file) |
 | Cmd/Ctrl+E | Split the selected clips at the start marker |
 | Delete | Delete the selected clips (or notes in the piano roll) |
-| Cmd/Ctrl+Z, Shift+Z | Undo / redo: clips and notes, tracks, returns, groups, plug-ins, routing, sends, names, tempo, and fader, pan, send level and channel EQ moves |
+| Cmd/Ctrl+Z, Shift+Z | Undo / redo: clips and notes, tracks, returns, groups, plug-ins, routing, sends, names, tempo, automation, and fader, pan, send level and channel EQ moves |
+| Automation lane | **A** in a track's header shows its lanes. Click to add a point (Cmd/Ctrl: off the grid), drag to move, double-click to delete, drag a box to select, Delete removes the selection, Alt-drag between points to curve. See [Automation](automation.md) |
 | Cmd/Ctrl+K | Compare: Before, Now and a reference track, playing in step (1, 2, 3 switch; Space plays) |
 | Cmd/Ctrl+Alt+Z | Undo History: every step, who made it (you or the AI assistant) and when; click one to go back to just before it |
 | File > New from Template > Delete Template | Delete any template, built-in ones too (**Restore Built-in Templates** brings those back) |

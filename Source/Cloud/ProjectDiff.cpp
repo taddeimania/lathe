@@ -234,6 +234,91 @@ void diffSends (const var& a, const var& b, const std::map<int, String>& returnN
     }
 }
 
+/** What's said about a song's automation lanes: "volume automation added (bars 9-17, 6 points)",
+    "pan automation changed in bars 12-14", "send to Verb automation removed". View state (which
+    lanes show) and empty lanes don't count. */
+struct DiffContext
+{
+    double beatsPerBar = 4.0;
+    std::map<String, String> returnNamesByUid;
+};
+
+void diffAutomation (const var& a, const var& b, const DiffContext& dc, StringArray& changes)
+{
+    struct Lane { var data; String name; };
+    auto lanesOf = [&] (const var& list)
+    {
+        std::map<String, Lane> out;
+        for (auto& l : arrayOf (list))
+        {
+            const auto target = l["target"];
+            const auto kind = target["kind"].toString();
+            const bool known = kind == "volume" || kind == "pan" || kind == "mute" || kind == "send";
+            if (known && arrayOf (l["points"]).isEmpty())
+                continue;
+            String name = kind;
+            if (kind == "send")
+            {
+                auto it = dc.returnNamesByUid.find (target["bus"].toString());
+                name = "send to " + (it != dc.returnNamesByUid.end() ? it->second : String ("a return"));
+            }
+            else if (! known)
+                name = "a newer Lathe's";
+            out[JSON::toString (target, true)] = { l, name };
+        }
+        return out;
+    };
+    const auto before = lanesOf (a), after = lanesOf (b);
+
+    auto bar = [&] (double beat) { return (int) std::floor (beat / dc.beatsPerBar + 1.0e-9) + 1; };
+    auto bars = [&] (double from, double to)
+    {
+        const int x = bar (from), y = jmax (x, bar (to));
+        return x == y ? "bar " + String (x) : "bars " + String (x) + "-" + String (y);
+    };
+    auto span = [] (const Array<var>& pts, double& lo, double& hi)
+    {
+        for (auto& p : pts)
+            if (auto* pa = p.getArray(); pa != nullptr && ! pa->isEmpty())
+            {
+                lo = jmin (lo, (double) (*pa)[0]);
+                hi = jmax (hi, (double) (*pa)[0]);
+            }
+    };
+
+    for (auto& [key, lane] : after)
+    {
+        const auto& pts = arrayOf (lane.data["points"]);
+        auto it = before.find (key);
+        if (it == before.end())
+        {
+            double lo = 1.0e12, hi = -1.0e12;
+            span (pts, lo, hi);
+            changes.add (lane.name + " automation added" + (pts.isEmpty() ? String()
+                         : " (" + bars (lo, hi) + ", " + String (pts.size()) + (pts.size() == 1 ? " point)" : " points)")));
+            continue;
+        }
+        const auto& old = it->second.data;
+        const bool onBefore = old.getProperty ("on", true), onAfter = lane.data.getProperty ("on", true);
+        if (onBefore != onAfter)
+            changes.add (lane.name + " automation turned " + (onAfter ? "on" : "off"));
+        if (! same (old["points"], lane.data["points"]))
+        {
+            // Where it changed: the points only one side has.
+            const auto& was = arrayOf (old["points"]);
+            double lo = 1.0e12, hi = -1.0e12;
+            Array<var> differ;
+            for (auto& p : pts)  { bool found = false; for (auto& q : was) found = found || same (p, q); if (! found) differ.add (p); }
+            for (auto& q : was)  { bool found = false; for (auto& p : pts) found = found || same (p, q); if (! found) differ.add (q); }
+            span (differ, lo, hi);
+            changes.add (lane.name + " automation changed" + (lo <= hi ? " in " + bars (lo, hi) : String()));
+        }
+    }
+    for (auto& [key, lane] : before)
+        if (after.count (key) == 0)
+            changes.add (lane.name + " automation removed");
+}
+
 /** Every channel (track, return, master) keyed by id, plus what kind it is. */
 struct Channel { var data; String role; };
 
@@ -247,7 +332,7 @@ std::map<int, Channel> channelsOf (const var& project)
     return out;
 }
 
-StringArray channelChanges (const var& a, const var& b, const std::map<int, String>& returnNames)
+StringArray channelChanges (const var& a, const var& b, const std::map<int, String>& returnNames, const DiffContext& dc)
 {
     StringArray c;
     if (a["name"].toString() != b["name"].toString())
@@ -274,6 +359,7 @@ StringArray channelChanges (const var& a, const var& b, const std::map<int, Stri
     diffEq (a["eq"], b["eq"], c, b["plugins"]);
     diffPlugins (a["plugins"], b["plugins"], c);
     diffClips (a["clips"], b["clips"], c);
+    diffAutomation (a["automation"], b["automation"], dc, c);
     return c;
 }
 } // namespace
@@ -307,6 +393,11 @@ StringArray describeChanges (const var& before, const var& after)
     std::map<int, String> returnNames;
     for (auto& r : arrayOf (after["returns"]))  returnNames[(int) r["id"]] = r["name"].toString();
     for (auto& r : arrayOf (before["returns"])) returnNames.insert ({ (int) r["id"], r["name"].toString() });
+    DiffContext dc;
+    for (auto& r : arrayOf (after["returns"]))  dc.returnNamesByUid[r["uid"].toString()] = r["name"].toString();
+    for (auto& r : arrayOf (before["returns"])) dc.returnNamesByUid.insert ({ r["uid"].toString(), r["name"].toString() });
+    if (const auto& sig = arrayOf (after["timeSignature"]); sig.size() >= 2 && (int) sig[1] > 0)
+        dc.beatsPerBar = (int) sig[0] * 4.0 / (int) sig[1];
 
     // --- channels, in the new project's order, then removed ones
     const auto a = channelsOf (before), b = channelsOf (after);
@@ -331,7 +422,7 @@ StringArray describeChanges (const var& before, const var& after)
             lines.add ("+ " + quoted (ch.data["name"].toString()) + " (new " + kind + ")");
             continue;
         }
-        const auto changes = channelChanges (it->second.data, ch.data, returnNames);
+        const auto changes = channelChanges (it->second.data, ch.data, returnNames, dc);
         if (! changes.isEmpty())
             lines.add (label (ch) + ": " + changes.joinIntoString ("; "));
     }

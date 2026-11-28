@@ -264,6 +264,645 @@ int peakIndex (const std::vector<float>& v)
     return best;
 }
 
+/** Plays a constant 1.0 on both channels (an audio track's source for gain checks). */
+class DcPlugin : public LatencyPlugin
+{
+public:
+    DcPlugin() : LatencyPlugin (0) {}
+    void processBlock (AudioBuffer<float>& b, MidiBuffer&) override
+    {
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+            FloatVectorOperations::fill (b.getWritePointer (ch), 1.0f, b.getNumSamples());
+    }
+};
+
+std::shared_ptr<PluginSlot> makeTestSlot (std::unique_ptr<AudioPluginInstance> p, const String& name)
+{
+    auto slot = std::make_shared<PluginSlot>();
+    slot->instance = std::move (p);
+    slot->description.name = name;
+    return slot;
+}
+
+/** What the engine plays, both channels, `total` samples in blocks of `block` (from the start). */
+struct Played { std::vector<float> l, r; };
+
+Played renderLive (PluginHost& host, AudioPool& pool, PropertiesFile& props, Edit& e, int block, int total, int threads = 1,
+                   const std::function<void (Engine&, int64)>& beforeBlock = {})
+{
+    Engine eng (host, pool, props);
+    eng.setProcessingThreads (threads);
+    eng.setAlwaysShareWork (threads != 1);
+    eng.setEdit (&e);
+    FakeDevice dev (2, 2, 0, 0, block);
+    eng.audioDeviceAboutToStart (&dev);
+    for (auto& t : e.allTracks())
+        for (auto& p : t->plugins)
+            eng.prepareSlot (*p);
+    eng.rebuild();
+    // Each run starts fresh, as an export does (tracks keep the last run's fader smoothing).
+    for (auto& t : e.allTracks())
+        t->rtGainValid = false;
+    e.insertMarker = 0.0;
+    eng.play();
+    Played out;
+    AudioBuffer<float> outs (2, block);
+    for (int64 done = 0; done < total; done += block)
+    {
+        if (beforeBlock)
+            beforeBlock (eng, done);
+        eng.audioDeviceIOCallbackWithContext (nullptr, 0, outs.getArrayOfWritePointers(), 2, block, {});
+        out.l.insert (out.l.end(), outs.getReadPointer (0), outs.getReadPointer (0) + block);
+        out.r.insert (out.r.end(), outs.getReadPointer (1), outs.getReadPointer (1) + block);
+    }
+    out.l.resize ((size_t) total);
+    out.r.resize ((size_t) total);
+    eng.stop();
+    eng.audioDeviceStopped();
+    eng.setEdit (nullptr);
+    return out;
+}
+
+/** The mix rendered offline (export's path), from `startBeat` for `beats` beats. */
+Played renderMix (PluginHost& host, AudioPool& pool, PropertiesFile& props, Edit& e, int block, double startBeat, double beats)
+{
+    Engine eng (host, pool, props);
+    eng.setEdit (&e);
+    FakeDevice dev (2, 2, 0, 0, block);
+    eng.audioDeviceAboutToStart (&dev);
+    eng.rebuild();
+    Engine::ExportSettings s;
+    s.mix = true;
+    s.stems = false;
+    s.startBeat = startBeat;
+    s.endBeat = startBeat + beats;
+    s.tailSeconds = 0.0;
+    Played out;
+    eng.renderOffline (s, [] (double) { return true; },
+                       [&] (const std::vector<Engine::RenderTap>&, int64 length)
+                       {
+                           out.l.assign ((size_t) length, 0.0f);
+                           out.r.assign ((size_t) length, 0.0f);
+                           return Result::ok();
+                       },
+                       [&] (int, const AudioBuffer<float>& b, int start, int count, int64 at)
+                       {
+                           for (int i = 0; i < count; ++i)
+                           {
+                               out.l[(size_t) (at + i)] = b.getSample (0, start + i);
+                               out.r[(size_t) (at + i)] = b.getSample (1, start + i);
+                           }
+                       });
+    eng.audioDeviceStopped();
+    eng.setEdit (nullptr);
+    return out;
+}
+
+bool sameSamples (const std::vector<float>& a, const std::vector<float>& b, size_t from = 0, size_t count = SIZE_MAX, size_t bFrom = 0)
+{
+    count = jmin (count, a.size() - jmin (a.size(), from), b.size() - jmin (b.size(), bFrom));
+    return count > 0 && std::memcmp (a.data() + from, b.data() + bFrom, count * sizeof (float)) == 0;
+}
+
+/** The largest difference from what the lane says, over samples [from, to). */
+float worstError (const std::vector<float>& got, int64 from, int64 to, const std::function<float (int64)>& want, int64* where = nullptr)
+{
+    float worst = 0.0f;
+    for (int64 n = from; n < to && n < (int64) got.size(); ++n)
+    {
+        const float d = std::abs (got[(size_t) n] - want (n));
+        if (d > worst)
+        {
+            worst = d;
+            if (where != nullptr) *where = n;
+        }
+    }
+    return worst;
+}
+
+void automationTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    constexpr double spb = 24000.0;   // 120 BPM at 48 kHz
+    const int declick = (int) (kAutomationDeclickSeconds * 48000.0);
+    auto noPlugins = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+
+    std::cout << "Automation: lanes" << std::endl;
+    {
+        AutoLane vol;
+        vol.target = AutoTarget::volume();
+        automation::addPoint (vol, { 4.0, kSilenceDb });
+        automation::addPoint (vol, { 0.0, 0.0f });
+        check (vol.points.size() == 2 && vol.points[0].beat == 0.0, "points stay in order of beat");
+        const float mid = vol.valueAt (2.0);
+        check (std::abs (mid - faderPosToDb (0.375f)) < 1.0e-4f,
+               "volume runs in a straight line on the fader's scale (half way: " + String (mid, 2) + " dB)");
+        check (vol.valueAt (-1.0) == 0.0f && vol.valueAt (9.0) == kSilenceDb, "before the first point and after the last, the lane holds");
+
+        AutoLane pan;
+        pan.target = AutoTarget::pan();
+        automation::addPoint (pan, { 0.0, -1.0f, AutoShape::step });
+        automation::addPoint (pan, { 2.0, 1.0f });
+        check (pan.valueAt (1.99) == -1.0f && pan.valueAt (2.0) == 1.0f, "a step holds until the next point");
+        AutoLane bend;
+        bend.target = AutoTarget::pan();
+        automation::addPoint (bend, { 0.0, 0.0f, AutoShape::curve, 0.8f });
+        automation::addPoint (bend, { 1.0, 1.0f });
+        check (bend.valueAt (0.25) > 0.5f, "a curve with positive tension starts fast");
+
+        {
+            float v = 0.0f;
+            const bool ok = automation::parseValue (AutoKind::pan, "L", v) && v == -1.0f
+                            && automation::parseValue (AutoKind::pan, "right", v) && v == 1.0f
+                            && automation::parseValue (AutoKind::pan, "30% L", v) && std::abs (v + 0.3f) < 1.0e-6f
+                            && automation::parseValue (AutoKind::pan, "C", v) && v == 0.0f
+                            && automation::parseValue (AutoKind::volume, "-inf", v) && v == kSilenceDb
+                            && automation::parseValue (AutoKind::volume, "-6 dB", v) && v == -6.0f
+                            && ! automation::parseValue (AutoKind::pan, "loud", v);
+            check (ok, "values in words: L, right, 30% L, C, -inf, -6 dB");
+        }
+
+        AutoLane mute;
+        mute.target = AutoTarget::mute();
+        automation::addPoint (mute, { 0.0, 0.3f, AutoShape::linear });
+        check (mute.points[0].value == 0.0f && mute.points[0].shape == AutoShape::step, "mute is on or off and always steps");
+
+        // Replacing a range keeps what plays on either side.
+        AutoLane r;
+        r.target = AutoTarget::volume();
+        automation::addPoint (r, { 0.0, -10.0f });
+        automation::addPoint (r, { 16.0, -10.0f });
+        automation::replaceRange (r, { { 4.0, 0.0f }, { 6.0, 0.0f } }, 4.0, 8.0);
+        check (std::abs (r.valueAt (3.999) - -10.0f) < 0.01f && std::abs (r.valueAt (5.0)) < 0.01f
+                   && std::abs (r.valueAt (8.0) - -10.0f) < 0.01f && std::abs (r.valueAt (12.0) - -10.0f) < 0.01f,
+               "replacing bars keeps the lane before and after them");
+        automation::ramp (r, 8.0, 12.0, 0.0f, -20.0f, AutoShape::linear);
+        check (std::abs (r.valueAt (8.0)) < 0.01f && std::abs (r.valueAt (12.0) - -20.0f) < 0.01f, "a ramp runs from its start to its end");
+        const float at13 = r.valueAt (13.0), at3 = r.valueAt (3.0);
+        automation::clearRange (r, 4.0, 13.0);
+        check (automation::pointsIn (r, 4.01, 12.99).empty() && std::abs (r.valueAt (13.0) - at13) < 0.01f
+                   && std::abs (r.valueAt (3.0) - at3) < 0.01f && std::abs (r.valueAt (16.0) - -10.0f) < 0.01f,
+               "clearing a range takes its points out and keeps what follows");
+
+        // Moving points keeps them in order.
+        AutoLane m;
+        m.target = AutoTarget::pan();
+        for (double b : { 0.0, 1.0, 2.0, 3.0 })
+            automation::addPoint (m, { b, 0.0f });
+        automation::movePoints (m, { 1, 2 }, 5.0, 0.5f);
+        check (m.points[1].beat == 2.0 && m.points[2].beat == 3.0 && m.points[3].beat == 3.0,
+               "moved points go as far as the next point and no further");
+        check (std::abs (m.points[1].value - 0.5f) < 1.0e-6f, "moving up raises the value");
+        automation::movePoints (m, { 0 }, -3.0, 0.0f);
+        check (m.points[0].beat == 0.0, "points never go before the start");
+
+        // Files.
+        Edit e;
+        auto t = e.addTrack (TrackKind::audio, "Vox");
+        auto ret = e.addTrack (TrackKind::bus, "Verb");
+        t->getSend (ret->id, true)->levelDb = -12.0f;
+        t->volumeDb = -3.0f;
+        auto& lane = e.laneFor (*t, AutoTarget::volume());
+        check (lane.points.size() == 1 && lane.points[0].value == -3.0f, "a new lane starts at the fader's value");
+        automation::addPoint (lane, { 8.0, -12.0f, AutoShape::curve, -0.5f });
+        automation::addPoint (e.laneFor (*t, AutoTarget::send (ret->uid)), { 4.0, 0.0f });
+        t->showAutomation = true;
+        auto saved = e.toVar (false);
+        // A lane and a property from a newer Lathe.
+        if (auto* tracks = saved["tracks"].getArray())
+            if (auto* o = (*tracks)[0].getDynamicObject())
+            {
+                auto lanes = o->getProperty ("automation");
+                DynamicObject::Ptr future = new DynamicObject();
+                DynamicObject::Ptr target = new DynamicObject();
+                target->setProperty ("kind", "param");
+                target->setProperty ("plugin", "p-1234");
+                future->setProperty ("target", var (target.get()));
+                future->setProperty ("points", Array<var> { var (Array<var> { 1.0, 0.5 }) });
+                lanes.getArray()->add (var (future.get()));
+                o->setProperty ("sidechain", "kick");
+            }
+        saved.getDynamicObject()->setProperty ("tempoMap", Array<var> { 1, 2 });
+        check ((int) saved["version"] == 2 && (int) saved["needs"] == 2, "a song with automation is format 2 and says it needs it");
+
+        Edit back;
+        check (back.loadFrom (saved, File(), noPlugins).wasOk(), "it opens again");
+        auto bt = back.tracks[0];
+        const auto* bl = Edit::findLane (*bt, AutoTarget::volume());
+        check (bl != nullptr && bl->points.size() == 2 && bl->points[1].shape == AutoShape::curve && bl->points[1].tension == -0.5f
+                   && bt->showAutomation,
+               "lanes come back with their points, shapes and view");
+        check (Edit::findLane (*bt, AutoTarget::send (back.buses[0]->uid)) != nullptr, "a send lane finds its return by tag");
+        check (bt->automation.size() == 3 && ! bt->automation[2].isKnown(), "a lane from a newer Lathe is kept, not played");
+        const auto again = back.toVar (false);
+        check (again["tracks"][0]["automation"][2]["target"]["kind"].toString() == "param"
+                   && again["tracks"][0]["sidechain"].toString() == "kick" && again["tempoMap"].isArray(),
+               "...and written back as it was, with the other things a newer Lathe saved");
+
+        auto future = saved;
+        future.getDynamicObject()->setProperty ("needs", 3);
+        Edit refuse;
+        const auto r3 = refuse.loadFrom (future, File(), noPlugins);
+        check (r3.failed() && r3.getErrorMessage().contains ("newer"), "a file that needs a newer Lathe is refused: " + r3.getErrorMessage());
+
+        Edit plain;
+        plain.addTrack (TrackKind::audio, "Gtr");
+        auto old = plain.toVar (false);
+        check (! old.hasProperty ("needs"), "a song without automation doesn't need format 2");
+        old.getDynamicObject()->setProperty ("version", 1);
+        Edit v1;
+        check (v1.loadFrom (old, File(), noPlugins).wasOk() && v1.tracks[0]->automation.empty(), "a version 1 song opens with no lanes");
+
+        // Undo: a lane edit is one step; view changes aren't steps.
+        Edit u;
+        auto ut = u.addTrack (TrackKind::audio, "Bass");
+        u.commitUndoStep();
+        const int depth = u.getUndoDepth();
+        auto& ul = u.laneFor (*ut, AutoTarget::pan());
+        automation::addPoint (ul, { 4.0, 1.0f });
+        u.automationChanged();
+        u.commitUndoStep();
+        check (u.getUndoDepth() == depth + 1 && u.getDoneSteps().back().label.contains ("Pan automation"),
+               "drawing a lane is one undo step (\"" + u.getDoneSteps().back().label + "\")");
+        Edit::findLane (*ut, AutoTarget::pan())->shown = false;
+        u.automationChanged();
+        u.commitUndoStep();
+        check (u.getUndoDepth() == depth + 1, "hiding a lane isn't an undo step");
+        u.undo();
+        check (ut->automation.empty(), "undo takes the lane away");
+        u.redo();
+        check (Edit::findLane (*ut, AutoTarget::pan()) != nullptr && Edit::findLane (*ut, AutoTarget::pan())->points.size() == 2,
+               "redo puts it back");
+
+        // Overrides.
+        auto& ol = u.laneFor (*ut, AutoTarget::volume());
+        automation::addPoint (ol, { 4.0, -6.0f });
+        check (u.isAutomated (*ut, AutoTarget::volume()) && u.overrideAutomation (*ut, AutoTarget::volume())
+                   && u.isOverridden (*ut, AutoTarget::volume()) && ! u.isAutomated (*ut, AutoTarget::volume()),
+               "moving an automated fader overrides its lane");
+        check (u.describeOverridden() == "Bass volume", "the warning names it: " + u.describeOverridden());
+        u.reenableAutomation();
+        check (u.overriddenLanes().empty() && u.isAutomated (*ut, AutoTarget::volume()), "re-enabling puts the lane back in charge");
+        check (! u.overrideAutomation (*ut, AutoTarget::mute()), "a control without a lane isn't overridden");
+    }
+
+    std::cout << "Automation: Lathe Cloud" << std::endl;
+    {
+        Edit a;
+        auto vox = a.addTrack (TrackKind::audio, "Vox");
+        auto verb = a.addTrack (TrackKind::bus, "Verb");
+        vox->getSend (verb->id, true)->levelDb = -10.0f;
+        const auto plain = a.toVar (false);
+        check (cloud::requiredAppVersion (plain).isEmpty(), "a song without automation can be pushed by any Lathe");
+
+        auto& v = a.laneFor (*vox, AutoTarget::volume());
+        automation::addPoint (v, { 32.0, 0.0f });
+        automation::addPoint (v, { 40.0, -12.0f });
+        const auto withLane = a.toVar (false);
+        check (cloud::requiredAppVersion (withLane) == "0.17.0", "a song with automation needs Lathe 0.17 to push");
+        const auto added = cloud::summariseChanges (plain, withLane);
+        check (added.contains ("\"Vox\": volume automation added (bars 1-11, 3 points)"), "the change summary says a lane was added: " + added);
+
+        Edit::findLane (*vox, AutoTarget::volume())->points[2].value = -6.0f;
+        automation::addPoint (a.laneFor (*vox, AutoTarget::send (verb->uid)), { 16.0, 0.0f });
+        a.laneFor (*a.master, AutoTarget::volume());
+        automation::ramp (*Edit::findLane (*a.master, AutoTarget::volume()), 64.0, 72.0, 0.0f, kSilenceDb, AutoShape::linear);
+        const auto edited = a.toVar (false);
+        const auto changed = cloud::summariseChanges (withLane, edited);
+        check (changed.contains ("volume automation changed in bar 11") && changed.contains ("send to Verb automation added")
+                   && changed.contains ("Master: volume automation added (bars 1-19"),
+               "...and what changed where, by bar: " + changed.replace ("\n", " / "));
+        Edit::findLane (*vox, AutoTarget::volume())->shown = false;
+        vox->showAutomation = true;
+        check (cloud::summariseChanges (edited, a.toVar (false)) == "No changes", "showing or hiding lanes isn't a change");
+        Edit::findLane (*vox, AutoTarget::volume())->on = false;
+        check (cloud::summariseChanges (edited, a.toVar (false)).contains ("volume automation turned off"), "turning a lane off is");
+        Edit::findLane (*vox, AutoTarget::volume())->on = true;
+
+        // Merging: lanes are merged one at a time.
+        const auto base = a.toVar (false);
+        auto change = [&] (const var& from, std::function<void (Edit&)> f)
+        {
+            Edit e;
+            e.loadFrom (from, File(), [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); });
+            f (e);
+            return e.toVar (false);
+        };
+        const auto yours = change (base, [] (Edit& e) { automation::addPoint (*Edit::findLane (*e.tracks[0], AutoTarget::volume()), { 48.0, -3.0f }); });
+        const auto theirs = change (base, [] (Edit& e)
+        {
+            auto& p = e.laneFor (*e.tracks[0], AutoTarget::pan());
+            automation::addPoint (p, { 8.0, -1.0f });
+        });
+        auto merged = cloud::mergeProjects (base, yours, theirs);
+        Edit m;
+        m.loadFrom (merged.project, File(), [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); });
+        check (merged.conflicts.empty() && Edit::findLane (*m.tracks[0], AutoTarget::volume())->points.size() == 4
+                   && Edit::findLane (*m.tracks[0], AutoTarget::pan()) != nullptr,
+               "your volume lane and their pan lane on the same track both stay");
+
+        const auto theirsToo = change (base, [] (Edit& e) { Edit::findLane (*e.tracks[0], AutoTarget::volume())->points.clear(); });
+        auto clash = cloud::mergeProjects (base, yours, theirsToo);
+        check (clash.conflicts.size() == 1 && clash.conflicts[0].what.contains ("volume automation"),
+               "both changing the same lane is a conflict to choose (" + (clash.conflicts.empty() ? String() : clash.conflicts[0].what) + ")");
+        if (! clash.conflicts.empty())
+        {
+            clash.conflicts[0].takeYours (clash.project);
+            Edit k;
+            k.loadFrom (clash.project, File(), [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); });
+            const auto* kl = Edit::findLane (*k.tracks[0], AutoTarget::volume());
+            check (kl != nullptr && kl->points.size() == 4, "...and keeping yours puts your lane back");
+        }
+
+        // A copy from a Lathe before automation (format 1, no lanes) didn't delete them.
+        auto old = change (base, [] (Edit& e) { e.tracks[0]->volumeDb = -4.0f; });
+        if (auto* o = old.getDynamicObject())
+        {
+            o->setProperty ("version", 1);
+            o->removeProperty ("needs");
+        }
+        for (auto* key : { "tracks", "returns" })
+            if (auto* list = old[key].getArray())
+                for (auto& ch : *list)
+                    if (auto* co = ch.getDynamicObject())
+                        co->removeProperty ("automation");
+        old["master"].getDynamicObject()->removeProperty ("automation");
+        auto fromOld = cloud::mergeProjects (base, old, base);
+        Edit fo;
+        fo.loadFrom (fromOld.project, File(), [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); });
+        check (fromOld.conflicts.empty() && fo.tracks[0]->volumeDb.load() == -4.0f && Edit::findLane (*fo.tracks[0], AutoTarget::volume()) != nullptr
+                   && Edit::findLane (*fo.master, AutoTarget::volume()) != nullptr,
+               "a copy made before automation keeps its other changes and doesn't take the lanes away");
+        auto deleted = change (base, [] (Edit& e) { for (auto& t : e.allTracks()) t->automation.clear(); });
+        auto fromNew = cloud::mergeProjects (base, deleted, base);
+        Edit fn;
+        fn.loadFrom (fromNew.project, File(), [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); });
+        check (! fn.hasAutomation(), "deleting every lane in 0.17 does delete them");
+
+        // A song opened from before automation stays format 1 until it gets a lane.
+        auto v1 = plain;
+        v1.getDynamicObject()->setProperty ("version", 1);
+        Edit reopened;
+        reopened.loadFrom (v1, File(), [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); });
+        check ((int) reopened.toVar (false)["version"] == 1, "a format 1 song saved again without automation stays format 1");
+        automation::addPoint (reopened.laneFor (*reopened.tracks[0], AutoTarget::pan()), { 4.0, 1.0f });
+        check ((int) reopened.toVar (false)["version"] == 2, "...and becomes format 2 with its first lane");
+    }
+
+    std::cout << "Automation: the AI assistant" << std::endl;
+    {
+        Edit s;
+        s.tempo = 120.0;
+        auto lead = s.addTrack (TrackKind::audio, "Lead");
+        auto verb = s.addTrack (TrackKind::bus, "Verb");
+        lead->volumeDb = -3.0f;
+        Engine eng (host, pool, props);
+        eng.setEdit (&s);
+        assistant::Tools tools (s, eng);
+        String status;
+        auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        auto change = [&] (const String& json) { return tools.call ("edit_session", JSON::parse (R"({"changes":)" + json + "}"), status); };
+        s.commitUndoStep();
+        const int depth = s.getUndoDepth();
+
+        auto r = change (R"([{"action":"set_automation","track":"Master","lane":"volume","from_bar":65,"to_bar":69,"start":0,"end":"-inf","shape":"curve","bend":-0.4},
+                             {"action":"set_automation","track":"Lead","lane":"volume","from_bar":33,"to_bar":41,
+                              "points":[{"bar":33,"value":-2},{"bar":40.75,"value":"-2 dB"},{"bar":41,"value":-6}]}])");
+        check (! (bool) r["isError"], "set_automation writes a fade-out and a ride: " + text (r).replace ("\n", " / "));
+        check (s.getUndoDepth() == depth + 1, "...in one undo step");
+        const auto* fade = Edit::findLane (*s.master, AutoTarget::volume());
+        check (fade != nullptr && std::abs (fade->valueAt (64.0 * 4.0)) < 0.01f && fade->valueAt (68.0 * 4.0) <= kSilenceDb
+                   && fade->points[(size_t) fade->points.size() - 2].shape == AutoShape::curve,
+               "the master fades from 0 dB at bar 65 to silence at bar 69, on a curve");
+        const auto* ride = Edit::findLane (*lead, AutoTarget::volume());
+        check (ride != nullptr && std::abs (ride->valueAt (0.0) - -3.0f) < 0.01f && std::abs (ride->valueAt (36.0 * 4.0) - -2.0f) < 0.01f
+                   && std::abs (ride->valueAt (41.0 * 4.0) - -6.0f) < 0.01f,
+               "the ride starts from the fader's level and lands where it was asked");
+
+        const auto d = JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"Lead"})"), status)));
+        const auto lane0 = d["automation"][0];
+        check (lane0["lane"].toString() == "volume" && lane0["state"].toString() == "playing" && lane0["points"].size() == 5
+                   && lane0["points"][4]["value"].toString() == "-6.0 dB" && std::abs ((double) lane0["points"][4]["bar"] - 41.0) < 1.0e-6,
+               "describe_track lists the lane and its points in bars and dB");
+        const auto sess = JSON::parse (text (tools.call ("describe_session", var (new DynamicObject()), status)));
+        check (sess["master"]["automation"].toString().startsWith ("volume ("), "describe_session says which tracks have automation: " + sess["master"]["automation"].toString());
+
+        lead->volumeOverridden = true;
+        const auto d2 = JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"Lead"})"), status)));
+        check (d2["automation"][0]["state"].toString().startsWith ("overridden"), "an overridden lane says so");
+        r = change (R"([{"action":"set_automation","track":"Lead","lane":"pan","points":[{"bar":1,"value":"30% L"},{"bar":9,"value":"wide"}]}])");
+        check ((bool) r["isError"], "a pan value Lathe can't read is refused: " + text (r));
+        r = change (R"([{"action":"set_automation","track":"Lead","lane":"pan","points":[{"bar":1,"value":"30% L"},{"bar":9,"value":0.5}]},
+                        {"action":"set_automation","track":"Lead","lane":"volume","from_bar":17,"to_bar":18,"points":[{"bar":17,"value":-10}]}])");
+        check (! (bool) r["isError"] && text (r).contains ("plays the lane again") && ! lead->volumeOverridden.load(),
+               "writing an overridden lane puts it back in charge, and says so");
+        const auto* pan = Edit::findLane (*lead, AutoTarget::pan());
+        check (pan != nullptr && std::abs (pan->valueAt (0.0) - -0.3f) < 1.0e-4f && std::abs (pan->valueAt (32.0) - 0.5f) < 1.0e-4f, "pan values in words and numbers");
+
+        r = change (R"([{"action":"set_automation","track":"Lead","lane":"send","return":"Verb","points":[{"bar":1,"value":-20}]}])");
+        check ((bool) r["isError"] && text (r).contains ("set_send"), "a send lane needs the send first: " + text (r));
+        r = change (R"([{"action":"set_send","track":"Lead","return":"Verb","level_db":"off"},
+                        {"action":"set_automation","track":"Lead","lane":"send to Verb","points":[{"bar":1,"value":"-inf"},{"bar":57,"value":-8}]}])");
+        check (! (bool) r["isError"] && Edit::findLane (*lead, AutoTarget::send (verb->uid)) != nullptr, "...then it rides the send");
+
+        r = change (R"([{"action":"clear_automation","track":"Lead","lane":"pan"}])");
+        check (! (bool) r["isError"] && Edit::findLane (*lead, AutoTarget::pan())->points.empty(), "clear_automation takes a lane away");
+        r = change (R"([{"action":"clear_automation","track":"Lead","lane":"mute"}])");
+        check ((bool) r["isError"], "...and says when there's nothing to clear");
+
+        // A failed change leaves every lane as it was.
+        const auto before = s.toVar (false);
+        r = change (R"([{"action":"set_automation","track":"Lead","lane":"volume","points":[{"bar":2,"value":-1}]},
+                        {"action":"set_tempo","bpm":9999}])");
+        check ((bool) r["isError"] && cloud::summariseChanges (before, s.toVar (false)) == "No changes", "if one change fails, no lane changes");
+        eng.setEdit (nullptr);
+    }
+
+    // A session that plays a constant 1.0: the output is the gain.
+    Edit e;
+    e.workDir = dir.getChildFile ("automation");
+    e.sampleRate = 48000.0;
+    e.tempo = 120.0;
+    auto dc = e.addTrack (TrackKind::audio, "DC");
+    dc->input.channel = -1;
+    dc->plugins.push_back (makeTestSlot (std::make_unique<DcPlugin>(), "DC"));
+
+    const int total = (int) (4.0 * spb);
+    // Look the lane up each time: adding another lane to the track moves the list.
+    e.laneFor (*dc, AutoTarget::volume());
+    auto vol = [&]() -> AutoLane& { return *Edit::findLane (*dc, AutoTarget::volume()); };
+    vol().points.clear();
+    automation::addPoint (vol(), { 1.0, 0.0f });
+    automation::addPoint (vol(), { 3.0, kSilenceDb });
+    auto wantVol = [&] (int64 n)
+    {
+        const double beat = (double) n / spb;
+        const float pos = beat <= 1.0 ? 0.75f : beat >= 3.0 ? 0.0f : 0.75f * (float) (1.0 - (beat - 1.0) / 2.0);
+        return dbToGain (faderPosToDb (pos));
+    };
+
+    std::cout << "Automation: playback" << std::endl;
+    {
+        const auto p256 = renderLive (host, pool, props, e, 256, total);
+        int64 at = 0;
+        const float err = worstError (p256.l, 0, total, wantVol, &at);
+        check (err < 2.0e-6f, "a volume fade plays sample for sample (worst " + String (err, 8) + " at sample " + String (at) + ")");
+        check (sameSamples (p256.l, p256.r), "...on both channels");
+        const auto p64 = renderLive (host, pool, props, e, 64, total);
+        const auto p997 = renderLive (host, pool, props, e, 997, total);
+        check (sameSamples (p256.l, p64.l) && sameSamples (p256.l, p997.l), "the same at block sizes 64, 256 and 997, to the bit");
+
+        // Offline: export, analyze_mix and compare_mix render this way.
+        const auto mix = renderMix (host, pool, props, e, 256, 0.0, 4.0);
+        check (sameSamples (p256.l, mix.l), "an export plays the fade exactly as playback does");
+        const auto part = renderMix (host, pool, props, e, 256, 1.5, 1.0);
+        check (sameSamples (p256.l, part.l, (size_t) (1.5 * spb), (size_t) spb), "a render that starts in the middle of the fade matches");
+
+        // Multi-core: more tracks, rendered on four threads.
+        auto dc2 = e.addTrack (TrackKind::audio, "DC 2");
+        dc2->input.channel = -1;
+        dc2->plugins.push_back (makeTestSlot (std::make_unique<DcPlugin>(), "DC"));
+        auto& pan = e.laneFor (*dc2, AutoTarget::pan());
+        pan.points.clear();
+        automation::addPoint (pan, { 0.0, -1.0f });
+        automation::addPoint (pan, { 4.0, 1.0f });
+        dc2->volumeDb = -6.0f;
+        const auto one = renderLive (host, pool, props, e, 256, total, 1);
+        const auto four = renderLive (host, pool, props, e, 256, total, 4);
+        check (sameSamples (one.l, four.l) && sameSamples (one.r, four.r), "four threads play automation identically to one, to the bit");
+
+        // Pan: the second track sweeps left to right.
+        float worst = 0.0f;
+        for (int64 n = 0; n < total; n += 101)
+        {
+            float l, r;
+            const float p = (float) (-1.0 + 2.0 * (double) n / (4.0 * spb));
+            const float theta = (p + 1.0f) * MathConstants<float>::pi * 0.25f;
+            l = dbToGain (-6.0f) * jmin (1.0f, MathConstants<float>::sqrt2 * std::cos (theta));
+            r = dbToGain (-6.0f) * jmin (1.0f, MathConstants<float>::sqrt2 * std::sin (theta));
+            worst = jmax (worst, std::abs (one.l[(size_t) n] - wantVol (n) - l), std::abs (one.r[(size_t) n] - wantVol (n) - r));
+        }
+        check (worst < 2.0e-5f, "a pan lane sweeps across, sample for sample (worst " + String (worst, 7) + ")");
+        e.removeTrack (dc2->id);
+    }
+
+    std::cout << "Automation: mute, sends, returns, master" << std::endl;
+    {
+        vol().points.clear();   // flat: the fader
+        auto& mute = e.laneFor (*dc, AutoTarget::mute());
+        mute.points.clear();
+        automation::addPoint (mute, { 0.0, 0.0f });
+        automation::addPoint (mute, { 2.0, 1.0f });
+        automation::addPoint (mute, { 3.0, 0.0f });
+        const auto p = renderLive (host, pool, props, e, 256, total);
+        const auto s = (size_t) (2.0 * spb);
+        check (std::abs (p.l[s - 1] - 1.0f) < 1.0e-6f && p.l[s + (size_t) declick] == 0.0f && p.l[s + (size_t) declick / 2] > 0.3f && p.l[s + (size_t) declick / 2] < 0.7f,
+               "a mute lane mutes at the drawn sample, over a 3 ms declick (" + String (p.l[s - 1]) + " " + String (p.l[s + (size_t) declick / 2]) + " " + String (p.l[s + (size_t) declick]) + " " + String (p.l[100]) + ")");
+        check (std::abs (p.l[(size_t) (3.0 * spb) + (size_t) declick + 1] - 1.0f) < 1.0e-6f, "...and unmutes again");
+        dc->mute = true;
+        const auto still = renderLive (host, pool, props, e, 256, total);
+        check (sameSamples (p.l, still.l), "while it plays, the lane decides, not the mute button");
+        dc->mute = false;
+        e.removeLane (*dc, AutoTarget::mute());
+
+        // A send lane: the track's own fader off, a pre-fader send riding up into a return.
+        auto verb = e.addTrack (TrackKind::bus, "Verb");
+        auto send = dc->getSend (verb->id, true);
+        send->preFader = true;
+        send->levelDb = kSilenceDb;
+        dc->volumeDb = kSilenceDb;
+        auto& sl = e.laneFor (*dc, AutoTarget::send (verb->uid));
+        sl.points.clear();
+        automation::addPoint (sl, { 1.0, kSilenceDb });
+        automation::addPoint (sl, { 3.0, 0.0f });
+        const auto ps = renderLive (host, pool, props, e, 256, total);
+        auto wantSend = [&] (int64 n)
+        {
+            const double beat = (double) n / spb;
+            const float pos = beat <= 1.0 ? 0.0f : beat >= 3.0 ? 0.75f : 0.75f * (float) ((beat - 1.0) / 2.0);
+            return dbToGain (faderPosToDb (pos));
+        };
+        int64 sw = 0;
+        const float se = worstError (ps.l, 0, total, wantSend, &sw);
+        check (se < 2.0e-6f, "a send lane rides the level into its return (worst " + String (se, 8) + " at " + String (sw) + ": " + String (ps.l[(size_t) sw]) + " want " + String (wantSend (sw)) + ")");
+
+        // A return's fader lane, and the master's.
+        dc->volumeDb = 0.0f;
+        e.removeLane (*dc, AutoTarget::send (verb->uid));
+        send->levelDb = 0.0f;
+        auto& rl = e.laneFor (*verb, AutoTarget::volume());
+        rl.points.clear();
+        automation::addPoint (rl, { 0.0, kSilenceDb });
+        auto& ml = e.laneFor (*e.master, AutoTarget::volume());
+        ml.points.clear();
+        automation::addPoint (ml, { 1.0, 0.0f });
+        automation::addPoint (ml, { 3.0, kSilenceDb });
+        const auto pm = renderLive (host, pool, props, e, 256, total);
+        const float me = worstError (pm.l, 0, total, wantVol);
+        check (me < 2.0e-6f, "a master fade-out, with the return's lane holding it silent (worst " + String (me, 8) + ")");
+
+        // Plug-in delay compensation: a 300-sample plug-in on the master. The fade still starts
+        // where it was drawn on the timeline (the output is 300 samples late, all of it).
+        e.master->plugins.push_back (makeTestSlot (std::make_unique<LatencyPlugin> (300), "Latency"));
+        const auto pl = renderLive (host, pool, props, e, 256, total);
+        const float le = worstError (pl.l, 300, total, [&] (int64 n) { return wantVol (n - 300); });
+        check (le < 2.0e-6f, "with plug-in latency on the master, the fade lands on the drawn beat (worst " + String (le, 8) + ")");
+        const auto ml2 = renderMix (host, pool, props, e, 256, 0.0, 4.0);
+        check (worstError (ml2.l, 0, total, wantVol) < 2.0e-6f, "...and an export lines it up with the timeline");
+        e.master->plugins.clear();
+        e.removeLane (*e.master, AutoTarget::volume());
+        e.removeLane (*verb, AutoTarget::volume());
+        dc->sends.clear();
+        e.removeTrack (verb->id);
+    }
+
+    std::cout << "Automation: overrides, live edits, loops" << std::endl;
+    {
+        automation::addPoint (vol(), { 1.0, 0.0f });
+        automation::addPoint (vol(), { 3.0, kSilenceDb });
+        dc->volumeDb = -12.0f;
+        dc->volumeOverridden = true;
+        const auto po = renderLive (host, pool, props, e, 256, total);
+        check (std::abs (po.l[(size_t) (2.0 * spb)] - dbToGain (-12.0f)) < 1.0e-6f, "an overridden lane: the fader plays");
+        const int reenableAt = (int) (2.0 * spb) / 256 * 256;
+        const auto pr = renderLive (host, pool, props, e, 256, total, 1,
+                                    [&] (Engine&, int64 done) { if (done == reenableAt) dc->volumeOverridden = false; });
+        check (std::abs (pr.l[(size_t) reenableAt - 1] - dbToGain (-12.0f)) < 1.0e-6f
+                   && std::abs (pr.l[(size_t) reenableAt + (size_t) declick + 10] - wantVol (reenableAt + declick + 10)) < 2.0e-6f,
+               "re-enabling goes back to the lane, without a jump");
+        bool smooth = true;
+        for (int n = reenableAt; n < reenableAt + declick; ++n)
+            smooth = smooth && std::abs (pr.l[(size_t) n] - pr.l[(size_t) n - 1]) < 0.01f;
+        check (smooth, "...fading across over 3 ms");
+
+        // Editing a lane while it plays: the next block has it.
+        const int editAt = (int) (1.5 * spb) / 256 * 256;
+        const auto pe = renderLive (host, pool, props, e, 256, total, 1, [&] (Engine& eng, int64 done)
+        {
+            if (done == editAt)
+            {
+                vol().points.clear();
+                automation::addPoint (vol(), { 0.0, -6.0f });
+                eng.updateAutomation();
+            }
+        });
+        check (std::abs (pe.l[(size_t) editAt + 300] - dbToGain (-6.0f)) < 1.0e-6f && std::abs (pe.l[(size_t) editAt - 1] - wantVol (editAt - 1)) < 2.0e-6f,
+               "a lane edited while it plays is heard from the next block (" + String (pe.l[(size_t) editAt + 300]) + " vs " + String (dbToGain (-6.0f)) + ", " + String (pe.l[(size_t) editAt - 1]) + " vs " + String (wantVol (editAt - 1)) + ")");
+
+        // Loops: after jumping back, the lane is read where the playhead is.
+        vol().points.clear();
+        automation::addPoint (vol(), { 0.0, 0.0f });
+        automation::addPoint (vol(), { 2.0, kSilenceDb });
+        e.loopEnabled = true;
+        e.loopStart = 0.0;
+        e.loopEnd = 2.0;
+        const auto pl = renderLive (host, pool, props, e, 256, total);
+        const float loopErr = worstError (pl.l, (int64) (2.0 * spb), (int64) (2.0 * spb) + 2000,
+                                          [&] (int64 n) { return dbToGain (faderPosToDb (0.75f * (float) (1.0 - (double) (n - 2.0 * spb) / (2.0 * spb)))); });
+        check (pl.l[(size_t) (2.0 * spb) - 1] < 1.0e-3f && loopErr < 2.0e-6f, "after a loop jump the lane starts again from the loop start (" + String (pl.l[(size_t) (2.0 * spb) - 1]) + ", " + String (loopErr) + ")");
+        e.loopEnabled = false;
+    }
+}
+
 } // namespace
 
 int main (int argc, char** argv)
@@ -7047,6 +7686,8 @@ int main (int argc, char** argv)
         ne::remove (r, { 0, 2 });
         check (r.size() == 2 && r[0].pitch == 64 && r[1].pitch == 48, "delete removes the selected notes");
     }
+
+    automationTests (host, pool, props, dir);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

@@ -87,7 +87,9 @@ Open History from the Cloud menu, or click the cloud label in the status bar.
   4. Push. The new revision has everything in theirs, plus your changes.
 - Pulling while you have changes you haven't pushed offers the same thing: **Set Mine Aside and Open r2**.
 - **Forget Them** (the bar, or Cloud > Forget My Set-Aside Changes) drops them; they stay in History.
-- Your record arm and monitoring settings, and the loop region, are always yours: they never count as a conflict.
+- Your record arm and monitoring settings, and the loop region, are always yours: they never count as a conflict. So are which [automation](automation.md) lanes you have open.
+- Automation lanes merge one lane at a time: their volume lane and your pan lane on the same track both stay. Changing the same lane differently is a conflict like any other.
+- A song with automation needs Lathe 0.17 or newer. An older Lathe would drop the lanes, so Lathe Cloud turns away its pushes to that song and tells the person to update. Their changes stay on their computer until they do.
 
 ## Other things to know
 - While a shared song is open, Lathe checks every two minutes for new revisions, friend requests and notices, and the status bar tells you when something is waiting.

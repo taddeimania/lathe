@@ -719,8 +719,48 @@ public:
         addAndMakeVisible (exportButton);
         addAndMakeVisible (cancelButton);
 
-        setSize (520, 556);
+        // A reminder when some automation won't play: the export is what you hear.
+        automationNote.setColour (Label::textColourId, theme::accent);
+        automationNote.setFont (theme::font (12.0f));
+        automationNote.setJustificationType (Justification::centredLeft);
+        automationNote.setMinimumHorizontalScale (0.8f);
+        addChildComponent (automationNote);
+        reenable.setButtonText ("Re-enable");
+        reenable.setTooltip ("Put every overridden lane back in charge before exporting");
+        reenable.onClick = [this]
+        {
+            ctx.edit.reenableAutomation();
+            ctx.edit.sendChangeMessage();
+            updateAutomationNote();
+        };
+        addChildComponent (reenable);
+        updateAutomationNote();
+
+        setSize (520, automationNote.isVisible() ? 600 : 556);
         updateTrackList();
+    }
+
+    void updateAutomationNote()
+    {
+        auto& edit = ctx.edit;
+        StringArray off;
+        for (auto& t : edit.allTracks())
+            for (auto& l : t->automation)
+                if (l.isKnown() && ! l.points.empty() && ! l.on)
+                    off.add (t->name + " " + edit.laneName (l.target).toLowerCase());
+        const auto overridden = edit.describeOverridden();
+        String text;
+        if (overridden.isNotEmpty())
+            text << "Automation overridden (you moved the control): " << overridden << ". ";
+        if (! off.isEmpty())
+            text << "Lanes turned off: " << (off.size() > 3 ? String (off.size()) + " lanes" : off.joinIntoString (", ")) << ". ";
+        if (text.isNotEmpty())
+            text << "The export plays them as you hear them now.";
+        automationNote.setText (text, dontSendNotification);
+        automationNote.setTooltip (text);
+        automationNote.setVisible (text.isNotEmpty());
+        reenable.setVisible (overridden.isNotEmpty());
+        resized();
     }
 
     void resized() override
@@ -783,10 +823,22 @@ public:
             useExports.setBounds (fh.removeFromRight (190));
         folderHint.setBounds (fh);
 
-        auto buttons = getLocalBounds().reduced (16).removeFromBottom (30);
+        auto bottom = getLocalBounds().reduced (16);
+        auto buttons = bottom.removeFromBottom (30);
         exportButton.setBounds (buttons.removeFromRight (110));
         buttons.removeFromRight (8);
         cancelButton.setBounds (buttons.removeFromRight (90));
+        if (automationNote.isVisible())
+        {
+            bottom.removeFromBottom (8);
+            auto line = bottom.removeFromBottom (36);
+            if (reenable.isVisible())
+            {
+                reenable.setBounds (line.removeFromRight (90).withSizeKeepingCentre (90, 24));
+                line.removeFromRight (8);
+            }
+            automationNote.setBounds (line);
+        }
     }
 
 private:
@@ -948,6 +1000,8 @@ private:
     Label rangeLabel { {}, "Range" }, bitsLabel { {}, "Format" }, tailLabel { {}, "Tail" }, folderTitle { {}, "Folder" };
     Label folderLabel, formatHint, folderHint;
     TextButton chooseFolder { "Choose..." }, exportButton { "Export" }, cancelButton { "Cancel" };
+    Label automationNote;
+    TextButton reenable;
     HyperlinkButton useExports { "Use the song's Exports folder", {} };
     File folder;          // what the label shows
     File chosenFolder;    // a folder you picked; File() = a new one in the song's Exports folder

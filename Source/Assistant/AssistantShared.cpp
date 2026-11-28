@@ -419,7 +419,8 @@ var toolDefinitions()
                                   { "enum", Array<var> { "add_track", "remove_track", "rename_track", "move_track",
                                                          "add_plugin", "remove_plugin", "move_plugin", "set_plugin_on",
                                                          "set_input", "set_output", "set_send", "set_mixer", "set_eq", "set_track",
-                                                         "set_tempo", "set_time_signature", "set_keys" } },
+                                                         "set_tempo", "set_time_signature", "set_keys",
+                                                         "set_automation", "clear_automation" } },
                                   { "description", "What to change" } }) },
             { "track", prop ("string", "The track it applies to: name or id. Tracks added earlier in the same call can be named. "
                                        "set_keys: that track's own keys instead of the song's") },
@@ -438,7 +439,7 @@ var toolDefinitions()
             { "stereo", prop ("boolean", "with interface_input (default false) or interface_output (default true): use a pair of channels") },
             { "to", prop ("string", "set_output: \"master\" or a return's name") },
             { "interface_output", prop ("integer", "set_output: play out of this interface output instead, 1-based") },
-            { "return", prop ("string", "set_send: the return to send to") },
+            { "return", prop ("string", "set_send: the return to send to. set_automation, clear_automation with lane \"send\": the send's return") },
             { "level_db", prop ("number", "set_send: send level in dB (0 = unity, -12 is typical; \"off\" for none)") },
             { "pre_fader", prop ("boolean", "set_send: send before the track's fader") },
             { "volume_db", prop ("number", "set_mixer: fader in dB (-70 to +6)") },
@@ -464,13 +465,31 @@ var toolDefinitions()
                                                                               "\"Am\" is A minor, \"A\" alone A major") } },
                                                    { "bar", "key" }) },
                                 { "description", "set_keys: the key changes, each lasting until the next" } }) },
-            { "from_bar", prop ("number", "set_keys: only replace the key changes from this bar on (default: the whole lane)") },
-            { "to_bar", prop ("number", "set_keys: ...up to this bar; the key that was playing there carries on from it") } },
+            { "from_bar", prop ("number", "set_keys, set_automation, clear_automation: only replace (or clear) from this bar on "
+                                          "(default: the whole lane). A ramp: where it starts") },
+            { "to_bar", prop ("number", "set_keys, set_automation, clear_automation: ...up to this bar; what was playing there "
+                                        "carries on from it. A ramp: where it ends") },
+            { "lane", prop ("string", "set_automation, clear_automation: what the lane drives: \"volume\", \"pan\", \"mute\" or "
+                                      "\"send\" (with \"return\"). clear_automation without it: every lane on the track") },
+            { "points", object ({ { "type", "array" },
+                                  { "items", schema ({ { "bar", prop ("number", "Where (1-based; 17.5 is halfway through bar 17)") },
+                                                       { "value", prop ("string", "volume and send: dB (-6, \"-inf\"); pan: -1 to 1 or \"30% L\", \"C\"; "
+                                                                                  "mute: \"muted\" or \"on\". Numbers work too") },
+                                                       { "shape", prop ("string", "How it travels to the next point: \"straight\" (default), "
+                                                                                  "\"curve\" or \"step\" (holds, then jumps)") },
+                                                       { "bend", prop ("number", "curve: -1 (starts slow) to 1 (starts fast); 0.5 by default") } },
+                                                     { "bar", "value" }) },
+                                  { "description", "set_automation: the lane's points, in any order" } }) },
+            { "start", prop ("string", "set_automation: a ramp's first value (with end, from_bar and to_bar, instead of points)") },
+            { "end", prop ("string", "set_automation: a ramp's last value; the lane holds it after to_bar, until its next point") },
+            { "shape", prop ("string", "set_automation ramp: \"straight\" (default), \"curve\" (with bend) or \"step\"") },
+            { "bend", prop ("number", "set_automation ramp with shape curve: -1 (starts slow, a fade that lingers) to 1 (starts fast)") },
+            { "lane_on", prop ("boolean", "set_automation: false writes the lane but leaves it off (it doesn't play)") } },
             { "action" });
 
         tools.add (tool ("edit_session", "Change the session",
                          "Builds or changes the project: adds, removes, renames and moves tracks and returns, and sets plug-ins, "
-                         "routing, sends, mixer, channel EQ, tempo and keys. Give every "
+                         "routing, sends, mixer, channel EQ, automation, tempo and keys. Give every "
                          "change for one request in a single call, in order: they all land as ONE undo step in Lathe, or, if one "
                          "can't be made, none of them do (the reply says which and why). Plug-in placement is automatic unless "
                          "position is given: a note generator goes before the instrument it drives, an instrument before the "
@@ -503,8 +522,23 @@ var toolDefinitions()
                          "(get_notes; convert_to_midi for audio) and pick the scale a player would improvise with: minor "
                          "pentatonic or blues over a minor blues-rock riff, the full major or minor scale when the melody "
                          "uses all seven notes.\n"
-                         "Volume, pan, send levels and the EQ are part of the undo step; mute, solo, monitoring and arm change "
-                         "live and aren't.",
+                         "Automation moves a control over the song: a fade-out, a vocal ride, a guitar louder only in the "
+                         "solo, a pan sweep, a part muted for a verse, more reverb send on the last chorus. Every track, "
+                         "return and the master can have lanes for volume, pan and mute (not the master's mute), and tracks for "
+                         "each send. set_automation writes one: "
+                         "{\"action\":\"set_automation\",\"track\":\"Master\",\"lane\":\"volume\",\"from_bar\":65,\"to_bar\":69,"
+                         "\"start\":0,\"end\":\"-inf\",\"shape\":\"curve\",\"bend\":-0.4} (a fade-out), or with points: "
+                         "{\"action\":\"set_automation\",\"track\":\"Lead\",\"lane\":\"volume\",\"from_bar\":33,\"to_bar\":41,"
+                         "\"points\":[{\"bar\":33,\"value\":-2},{\"bar\":40.75,\"value\":-2},{\"bar\":41,\"value\":-6}]}. "
+                         "Values are in the control's own units (dB, pan -1 to 1). With from_bar and to_bar only that stretch "
+                         "changes and the rest of the lane plays as before; without them the points replace the whole lane. "
+                         "Before its first point a lane holds that value, so start a ride with a point where it should begin. "
+                         "While a lane plays, it sets its control and the fader follows it: reach for a lane when a level should "
+                         "change during the song, and set_mixer when it shouldn't. clear_automation takes lanes away (the "
+                         "control's own setting plays again). describe_track lists a track's lanes and points; a lane the "
+                         "person overrode by moving its control (or turned off) is marked, and renders play what they hear.\n"
+                         "Volume, pan, send levels, the EQ and automation are part of the undo step; mute, solo, monitoring "
+                         "and arm change live and aren't.",
                          schema ({ { "changes", object ({ { "type", "array" }, { "items", change },
                                                           { "description", "The changes, applied in order" } }) } },
                                  { "changes" }),

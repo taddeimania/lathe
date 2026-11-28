@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Common.h"
+#include "Automation.h"
 #include "ChannelEq.h"
 #include "Keys.h"
 #include "Notes.h"
@@ -61,6 +62,11 @@ struct Send
     int busId = 0;
     std::atomic<float> levelDb { kSilenceDb };
     std::atomic<bool> preFader { false };
+    /** Its automation lane is overridden: the knob was moved, so levelDb plays until
+        re-enabled (Edit::reenableAutomation). Not saved, not undone. */
+    std::atomic<bool> overridden { false };
+    /** What the lane played last block (dB), for the knob to follow. */
+    std::atomic<float> playedDb { kSilenceDb };
 };
 
 struct OutputRoute
@@ -161,6 +167,20 @@ struct Track
     std::atomic<bool> mute { false }, solo { false }, arm { false };
     std::atomic<int> monitor { (int) Monitor::automatic };
 
+    /** Automation lanes (Model/Automation.h): at most one per target. Change them through the
+        Edit helpers below or edit them and call Edit::automationChanged(). */
+    std::vector<AutoLane> automation;
+    bool showAutomation = false;   // the arrangement shows the lanes under the track
+    /** Overridden lanes: the control was moved while its lane was playing, so the control's
+        own value plays until re-enabled. Not saved, not undone. (Sends keep theirs on Send.) */
+    std::atomic<bool> volumeOverridden { false }, panOverridden { false }, muteOverridden { false };
+    /** What the lanes played in the last block, for the controls to follow (audio thread writes). */
+    std::atomic<float> playedVolumeDb { 0.0f }, playedPan { 0.0f };
+    std::atomic<bool> playedMute { false };
+    /** Properties from the file that this Lathe doesn't know (a newer Lathe's), written back as
+        they were. */
+    NamedValueSet extras;
+
     AudioInput input;
     String midiInput { "All" };   // "All", "None" or a device name
     String midiOutput;            // hardware MIDI output device name; empty = none
@@ -186,6 +206,9 @@ struct Track
     // Audio-thread-only fader smoothing state.
     float rtGainL = 0.0f, rtGainR = 0.0f;
     bool rtGainValid = false;
+    // ...and while automation plays: the manual parts, ramped block to block.
+    float rtManualGain = 0.0f, rtManualPan = 0.0f, rtSilence = 1.0f;
+    bool rtAutoActive = false;
     EqProcessor rtEq;
 
     // While the engine measures (Engine::beginMeasurement): time spent on this track, in µs.
@@ -319,6 +342,54 @@ public:
         means the end of the song. The key in effect at `to` carries on there afterwards. */
     void replaceKeys (std::vector<KeyChange> list, double from = 0.0, double to = -1.0, Track* track = nullptr);
 
+    // --- automation (Model/Automation.h, docs/automation.md)
+    /** The track's lane for a target, or null. */
+    static AutoLane* findLane (Track&, const AutoTarget&);
+    static const AutoLane* findLane (const Track&, const AutoTarget&);
+    /** The lane, made if there isn't one: a new lane starts with a point at beat 0 holding the
+        control's current value, so adding points doesn't change what plays before them. */
+    AutoLane& laneFor (Track&, const AutoTarget&);
+    /** Takes the lane away (the control keeps its own value). */
+    void removeLane (Track&, const AutoTarget&);
+    /** The control's own value (the fader, the knob), in the lane's units. */
+    float controlValue (const Track&, const AutoTarget&) const;
+    /** The send a send lane drives, or null (the return is gone, or the track doesn't send to it). */
+    std::shared_ptr<Send> sendFor (const Track&, const AutoTarget&) const;
+    /** "Volume", "Pan", "Mute", "Send to Reverb" (or "Send to a deleted return"). */
+    String laneName (const AutoTarget&) const;
+    /** Is the lane playing (on, has points) but overridden by a moved control? */
+    bool isOverridden (const Track&, const AutoTarget&) const;
+    /** The lane drives its control right now: active and not overridden. */
+    bool isAutomated (const Track&, const AutoTarget&) const;
+    /** A control was moved: if its lane is playing, it's overridden from now on. Call from the
+        control's drag (message thread). Returns whether it overrode one. */
+    bool overrideAutomation (Track&, const AutoTarget&);
+    /** Puts lanes back in charge: one (target given), all of a track's (track given), or every
+        lane in the song (neither). */
+    void reenableAutomation (Track* track = nullptr, const AutoTarget* target = nullptr);
+    struct OverriddenLane { std::shared_ptr<Track> track; AutoTarget target; };
+    /** Every lane that's overridden right now. */
+    std::vector<OverriddenLane> overriddenLanes() const;
+    /** "Vocals volume, Bass pan" (or "3 lanes on 2 tracks"): for the export warning. */
+    String describeOverridden() const;
+    /** Does any track, return or the master have a lane with points? */
+    bool hasAutomation() const;
+    /** Every track, return and the master, in that order. */
+    std::vector<std::shared_ptr<Track>> allTracks() const;
+    /** After editing lanes: an undo step (once it settles), and the engine plays the new lanes
+        without a full rebuild. */
+    void automationChanged()   { dirty = true; needsAutomationUpdate = true; sendChangeMessage(); scheduleUndoStep(); }
+    bool needsAutomationUpdate = false;
+
+    /** The project file format this Lathe writes (and the newest it reads). 2: automation. */
+    static constexpr int kFormatVersion = 2;
+    /** The format of the file this song was opened from (kFormatVersion for a new one). A song
+        from before automation stays format 1 until it gets some, so Lathe Cloud can tell a copy
+        that never had lanes from one whose lanes were deleted. */
+    int loadedFormat = kFormatVersion;
+    /** What Lathe Cloud is told a song with automation needs ("requires"). */
+    static constexpr const char* kAutomationAppVersion = "0.17.0";
+
     // --- clip editing helpers (all positions in beats)
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */
     void clearRange (Track&, double from, double to, int exceptClipId = -1);
@@ -343,9 +414,11 @@ public:
 
     bool dirty = false;
     bool needsRebuild = false;
+    /** Top-level properties from the file that this Lathe doesn't know, written back as they were. */
+    NamedValueSet extras;
 
     // --- undo
-    // Covers tracks, returns, groups, cue mixes, routing, sends, plug-ins (added, removed,
+    // Covers tracks, returns, groups, cue mixes, routing, sends, automation lanes, plug-ins (added, removed,
     // moved, bypassed), names, colours, tempo, time signature, key changes, clips and notes, and the mix
     // controls: faders, pans, send levels and the channel EQ (a drag is one step). Not
     // plug-in settings, cue mix levels, mute/solo/arm, the loop or the playhead: those keep

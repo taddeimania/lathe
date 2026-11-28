@@ -425,6 +425,27 @@ Result createCloudSong (Client& client, LocalStore& store, const String& name, c
     return Result::ok();
 }
 
+/** The oldest Lathe that can push this song without losing anything: automation lanes need 0.17
+    (older ones drop them). Empty: any. Lathe Cloud keeps the highest a song has needed and turns
+    away pushes from older apps, so a bandmate who hasn't updated can't push the lanes away. */
+String requiredAppVersion (const var& project)
+{
+    auto has = [] (const var& ch)
+    {
+        if (auto* lanes = ch["automation"].getArray())
+            for (auto& l : *lanes)
+                if (l["points"].size() > 0 || ! StringArray { "volume", "pan", "mute", "send" }.contains (l["target"]["kind"].toString()))
+                    return true;
+        return false;
+    };
+    for (auto* key : { "tracks", "returns" })
+        if (auto* list = project[key].getArray())
+            for (auto& ch : *list)
+                if (has (ch))
+                    return Edit::kAutomationAppVersion;
+    return has (project["master"]) ? String (Edit::kAutomationAppVersion) : String();
+}
+
 PushOutcome push (Client& client, LocalStore& store, Snapshot& snap, const String& parent,
                   const String& message, const Progress& progress, const StringArray& keepBlobs)
 {
@@ -488,6 +509,8 @@ PushOutcome push (Client& client, LocalStore& store, Snapshot& snap, const Strin
     body->setProperty ("message", message);
     body->setProperty ("summary", summariseChanges (before, snap.project));
     body->setProperty ("appVersion", "Lathe " + String (JUCE_APPLICATION_VERSION_STRING));
+    if (const auto needs = requiredAppVersion (snap.project); needs.isNotEmpty())
+        body->setProperty ("requires", needs);
 
     ApiError err;
     const auto resp = client.call ("POST", "/projects/" + projectId + "/revisions", var (body.get()), err);

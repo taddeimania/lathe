@@ -6,22 +6,8 @@ namespace theme
 {
     // Piecewise mapping: the top quarter of the throw covers 0..+6 dB, the
     // next half covers -24..0, and the bottom quarter fades out to silence.
-    float dbToFaderPos (float db)
-    {
-        if (db <= kSilenceDb) return 0.0f;
-        if (db >= 0.0f)       return 0.75f + 0.25f * jmin (db, 6.0f) / 6.0f;
-        if (db >= -24.0f)     return 0.25f + 0.5f * (db + 24.0f) / 24.0f;
-        return 0.25f * (db - kSilenceDb) / (-24.0f - kSilenceDb);
-    }
-
-    float faderPosToDb (float p)
-    {
-        p = jlimit (0.0f, 1.0f, p);
-        if (p <= 0.0f)  return kSilenceDb;
-        if (p >= 0.75f) return (p - 0.75f) / 0.25f * 6.0f;
-        if (p >= 0.25f) return (p - 0.25f) / 0.5f * 24.0f - 24.0f;
-        return kSilenceDb + p / 0.25f * (-24.0f - kSilenceDb);
-    }
+    float dbToFaderPos (float db)   { return lathe::dbToFaderPos (db); }
+    float faderPosToDb (float p)    { return lathe::faderPosToDb (p); }
 
     String formatDb (float db)
     {

@@ -9,6 +9,7 @@ namespace lathe
 class RenderPool;
 struct RenderGraph;
 struct RenderTrack;
+struct AutomationSet;
 struct RecordSession;
 struct RecordTake;
 struct MidiTake;
@@ -50,6 +51,9 @@ public:
 
     /** Rebuilds the render snapshot. Call (on the message thread) after any change to the edit. */
     void rebuild();
+    /** Plays the edit's automation lanes as they are now, without rebuilding the rest (after
+        Edit::automationChanged; rebuild() covers them too). Message thread. */
+    void updateAutomation();
 
     // --- transport (message thread)
     void play();
@@ -244,6 +248,7 @@ private:
     AudioBuffer<float> outsideScratch { 2, kPreviewBlock };
 
     std::unique_ptr<RenderGraph> buildGraph();
+    static std::unique_ptr<AutomationSet> compileAutomation (const Edit&, double sampleRate);
     void installGraph (std::unique_ptr<RenderGraph>);
     void refreshMidiDevices();
     MidiOutput* getMidiOutput (const String& name);
@@ -260,7 +265,7 @@ private:
                        const float* const* inDev, int numIn, bool realtime, bool notesOff);
     void renderTrack (RenderGraph&, RenderTrack&, int64 pos, int len, int offset, bool rolling,
                       const float* const* inDev, int numIn, bool realtime, bool notesOff);
-    void mixTrack (RenderGraph&, RenderTrack&, int len, int offset, float* const* outDev, int numOut, bool realtime, bool anySolo);
+    void mixTrack (RenderGraph&, RenderTrack&, int64 pos, int len, int offset, float* const* outDev, int numOut, bool realtime, bool anySolo);
     void renderBuses (RenderGraph&, int len);
     void renderTrackTimed (RenderGraph&, RenderTrack&, int64 pos, int len, int offset, bool rolling,
                            const float* const* inDev, int numIn, bool realtime, bool notesOff);
@@ -268,8 +273,12 @@ private:
     bool worthSharing (const std::vector<RenderTrack>&) const noexcept;
     void updatePool();
     void renderBus (RenderGraph&, RenderTrack&, int len);
-    void mixBus (RenderGraph&, RenderTrack&, int len, int offset, float* const* outDev, int numOut, bool anySolo, bool realtime);
-    void applyFader (RenderTrack&, int len, bool silenced);
+    void mixBus (RenderGraph&, RenderTrack&, int64 pos, int len, int offset, float* const* outDev, int numOut, bool anySolo, bool realtime);
+    /** The fader, pan and mute, with their automation lanes read at timeline sample `at` (the
+        position the sound at the fader comes from, after plug-in delay compensation). */
+    void applyFader (RenderGraph&, RenderTrack&, int len, bool silenced, double at);
+    /** Adds the track's sends of one kind (pre- or post-fader) into their returns. */
+    void mixSends (RenderGraph&, RenderTrack&, int len, bool pre, double at);
     void renderClips (RenderGraph&, RenderTrack&, int64 pos, int len);
     void renderMetronome (RenderGraph&, int64 pos, int len);   // into RenderGraph::click
     static void addToOutput (const AudioBuffer<float>&, int len, int offset, int channel, bool stereo, float* const* outDev, int numOut);

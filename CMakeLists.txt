@@ -177,6 +177,7 @@ target_sources(Lathe PRIVATE
     Source/Model/Keys.cpp
     Source/Model/Chords.cpp
     Source/Model/NoteEdit.cpp
+    Source/Model/Automation.cpp
     Source/Model/MidiImport.cpp
     Source/Model/MidiExport.cpp
     Source/Model/AudioToMidi.cpp
@@ -200,6 +201,7 @@ target_sources(Lathe PRIVATE
     Source/UI/GlobalKeys.cpp
     Source/UI/TransportBar.cpp
     Source/UI/Arrangement.cpp
+    Source/UI/AutomationLane.cpp
     Source/UI/Mixer.cpp
     Source/UI/DeviceChain.cpp
     Source/UI/EqEditor.cpp
@@ -405,6 +407,7 @@ if(LATHE_BUILD_TESTS)
         Source/Model/Keys.cpp
         Source/Model/Chords.cpp
         Source/Model/NoteEdit.cpp
+        Source/Model/Automation.cpp
         Source/Model/MidiImport.cpp
         Source/Model/MidiExport.cpp
         Source/Model/AudioToMidi.cpp

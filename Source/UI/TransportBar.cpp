@@ -218,6 +218,17 @@ TransportBar::TransportBar (AppContext& c) : ctx (c)
     };
     addAndMakeVisible (followButton);
 
+    backToAutomation.setButtonText (String::fromUTF8 ("\xe2\x86\xba Automation"));
+    backToAutomation.setWantsKeyboardFocus (false);
+    backToAutomation.setColour (TextButton::buttonColourId, theme::accent.withAlpha (0.85f));
+    backToAutomation.setColour (TextButton::textColourOffId, theme::textDark);
+    backToAutomation.onClick = [this]
+    {
+        ctx.edit.reenableAutomation();
+        ctx.edit.sendChangeMessage();
+    };
+    addChildComponent (backToAutomation);
+
     tempo.suffix = " BPM";
     tempo.onChange = [this] (double v) { ctx.edit.setTempo (v); };
     sigNum.onChange = [this] (double v) { ctx.edit.timeSigNum = (int) v; ctx.edit.changed(); };
@@ -380,6 +391,16 @@ void TransportBar::refresh()
     loopButton.setToggleState (e.loopEnabled, dontSendNotification);
     followButton.setToggleState (ctx.followPlayhead, dontSendNotification);
 
+    {
+        const auto overridden = e.describeOverridden();
+        if (overridden.isEmpty() != ! backToAutomation.isVisible())
+            backToAutomation.setVisible (overridden.isNotEmpty());
+        const auto tip = "Back to automation: you moved controls that have lanes (" + overridden
+                         + "), so they play as you set them. Click to put every lane back in charge.";
+        if (overridden.isNotEmpty() && backToAutomation.getTooltip() != tip)
+            backToAutomation.setTooltip (tip);
+    }
+
     tempo.setValue (e.tempo, false);
     sigNum.setValue (e.timeSigNum, false);
     sigDen.setValue (e.timeSigDen, false);
@@ -442,6 +463,8 @@ void TransportBar::resized()
     r.removeFromLeft (12);
     clickButton.setBounds (r.removeFromLeft (44));
     clickMenuButton.setBounds (r.removeFromLeft (18));
+    r.removeFromLeft (10);
+    backToAutomation.setBounds (r.removeFromLeft (100));
 
     auto right = r.removeFromRight (420 + 112);
     deviceButton.setBounds (right.removeFromRight (230));

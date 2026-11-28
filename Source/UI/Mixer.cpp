@@ -1,4 +1,5 @@
 #include "Mixer.h"
+#include "AutomationLane.h"
 #include "EqEditor.h"
 #include "StripLayout.h"
 
@@ -55,7 +56,8 @@ class ChannelStrip : public Component
 {
 public:
     ChannelStrip (AppContext& c, std::shared_ptr<Track> t)
-        : track (std::move (t)), ctx (c), meter (track), pan (true), eqThumb (c, track)
+        : track (std::move (t)), ctx (c), meter (track), pan (true), eqThumb (c, track),
+          volumeDot (c, track, AutoTarget::volume()), panDot (c, track, AutoTarget::pan())
     {
         name.setFont (theme::font (12.5f, true));
         name.setJustificationType (Justification::centredLeft);
@@ -128,13 +130,20 @@ public:
         pan.onValueChange = [this]
         {
             if (cueLevel != nullptr) { cueLevel->pan = (float) pan.getValue(); ctx.edit.markDirty(); }
-            else                     { track->pan = (float) pan.getValue(); ctx.edit.adjusted(); }
+            else
+            {
+                autoui::takeOver (ctx, *track, AutoTarget::pan());   // moving it overrides a pan lane
+                track->pan = (float) pan.getValue();
+                ctx.edit.adjusted();
+            }
         };
         addAndMakeVisible (pan);
 
         fader.onValueChange = [this]
         {
             const float db = theme::faderPosToDb ((float) fader.getValue());
+            if (cue == nullptr)
+                autoui::takeOver (ctx, *track, AutoTarget::volume());   // moving it overrides a volume lane
             levelTarget() = db;
             dbLabel.setText (theme::formatDb (db), dontSendNotification);
             if (cue == nullptr) ctx.edit.adjusted();   // the main mix is undoable; cue mixes aren't
@@ -153,10 +162,16 @@ public:
         solo.onClick = [this] { toggleSolo (ctx, track.get(), nullptr); };
         mute.onClick = [this]
         {
+            if (cue == nullptr)
+                autoui::takeOver (ctx, *track, AutoTarget::mute());   // a mute lane: the button takes over
             auto& m = muteTarget();
             m = ! m.load();
             ctx.edit.touched();
         };
+        addChildComponent (volumeDot);
+        addChildComponent (panDot);
+        faderMenu = std::make_unique<AutoMenuHook> (ctx, fader, track, AutoTarget::volume());
+        panMenu = std::make_unique<AutoMenuHook> (ctx, pan, track, AutoTarget::pan());
         addChildComponent (mute);
         if (! track->isMaster())
         {
@@ -272,6 +287,8 @@ public:
             if (sendKey != sendsKey)
             {
                 sendsKey = sendKey;
+                sendMenus.clear();   // before the knobs they listen to
+                sendDots.clear();
                 sends.clear();
                 sendLabels.clear();
                 for (size_t i = 0; i < ctx.edit.buses.size(); ++i)
@@ -284,8 +301,14 @@ public:
                     k->setDoubleClickReturnValue (true, 0.0);
                     k->setTooltip ("Send to " + bus->name);
                     const int busId = bus->id;
-                    k->onValueChange = [this, k, busId]
+                    const auto busUid = bus->uid;
+                    sendDots.add (new AutoDot (ctx, track, AutoTarget::send (busUid)));
+                    addChildComponent (sendDots.getLast());
+                    sendMenus.add (new AutoMenuHook (ctx, *k, track, AutoTarget::send (busUid)));
+                    k->onValueChange = [this, k, busId, busUid]
                     {
+                        if (cue == nullptr)
+                            autoui::takeOver (ctx, *track, AutoTarget::send (busUid));   // overrides a send lane
                         // A track's first turn of a send knob creates the send. The audio engine
                         // only routes the sends it knew about when it last rebuilt, so a new one
                         // needs a rebuild or the return hears nothing. Later turns only change
@@ -319,7 +342,53 @@ public:
         repaint();
     }
 
-    void tick()   { meter.tick(); }
+    void tick()
+    {
+        meter.tick();
+        follow();
+    }
+
+    /** In the main mix, the controls show what their lanes play while they do. */
+    void follow()
+    {
+        const bool main = cue == nullptr;
+        bool moved = false;
+        auto dot = [&] (AutoDot& d)
+        {
+            const bool was = d.isVisible();
+            if (main) d.refresh(); else d.setVisible (false);
+            moved = moved || was != d.isVisible();
+        };
+        dot (volumeDot);
+        dot (panDot);
+        for (auto* d : sendDots)
+            dot (*d);
+        if (moved)
+            resized();
+        if (! main)
+            return;
+
+        const float db = autoui::shownValue (ctx.edit, *track, AutoTarget::volume());
+        if (! fader.isMouseButtonDown() && ! exactlyEqual ((float) fader.getValue(), theme::dbToFaderPos (db)))
+        {
+            fader.setValue (theme::dbToFaderPos (db), dontSendNotification);
+            dbLabel.setText (theme::formatDb (db), dontSendNotification);
+        }
+        const float p = autoui::shownValue (ctx.edit, *track, AutoTarget::pan());
+        if (! pan.isMouseButtonDown() && ! exactlyEqual ((float) pan.getValue(), p))
+            pan.setValue (p, dontSendNotification);
+        if (! track->isMaster())
+            mute.setToggleState (autoui::shownValue (ctx.edit, *track, AutoTarget::mute()) >= 0.5f, dontSendNotification);
+        for (int i = 0; i < sends.size() && (size_t) i < ctx.edit.buses.size(); ++i)
+        {
+            const auto target = AutoTarget::send (ctx.edit.buses[(size_t) i]->uid);
+            if (! ctx.edit.isAutomated (*track, target) || sends[i]->isMouseButtonDown())
+                continue;
+            const float v = theme::dbToFaderPos (autoui::shownValue (ctx.edit, *track, target));
+            if (! exactlyEqual ((float) sends[i]->getValue(), v))
+                sends[i]->setValue (v, dontSendNotification);
+        }
+    }
 
     void refreshEq()   { eqThumb.repaint(); }
 
@@ -508,11 +577,15 @@ public:
 
         r.removeFromBottom (3);
         dbLabel.setBounds (r.removeFromBottom (16));
+        volumeDot.setBounds (dbLabel.getBounds().removeFromLeft (14));
         auto faderArea = r.reduced (0, sl::faderInset);
         if (plan.compact)   // short mixer: the pan knob sits beside the fader
             pan.setBounds (faderArea.removeFromLeft (sl::panBesideWidth).removeFromTop (sl::panBesideWidth));
         meter.setBounds (faderArea.removeFromRight (12).withTrimmedRight (4));
         fader.setBounds (faderArea);
+        panDot.setBounds (Rectangle<int> (12, 12).withPosition (pan.getX() - 6, pan.getY() - 2));
+        for (int i = 0; i < sendDots.size() && i < sends.size(); ++i)
+            sendDots[i]->setBounds (Rectangle<int> (10, 10).withPosition (sends[i]->getRight() - 6, sends[i]->getY() - 2));
     }
 
     void mouseDown (const MouseEvent& e) override
@@ -578,6 +651,10 @@ private:
     Label dbLabel;
     TextButton arm, solo, mute;
     EqEditor eqThumb;
+    AutoDot volumeDot, panDot;
+    OwnedArray<AutoDot> sendDots;
+    std::unique_ptr<AutoMenuHook> faderMenu, panMenu;
+    OwnedArray<AutoMenuHook> sendMenus;
     std::vector<std::pair<String, Rectangle<int>>> sectionLabels;
     striplayout::Plan plan;
     String routingKey, insertKey, sendsKey;

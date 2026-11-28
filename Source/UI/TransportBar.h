@@ -68,6 +68,8 @@ private:
     TransportIcon stopButton { TransportIcon::Shape::stop, theme::text };
     TransportIcon recordButton { TransportIcon::Shape::record, theme::record };
     TextButton clickButton, clickMenuButton, loopButton, followButton;
+    /** Shown while any automation lane is overridden (a control was moved): puts them all back. */
+    TextButton backToAutomation;
     void applyCountIn();
     /** Metronome and count-in (from Click's arrow, or right-clicking record). */
     void showClickMenu (Component& target);

@@ -151,6 +151,8 @@ void Edit::reset()
     groups.clear();
     cues.clear();
     localNotes.clear();
+    extras.clear();
+    loadedFormat = kFormatVersion;
     clickInMain = true;
     projectFile = File();
     workDir = File();
@@ -791,6 +793,7 @@ struct TrackState
     int eqPosition = -1;
     std::vector<KeyChange> keys;
     std::vector<Clip> clips;
+    std::vector<AutoLane> automation;
     // The mix controls: fader, pan, send levels (parallel to sends) and the channel EQ.
     float volumeDb = 0.0f, pan = 0.0f;
     std::vector<float> sendLevels;
@@ -842,6 +845,7 @@ static TrackState captureTrack (const std::shared_ptr<Track>& t)
     for (auto& p : t->plugins)
         s.bypassed.push_back (p->bypassed.load());
     s.clips = t->clips;
+    s.automation = t->automation;
     s.volumeDb = t->volumeDb.load();
     s.pan = t->pan.load();
     for (auto& send : t->sends)
@@ -876,6 +880,27 @@ static void restoreTrack (const TrackState& s)
     for (size_t i = 0; i < s.plugins.size() && i < s.bypassed.size(); ++i)
         s.plugins[i]->bypassed = s.bypassed[i];
     t.clips = s.clips;
+    {
+        // The lanes come back; how they're shown stays as it is now (and so do rows opened
+        // since, with nothing drawn on them).
+        auto lanes = s.automation;
+        for (auto& l : lanes)
+            if (auto* now = Edit::findLane (t, l.target))
+            {
+                l.shown = now->shown;
+                l.height = now->height;
+            }
+        for (auto& now : t.automation)
+            if (now.isKnown() && now.points.empty() && now.shown)
+            {
+                bool there = false;
+                for (auto& l : lanes)
+                    there = there || (l.isKnown() && l.target == now.target);
+                if (! there)
+                    lanes.push_back (now);
+            }
+        t.automation = std::move (lanes);
+    }
     t.volumeDb = s.volumeDb;
     t.pan = s.pan;
     for (size_t i = 0; i < s.sends.size() && i < s.sendLevels.size(); ++i)
@@ -929,6 +954,26 @@ static bool sameClips (const std::vector<Clip>& a, const std::vector<Clip>& b)
     return true;
 }
 
+// Empty lanes (a row opened under a track, nothing drawn yet) are only view state.
+static bool sameLanes (const std::vector<AutoLane>& a, const std::vector<AutoLane>& b)
+{
+    auto content = [] (const std::vector<AutoLane>& v)
+    {
+        std::vector<const AutoLane*> out;
+        for (auto& l : v)
+            if (! l.isKnown() || ! l.points.empty())
+                out.push_back (&l);
+        return out;
+    };
+    const auto x = content (a), y = content (b);
+    if (x.size() != y.size())
+        return false;
+    for (size_t i = 0; i < x.size(); ++i)
+        if (! x[i]->sameContent (*y[i]))
+            return false;
+    return true;
+}
+
 static bool sameEq (const TrackState::Eq& a, const TrackState::Eq& b)
 {
     if (a.enabled != b.enabled)
@@ -948,7 +993,7 @@ static bool sameTrack (const TrackState& a, const TrackState& b)
         && a.output.kind == b.output.kind && a.output.busId == b.output.busId
         && a.output.channel == b.output.channel && a.output.stereo == b.output.stereo
         && a.sends == b.sends && a.plugins == b.plugins && a.bypassed == b.bypassed && a.eqPosition == b.eqPosition
-        && a.keys == b.keys && sameClips (a.clips, b.clips)
+        && a.keys == b.keys && sameClips (a.clips, b.clips) && sameLanes (a.automation, b.automation)
         && exactlyEqual (a.volumeDb, b.volumeDb) && exactlyEqual (a.pan, b.pan) && a.sendLevels == b.sendLevels
         && sameEq (a.eq, b.eq);
 }
@@ -1050,6 +1095,33 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
             out.add (q (name) + " pan " + panWords (y.pan));
         if (x.keys != y.keys)
             out.add (describeKeyStep (x.keys, y.keys, b, q (name)));
+        if (! sameLanes (x.automation, y.automation))
+        {
+            // "Volume automation on "Vocals"", or "Automation on "Vocals"" for several lanes.
+            StringArray kinds;
+            auto note = [&] (const AutoLane& l)
+            {
+                const auto k = automation::kindName (l.target.kind);
+                if (! kinds.contains (k)) kinds.add (k);
+            };
+            for (auto& l : y.automation)
+            {
+                if (l.isKnown() && l.points.empty())
+                    continue;
+                const AutoLane* before = nullptr;
+                for (auto& m : x.automation) if (m.target == l.target) before = &m;
+                if (before == nullptr || ! before->sameContent (l)) note (l);
+            }
+            for (auto& m : x.automation)
+            {
+                if (m.isKnown() && m.points.empty())
+                    continue;
+                bool still = false;
+                for (auto& l : y.automation) if (l.target == m.target) still = true;
+                if (! still) note (m);
+            }
+            out.add ((kinds.size() == 1 ? kinds[0] + " automation" : String ("Automation")) + " on " + q (name));
+        }
         if (! sameEq (x.eq, y.eq))
         {
             String what = q (name) + " EQ";
@@ -1614,7 +1686,40 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
         o->setProperty ("clips", clips);
     }
 
+    if (! t.automation.empty())
+    {
+        Array<var> lanes;
+        for (auto& l : t.automation)
+            lanes.add (automation::toVar (l));
+        o->setProperty ("automation", lanes);
+    }
+    if (t.showAutomation)
+        o->setProperty ("showAutomation", true);
+
+    for (auto& e : t.extras)
+        if (! o->hasProperty (e.name))
+            o->setProperty (e.name, e.value);
+
     return var (o.get());
+}
+
+namespace
+{
+    // What this Lathe reads; anything else in a file came from a newer Lathe and is kept.
+    const std::set<String>& knownTrackKeys()
+    {
+        static const std::set<String> keys { "id", "uid", "kind", "name", "colour", "volume", "pan", "mute", "solo", "arm",
+                                             "monitor", "input", "group", "keys", "midiInput", "midiOutput", "midiChannel",
+                                             "output", "sends", "plugins", "eq", "clips", "automation", "showAutomation" };
+        return keys;
+    }
+    const std::set<String>& knownProjectKeys()
+    {
+        static const std::set<String> keys { "format", "version", "needs", "sampleRate", "tempo", "timeSignature", "loop",
+                                             "insertMarker", "keys", "notes", "tracks", "groups", "returns", "master", "cues",
+                                             "clickInMain" };
+        return keys;
+    }
 }
 
 std::shared_ptr<Track> Edit::trackFromVar (const var& v, const File& baseDir, const PluginFactory& makePlugin)
@@ -1705,6 +1810,22 @@ std::shared_ptr<Track> Edit::trackFromVar (const var& v, const File& baseDir, co
         for (auto& c : *clips)
             t->clips.push_back (clipFromVar (c, baseDir));
 
+    if (auto* lanes = v["automation"].getArray())
+        for (auto& lv : *lanes)
+        {
+            auto lane = automation::fromVar (lv);
+            // One lane per target (a hand-edited file could repeat one): the first wins.
+            if (lane.isKnown() && findLane (*t, lane.target) != nullptr)
+                continue;
+            t->automation.push_back (std::move (lane));
+        }
+    t->showAutomation = (bool) v["showAutomation"];
+
+    if (auto* o = v.getDynamicObject())
+        for (auto& p : o->getProperties())
+            if (knownTrackKeys().count (p.name.toString()) == 0)
+                t->extras.set (p.name, p.value);
+
     return t;
 }
 
@@ -1712,7 +1833,12 @@ var Edit::toVar (bool asTemplate) const
 {
     DynamicObject::Ptr o = new DynamicObject();
     o->setProperty ("format", asTemplate ? "lathe-template" : "lathe-project");
-    o->setProperty ("version", 1);
+    // Lathes from before automation would drop the lanes; newer ones refuse a file that needs more.
+    // A song opened from before automation, still without any, stays format 1 (see loadedFormat).
+    const bool automated = hasAutomation();
+    o->setProperty ("version", automated ? kFormatVersion : jlimit (1, kFormatVersion, loadedFormat));
+    if (automated)
+        o->setProperty ("needs", kFormatVersion);
     o->setProperty ("sampleRate", sampleRate);
     o->setProperty ("tempo", tempo);
     o->setProperty ("timeSignature", Array<var> { timeSigNum, timeSigDen });
@@ -1796,6 +1922,9 @@ var Edit::toVar (bool asTemplate) const
         o->setProperty ("cues", cueList);
     if (! clickInMain.load())
         o->setProperty ("clickInMain", false);
+    for (auto& e : extras)
+        if (! o->hasProperty (e.name))
+            o->setProperty (e.name, e.value);
     return var (o.get());
 }
 
@@ -1804,6 +1933,15 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
     const auto format = data["format"].toString();
     if (format != "lathe-project" && format != "lathe-template")
         return Result::fail ("This isn't a Lathe project file.");
+    if ((int) data["needs"] > kFormatVersion)
+        return Result::fail ("This song was made with a newer version of Lathe. Update Lathe (Lathe > Check for Updates) to open it.");
+
+    extras.clear();
+    if (auto* o = data.getDynamicObject())
+        for (auto& p : o->getProperties())
+            if (knownProjectKeys().count (p.name.toString()) == 0)
+                extras.set (p.name, p.value);
+    loadedFormat = jlimit (1, kFormatVersion, (int) data.getProperty ("version", 1));
 
     sampleRate = data.hasProperty ("sampleRate") ? (double) data["sampleRate"] : 48000.0;
     tempo = jlimit (20.0, 400.0, data.hasProperty ("tempo") ? (double) data["tempo"] : 120.0);
@@ -1942,6 +2080,200 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
     clearUndo();
     dirty = false;
     return Result::ok();
+}
+
+//==============================================================================
+// Automation
+AutoLane* Edit::findLane (Track& t, const AutoTarget& target)
+{
+    for (auto& l : t.automation)
+        if (l.isKnown() && l.target == target)
+            return &l;
+    return nullptr;
+}
+
+const AutoLane* Edit::findLane (const Track& t, const AutoTarget& target)
+{
+    return findLane (const_cast<Track&> (t), target);
+}
+
+AutoLane& Edit::laneFor (Track& t, const AutoTarget& target)
+{
+    if (auto* l = findLane (t, target))
+    {
+        if (l->points.empty())
+            l->points.push_back ({ 0.0, controlValue (t, target), AutoShape::linear, 0.0f });
+        return *l;
+    }
+    AutoLane lane;
+    lane.target = target;
+    lane.points.push_back ({ 0.0, controlValue (t, target), AutoShape::linear, 0.0f });
+    automation::sort (lane);
+    t.automation.push_back (std::move (lane));
+    return t.automation.back();
+}
+
+void Edit::removeLane (Track& t, const AutoTarget& target)
+{
+    t.automation.erase (std::remove_if (t.automation.begin(), t.automation.end(),
+                                        [&] (const AutoLane& l) { return l.isKnown() && l.target == target; }),
+                        t.automation.end());
+    reenableAutomation (&t, &target);
+}
+
+std::shared_ptr<Send> Edit::sendFor (const Track& t, const AutoTarget& target) const
+{
+    if (target.kind != AutoKind::send)
+        return nullptr;
+    auto bus = findTrackByUid (target.bus);
+    if (bus == nullptr || ! bus->isBus())
+        return nullptr;
+    for (auto& s : t.sends)
+        if (s->busId == bus->id)
+            return s;
+    return nullptr;
+}
+
+float Edit::controlValue (const Track& t, const AutoTarget& target) const
+{
+    switch (target.kind)
+    {
+        case AutoKind::volume: return t.volumeDb.load();
+        case AutoKind::pan:    return t.pan.load();
+        case AutoKind::mute:   return t.mute.load() ? 1.0f : 0.0f;
+        case AutoKind::send:
+            if (auto s = sendFor (t, target))
+                return s->levelDb.load();
+            return kSilenceDb;
+        default: return 0.0f;
+    }
+}
+
+String Edit::laneName (const AutoTarget& target) const
+{
+    if (target.kind == AutoKind::send)
+    {
+        auto bus = findTrackByUid (target.bus);
+        return bus != nullptr ? "Send to " + bus->name : String ("Send to a deleted return");
+    }
+    if (target.kind == AutoKind::unknown)
+        return "Needs a newer Lathe";
+    return automation::kindName (target.kind);
+}
+
+bool Edit::isOverridden (const Track& t, const AutoTarget& target) const
+{
+    const auto* lane = findLane (t, target);
+    if (lane == nullptr || ! lane->isActive())
+        return false;
+    switch (target.kind)
+    {
+        case AutoKind::volume: return t.volumeOverridden.load();
+        case AutoKind::pan:    return t.panOverridden.load();
+        case AutoKind::mute:   return t.muteOverridden.load();
+        case AutoKind::send:
+            if (auto s = sendFor (t, target))
+                return s->overridden.load();
+            return false;
+        default: return false;
+    }
+}
+
+bool Edit::isAutomated (const Track& t, const AutoTarget& target) const
+{
+    const auto* lane = findLane (t, target);
+    if (lane == nullptr || ! lane->isActive())
+        return false;
+    if (target.kind == AutoKind::send && sendFor (t, target) == nullptr)
+        return false;
+    return ! isOverridden (t, target);
+}
+
+bool Edit::overrideAutomation (Track& t, const AutoTarget& target)
+{
+    if (! isAutomated (t, target))
+        return false;
+    switch (target.kind)
+    {
+        case AutoKind::volume: t.volumeOverridden = true; break;
+        case AutoKind::pan:  t.panOverridden = true; break;
+        case AutoKind::mute: t.muteOverridden = true; break;
+        case AutoKind::send:
+            if (auto s = sendFor (t, target))
+                s->overridden = true;
+            break;
+        default: return false;
+    }
+    sendChangeMessage();
+    return true;
+}
+
+void Edit::reenableAutomation (Track* track, const AutoTarget* target)
+{
+    auto one = [&] (Track& t)
+    {
+        auto clear = [&] (AutoKind k) { return target == nullptr || target->kind == k; };
+        if (clear (AutoKind::volume)) t.volumeOverridden = false;
+        if (clear (AutoKind::pan))    t.panOverridden = false;
+        if (clear (AutoKind::mute))   t.muteOverridden = false;
+        if (target == nullptr)
+            for (auto& s : t.sends)
+                s->overridden = false;
+        else if (target->kind == AutoKind::send)
+            if (auto s = sendFor (t, *target))
+                s->overridden = false;
+    };
+    if (track != nullptr)
+        one (*track);
+    else
+        for (auto& t : allTracks())
+            one (*t);
+    sendChangeMessage();
+}
+
+std::vector<Edit::OverriddenLane> Edit::overriddenLanes() const
+{
+    std::vector<OverriddenLane> out;
+    for (auto& t : allTracks())
+        for (auto& l : t->automation)
+            if (l.isKnown() && isOverridden (*t, l.target))
+                out.push_back ({ t, l.target });
+    return out;
+}
+
+String Edit::describeOverridden() const
+{
+    const auto list = overriddenLanes();
+    if (list.empty())
+        return {};
+    std::set<Track*> tracksTouched;
+    for (auto& o : list)
+        tracksTouched.insert (o.track.get());
+    if (list.size() > 3)
+        return String ((int) list.size()) + " lanes on " + String ((int) tracksTouched.size())
+               + (tracksTouched.size() == 1 ? " track" : " tracks");
+    StringArray parts;
+    for (auto& o : list)
+        parts.add (o.track->name + " " + laneName (o.target).toLowerCase());
+    return parts.joinIntoString (", ");
+}
+
+bool Edit::hasAutomation() const
+{
+    for (auto& t : allTracks())
+        for (auto& l : t->automation)
+            if (! l.isKnown() || ! l.points.empty())
+                return true;
+    return false;
+}
+
+std::vector<std::shared_ptr<Track>> Edit::allTracks() const
+{
+    std::vector<std::shared_ptr<Track>> out (tracks.begin(), tracks.end());
+    out.insert (out.end(), buses.begin(), buses.end());
+    if (master != nullptr)
+        out.push_back (master);
+    return out;
 }
 
 } // namespace lathe

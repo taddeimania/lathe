@@ -236,6 +236,8 @@ var Tools::trackSummary (const Track& t) const
         set (o, "clips", (int) t.clips.size());
     if (auto g = edit.findGroup (t.groupId))
         set (o, "group", g->name);
+    if (auto a = automationOf (t, false); ! a.isVoid())
+        set (o, "automation", a);
     if (! t.keys.empty())
     {
         // Its own key changes (from its first one on; before that it follows the song's).
@@ -331,9 +333,96 @@ var Tools::describeSession() const
     return o;
 }
 
+var Tools::automationOf (const Track& t, bool full) const
+{
+    StringArray brief;
+    Array<var> lanes;
+    for (auto& l : t.automation)
+    {
+        if (l.isKnown() && l.points.empty())
+            continue;
+        String name = l.isKnown() ? edit.laneName (l.target).toLowerCase() : String ("a lane from a newer Lathe");
+        if (l.target.kind == AutoKind::send)
+            if (auto bus = edit.findTrackByUid (l.target.bus))
+                name = "send to " + bus->name;
+        const String state = ! l.isKnown() ? "kept, can't play here"
+                           : ! l.on ? "off"
+                           : edit.isOverridden (t, l.target) ? "overridden (the person moved the control, so it plays as they set it)"
+                           : (l.target.kind == AutoKind::send && edit.sendFor (t, l.target) == nullptr) ? "no send to that return"
+                           : "playing";
+        if (! l.isKnown())
+        {
+            brief.add (name);
+            if (full)
+            {
+                var lo = obj();
+                set (lo, "lane", name);
+                set (lo, "state", state);
+                lanes.add (lo);
+            }
+            continue;
+        }
+        const auto& pts = l.points;
+        const double from = pts.front().beat, to = pts.back().beat;
+        brief.add (name + " (" + String ((int) pts.size()) + (pts.size() == 1 ? " point" : " points") + ", bars "
+                   + barText (from) + " to " + barText (to) + (state == "playing" ? String() : ", " + state.upToFirstOccurrenceOf (" (", false, false)) + ")");
+        if (! full)
+            continue;
+
+        var lo = obj();
+        set (lo, "lane", name);
+        set (lo, "state", state);
+        set (lo, "from_bar", rounded (toBar (from), 0.01));
+        set (lo, "to_bar", rounded (toBar (to), 0.01));
+        auto pointVar = [&] (const AutoPoint& p)
+        {
+            var po = obj();
+            set (po, "bar", rounded (toBar (p.beat), 0.001));
+            set (po, "value", automation::formatValue (l.target.kind, p.value));
+            if (p.shape == AutoShape::step && ! automation::isDiscrete (l.target.kind))
+                set (po, "shape", "step");
+            else if (p.shape == AutoShape::curve)
+            {
+                set (po, "shape", "curve");
+                set (po, "bend", rounded (p.tension, 0.01));
+            }
+            return po;
+        };
+        if (pts.size() <= 64)
+        {
+            Array<var> list;
+            for (auto& p : pts)
+                list.add (pointVar (p));
+            set (lo, "points", list);
+        }
+        else
+        {
+            // A long ride: the shape of it, and the first and last points.
+            float lo_ = automation::maxValue (l.target.kind), hi = automation::minValue (l.target.kind);
+            for (auto& p : pts)
+            {
+                lo_ = jmin (lo_, p.value);
+                hi = jmax (hi, p.value);
+            }
+            set (lo, "points_count", (int) pts.size());
+            set (lo, "lowest", automation::formatValue (l.target.kind, lo_));
+            set (lo, "highest", automation::formatValue (l.target.kind, hi));
+            Array<var> ends { pointVar (pts.front()), pointVar (pts.back()) };
+            set (lo, "first_and_last_points", ends);
+            set (lo, "note", "Over 64 points, so they aren't all listed. set_automation with from_bar and to_bar replaces part of it.");
+        }
+        lanes.add (lo);
+    }
+    if (full)
+        return lanes.isEmpty() ? var() : var (lanes);
+    return brief.isEmpty() ? var() : var (brief.joinIntoString ("; "));
+}
+
 var Tools::describeTrack (const Track& t) const
 {
     auto o = trackSummary (t);
+    if (auto a = automationOf (t, true); ! a.isVoid())
+        set (o, "automation", a);
 
     if (t.isMidi())
     {
@@ -1016,7 +1105,8 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         // These change one channel (and say which); the rest (adding, removing or moving tracks,
         // tempo, time signature) change the song as a whole.
         static const StringArray oneChannel { "rename_track", "add_plugin", "remove_plugin", "move_plugin", "set_plugin_on",
-                                              "set_input", "set_output", "set_send", "set_mixer", "set_eq", "set_track" };
+                                              "set_input", "set_output", "set_send", "set_mixer", "set_eq", "set_track",
+                                              "set_automation", "clear_automation" };
         const bool trackKeys = action == "set_keys" && c.hasProperty ("track");   // without one: the song's
         if ((! oneChannel.contains (action) && ! trackKeys) || ! add (c.getProperty ("track", {})))
             return false;
@@ -1995,6 +2085,154 @@ var Tools::editSession (const var& args, String& status)
             return "Time signature " + String (num) + "/" + String (den);
         }
 
+        if (action == "set_automation" || action == "clear_automation")
+        {
+            auto t = needTrack();
+            if (t == nullptr) return {};
+            const bool clearing = action == "clear_automation";
+
+            // Which lane: volume, pan, mute, or a send (with "return", or "send:Verb").
+            auto laneArg = c.getProperty ("lane", {}).toString().trim();
+            std::optional<AutoTarget> target;
+            String retName = c.getProperty ("return", {}).toString().trim();
+            if (laneArg.startsWithIgnoreCase ("send"))
+            {
+                const auto rest = laneArg.fromFirstOccurrenceOf (":", false, false).trim();
+                const auto rest2 = laneArg.substring (4).trim().trimCharactersAtStart (" ").fromFirstOccurrenceOf ("to ", false, true).trim();
+                if (retName.isEmpty())
+                    retName = rest.isNotEmpty() ? rest : rest2;
+                if (! t->holdsClips()) { error = "only audio and MIDI tracks have sends."; return {}; }
+                auto bus = findTrack (retName);
+                if (bus == nullptr || ! bus->isBus()) { error = "give the send's \"return\" (one of the returns describe_session lists)."; return {}; }
+                if (t->getSend (bus->id, false) == nullptr)
+                {
+                    error = quoted (t->name) + " doesn't send to " + quoted (bus->name) + " yet: add the send first (set_send, level_db \"off\" is fine).";
+                    return {};
+                }
+                target = AutoTarget::send (bus->uid);
+            }
+            else if (laneArg.equalsIgnoreCase ("volume") || laneArg.equalsIgnoreCase ("fader")) target = AutoTarget::volume();
+            else if (laneArg.equalsIgnoreCase ("pan"))  target = AutoTarget::pan();
+            else if (laneArg.equalsIgnoreCase ("mute")) target = AutoTarget::mute();
+            else if (laneArg.isEmpty() && clearing) {}
+            else { error = "\"lane\" is \"volume\", \"pan\", \"mute\" or \"send\" (with \"return\")."; return {}; }
+            if (target && target->kind == AutoKind::mute && t->isMaster()) { error = "the master has no mute lane."; return {}; }
+
+            const bool ranged = hasKey (c, "from_bar") || hasKey (c, "to_bar");
+            const double from = hasKey (c, "from_bar") ? toBeats ((double) c["from_bar"]) : 0.0;
+            const double to = hasKey (c, "to_bar") ? toBeats ((double) c["to_bar"]) : -1.0;
+            if (from < 0.0 || (to >= 0.0 && to < from)) { error = "from_bar is 1 or more, and to_bar after it."; return {}; }
+            const String span = ranged ? " from bar " + barText (from) + (to >= 0.0 ? " to " + barText (to) : String()) : String();
+
+            if (clearing)
+            {
+                int n = 0;
+                for (auto& l : t->automation)
+                {
+                    if (! l.isKnown() || (target && l.target != *target) || l.points.empty())
+                        continue;
+                    if (ranged) automation::clearRange (l, from, to);
+                    else        l.points.clear();
+                    ++n;
+                }
+                for (auto& l : t->automation)
+                    if (l.isKnown() && (! target || l.target == *target))
+                        edit.reenableAutomation (t.get(), &l.target);
+                if (n == 0) { error = quoted (t->name) + " has no " + (target ? edit.laneName (*target).toLowerCase() + " " : String()) + "automation to clear."; return {}; }
+                return "Cleared " + (target ? edit.laneName (*target).toLowerCase() + " automation" : String ("automation")) + " on " + quoted (t->name) + span;
+            }
+
+            const auto kind = target->kind;
+            auto valueOf = [&] (const var& v, float& out) -> bool
+            {
+                if (v.isBool()) { out = (bool) v ? 1.0f : 0.0f; return kind == AutoKind::mute; }
+                if (v.isInt() || v.isInt64() || v.isDouble())
+                {
+                    out = automation::clampValue (kind, (float) (double) v);
+                    return true;
+                }
+                return automation::parseValue (kind, v.toString(), out);
+            };
+            auto shapeOf = [&] (const var& p, AutoPoint& pt) -> bool
+            {
+                const auto shape = p.getProperty ("shape", "straight").toString().trim().toLowerCase();
+                if (shape == "straight" || shape == "linear" || shape.isEmpty()) pt.shape = AutoShape::linear;
+                else if (shape == "step" || shape == "hold") pt.shape = AutoShape::step;
+                else if (shape == "curve" || shape == "bend")
+                {
+                    pt.shape = AutoShape::curve;
+                    pt.tension = jlimit (-1.0f, 1.0f, (float) (double) p.getProperty ("bend", 0.5));
+                }
+                else return false;
+                return true;
+            };
+            const String units = kind == AutoKind::pan ? "-1 (left) to 1 (right), or \"30% L\", \"C\""
+                               : kind == AutoKind::mute ? "\"muted\" or \"on\" (true/false)"
+                                                        : "dB, -70 (or \"-inf\") to +6";
+
+            std::vector<AutoPoint> list;
+            if (auto* pts = c.getProperty ("points", {}).getArray())
+            {
+                for (auto& p : *pts)
+                {
+                    const double bar = (double) p.getProperty ("bar", 0.0);
+                    if (bar < 1.0) { error = "each point needs a \"bar\", 1 or more (17.5 is halfway through bar 17)."; return {}; }
+                    AutoPoint pt;
+                    pt.beat = toBeats (bar);
+                    if (! valueOf (p.getProperty ("value", {}), pt.value)) { error = "a point's \"value\" is " + units + "."; return {}; }
+                    if (! shapeOf (p, pt)) { error = "\"shape\" is \"straight\" (the default), \"curve\" (with \"bend\", -1 to 1) or \"step\"."; return {}; }
+                    if (ranged && (pt.beat < from - 1.0e-6 || (to >= 0.0 && pt.beat > to + 1.0e-6)))
+                    {
+                        error = "the point at bar " + barText (pt.beat) + " is outside from_bar to to_bar.";
+                        return {};
+                    }
+                    list.push_back (pt);
+                }
+            }
+            const bool isRamp = list.empty() && hasKey (c, "start") && hasKey (c, "end");
+            if (list.empty() && ! isRamp)
+            {
+                error = "give \"points\" ([{\"bar\", \"value\"}, ...]), or a ramp: from_bar, to_bar, \"start\" and \"end\".";
+                return {};
+            }
+
+            const bool hadLane = Edit::findLane (*t, *target) != nullptr && ! Edit::findLane (*t, *target)->points.empty();
+            const bool wasOverridden = edit.isOverridden (*t, *target);
+            auto& lane = edit.laneFor (*t, *target);
+            lane.on = c.getProperty ("lane_on", true);
+            String what;
+            if (isRamp)
+            {
+                if (! hasKey (c, "from_bar") || ! hasKey (c, "to_bar") || to <= from) { error = "a ramp needs from_bar and to_bar (after it)."; return {}; }
+                float a = 0.0f, b = 0.0f;
+                if (! valueOf (c["start"], a) || ! valueOf (c["end"], b)) { error = "\"start\" and \"end\" are " + units + "."; return {}; }
+                AutoPoint shape;
+                if (! shapeOf (c, shape)) { error = "\"shape\" is \"straight\", \"curve\" (with \"bend\") or \"step\"."; return {}; }
+                automation::ramp (lane, from, to, a, b, shape.shape, shape.tension);
+                what = edit.laneName (*target) + " on " + quoted (t->name) + " ramps " + automation::formatValue (kind, a) + " to "
+                       + automation::formatValue (kind, b) + " over bars " + barText (from) + " to " + barText (to);
+            }
+            else
+            {
+                if (ranged) automation::replaceRange (lane, list, from, to);
+                else
+                {
+                    lane.points = list;
+                    automation::sort (lane);
+                }
+                what = edit.laneName (*target) + " automation on " + quoted (t->name) + ": " + String ((int) list.size())
+                       + (list.size() == 1 ? " point" : " points") + span;
+            }
+            edit.reenableAutomation (t.get(), &*target);
+            if (! hadLane)
+                what << " (before its first point it holds there; the control's own value is kept for when the lane is off)";
+            if (wasOverridden)
+                what << ". The person had moved that control, overriding the lane; it plays the lane again now";
+            if (! lane.on)
+                what << ". The lane is off (lane_on false): it doesn't play";
+            return what;
+        }
+
         error = action.isEmpty() ? "each change needs an \"action\"." : "unknown action " + quoted (action) + ".";
         return {};
     };
@@ -2024,7 +2262,7 @@ var Tools::editSession (const var& args, String& status)
     status = "AI assistant: " + (done.size() == 1 ? done[0] : String (done.size()) + " changes to the session")
              + ". Cmd/Ctrl+Z undoes it.";
 
-    String text = "Done. In Lathe this is one undo step (Cmd/Ctrl+Z), volume, pan, send levels and EQ included; "
+    String text = "Done. In Lathe this is one undo step (Cmd/Ctrl+Z), volume, pan, send levels, EQ and automation included; "
                   "mute, solo, monitoring and arm change live and stay as they are on undo.\n";
     for (auto& d : done)
         text << "- " << d << "\n";

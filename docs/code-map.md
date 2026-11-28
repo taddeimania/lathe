@@ -6,6 +6,7 @@ Source/
   Model/Keys.*          the key lane: scales, key names (read and spelled), the key at a beat; where notes sit on a guitar, bass, ukulele and keyboard
   Model/Chords.*        a key's chords by degree (numerals, 7ths, sus, power; letter spelling) and their voicings on guitar, bass, ukulele and keyboard
   Model/NoteEdit.*      the piano roll's note edits without the UI: copy/paste, duplicate, nudge, velocity ramps, legato, split, glue, reverse, invert, quantize with strength and swing
+  Model/Automation.*    automation lanes (docs/automation.md): points, shapes, units, range replace, ramps, JSON; AutoCurve, a lane compiled for playback (samples, declicked steps)
   Model/ChannelEq.*     the built-in channel EQ: settings, biquads, response curve
   Model/MidiImport.*    reads .mid files into parts and places them as MIDI clips (drag and drop, import_midi)
   Model/MidiExport.*    writes MIDI clips as a .mid file (File menu, clip menu, dragging out, export_midi)
@@ -41,6 +42,7 @@ ThirdParty/mutable/     the vendored MIT DSP behind those four (see its README f
   UI/CloudLinks.*       invite links and listening links (pages on getlathe.app), Cloud menu
   UI/PlayAlong.*        View > Play Along: the key at the playhead on guitar, bass, ukulele or keyboard, the next key fading in; the chord sheet for that instrument
   UI/UndoHistory.*      Edit > Undo History: every undo step, who made it (you or the assistant), click to go back
+  UI/AutomationLane.*   automation lanes under a track in the arrangement and their headers, the dot beside an automated control, its right-click menu
   Compare/Compare.*     View > Compare: renders Before/Now, reads a reference, measures them, plays them in step
   UI/CompareWindow.*    its window
   UI/                   transport, arrangement, mixer (+ mix tabs), device chain, EQ editor, piano roll, dialogs
@@ -48,3 +50,5 @@ Tests/EngineTests.cpp   headless engine checks
 ```
 
 The audio thread never takes a blocking lock and never allocates. After any structural change, the message thread builds a new immutable render snapshot and swaps it in. Faders, mute, solo, arm, monitor, sends, and bypass are atomics, which the audio thread reads live.
+
+Automation is in the snapshot too, as its own `AutomationSet` (compiled lanes, positions in samples). Editing points swaps in just that (`Engine::updateAutomation`), not the whole graph. In the ordered mixing pass, `applyFader` and `mixSends` work out every sample's gain from the lanes, as a function of the timeline position alone, read where that sound left the timeline (`pos` minus the plug-in delay compensation ahead of it). That makes automation identical at any block size, on any number of cores, live and offline. A moved control overrides its lane (`Track::volumeOverridden` and friends, `Send::overridden`) until re-enabled, and the engine writes what the lanes played (`playedVolumeDb`...) for the controls to follow. Lathe Cloud sends `"requires": "0.17.0"` with a push of a song that has lanes, and the backend refuses pushes from older apps to that song.

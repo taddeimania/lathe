@@ -369,6 +369,16 @@ private:
                 mergeClips (out, b[k], y[k], t[k], label, locate);
                 continue;
             }
+            if (key == "automation")
+            {
+                mergeLanes (out, b[k], y[k], t[k], label, locate);
+                continue;
+            }
+            if (key == "showAutomation")
+            {
+                setOrRemove (&out, k, y[k]);   // which lanes you look at is yours
+                continue;
+            }
             const auto side = pick (b[k], y[k], t[k]);
             // Record arm and monitoring are how you have your own computer set up.
             if (side == Side::yours || (side == Side::conflict && (key == "arm" || key == "monitor")))
@@ -380,6 +390,90 @@ private:
                           [locate, k, mine] (var& p) { setOrRemove (locate (p), k, mine); });
             }
         }
+    }
+
+    /** Automation lanes, one at a time (by what they drive): a lane changed on one side takes
+        that side's; changed differently on both, you choose. Which lanes show is yours. */
+    void mergeLanes (DynamicObject& channel, const var& b, const var& y, const var& t, const String& label, Locate locate)
+    {
+        auto keyOf = [] (const var& lane) { return JSON::toString (lane["target"], true); };
+        auto content = [] (const var& lane)
+        {
+            if (! lane.isObject())
+                return var();
+            auto c = copyOf (lane);
+            if (auto* o = c.getDynamicObject())
+            {
+                o->removeProperty ("shown");
+                o->removeProperty ("height");
+                if (auto* pts = o->getProperty ("points").getArray(); pts != nullptr && pts->isEmpty()
+                    && o->getProperty ("target")["kind"].toString() != "param")
+                    return var();   // an empty lane is only a row someone opened
+            }
+            return c;
+        };
+        auto find = [&] (const var& list, const String& key) -> var
+        {
+            if (auto* a = list.getArray())
+                for (auto& l : *a)
+                    if (keyOf (l) == key)
+                        return l;
+            return {};
+        };
+        StringArray keys;
+        for (auto* v : { &b, &y, &t })
+            if (auto* a = v->getArray())
+                for (auto& l : *a)
+                    keys.addIfNotAlreadyThere (keyOf (l));
+
+        Array<var> result;
+        for (auto& key : keys)
+        {
+            const auto lb = find (b, key), ly = find (y, key), lt = find (t, key);
+            const auto side = pick (content (lb), content (ly), content (lt));
+            var chosen = side == Side::yours ? ly : lt;
+            if (side == Side::conflict)
+            {
+                chosen = lt;
+                const auto mine = copyOf (ly);
+                const auto name = lt.isObject() ? lt : ly;
+                auto words = [&] (const var& lane)
+                {
+                    if (! content (lane).isObject())
+                        return String ("removed it");
+                    const int n = lane["points"].size();
+                    return "drew " + String (n) + (n == 1 ? " point" : " points") + (lane.getProperty ("on", true) ? String() : String (", turned off"));
+                };
+                conflict (label + ": " + name["target"]["kind"].toString() + " automation", words (ly), words (lt),
+                          [locate, key, mine, keyOf] (var& p)
+                          {
+                              auto* ch = locate (p);
+                              auto* list = listIn (ch, "automation");
+                              if (list == nullptr)
+                                  return;
+                              for (int i = list->size(); --i >= 0;)
+                                  if (keyOf ((*list)[i]) == key)
+                                      list->remove (i);
+                              if (mine.isObject())
+                                  list->add (copyOf (mine));
+                          });
+            }
+            if (! chosen.isObject())
+                continue;
+            auto lane = copyOf (chosen);
+            // How you look at it stays yours.
+            if (ly.isObject())
+                if (auto* o = lane.getDynamicObject())
+                {
+                    setOrRemove (o, "shown", ly["shown"]);
+                    setOrRemove (o, "height", ly["height"]);
+                }
+            result.add (lane);
+        }
+        if (result.isEmpty())
+            channel.removeProperty ("automation");
+        else
+            channel.setProperty ("automation", result);
     }
 
     void mergeClips (DynamicObject& channel, const var& b, const var& y, const var& t, const String& label, Locate locate)
@@ -599,6 +693,30 @@ MergeResult mergeProjects (const var& base, const var& yours, const var& theirs)
         r.yoursChangedAnything = ! same (yours, theirs);
         return r;
     }
-    return Merger (base, renumberYours (base, yours, theirs), theirs).run();
+    // A copy from a Lathe from before automation (format 1) never had the lanes, so their
+    // absence isn't you deleting them: they're as in the base.
+    var mine = yours;
+    if ((int) yours.getProperty ("version", 1) < 2 && (int) base.getProperty ("version", 1) >= 2)
+    {
+        mine = copyOf (yours);
+        auto carry = [] (const var& from, const var& into)
+        {
+            if (auto* o = into.getDynamicObject(); o != nullptr && from.hasProperty ("automation") && ! o->hasProperty ("automation"))
+                o->setProperty ("automation", copyOf (from["automation"]));
+        };
+        for (auto* key : { "tracks", "returns" })
+            if (auto* list = mine[key].getArray())
+                for (auto& ch : *list)
+                    carry (byId (base[key], (int) ch["id"]), ch);
+        if (mine["master"].isObject() && base["master"].isObject())
+            carry (base["master"], mine["master"]);
+        if (auto* o = mine.getDynamicObject())
+        {
+            o->setProperty ("version", base["version"]);
+            if (base.hasProperty ("needs"))
+                o->setProperty ("needs", base["needs"]);
+        }
+    }
+    return Merger (base, renumberYours (base, mine, theirs), theirs).run();
 }
 } // namespace lathe::cloud

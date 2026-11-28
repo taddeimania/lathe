@@ -142,6 +142,38 @@ struct RenderCue
     DelayLine trackDelay;   // lines tracks up with the returns (return plug-in latency)
 };
 
+/** The automation lanes, compiled for playback (Model/Automation.h). Built on the message
+    thread from the edit; swapped in whole (Engine::updateAutomation) so editing a point doesn't
+    rebuild the graph. The audio thread only reads it. */
+struct AutomationSet
+{
+    struct Lanes
+    {
+        const AutoCurve* volume = nullptr;
+        const AutoCurve* pan = nullptr;
+        const AutoCurve* mute = nullptr;
+        std::vector<std::pair<const Send*, const AutoCurve*>> sends;
+
+        const AutoCurve* sendCurve (const Send* s) const noexcept
+        {
+            for (auto& [send, curve] : sends)
+                if (send == s)
+                    return curve;
+            return nullptr;
+        }
+    };
+
+    std::vector<std::unique_ptr<AutoCurve>> curves;
+    std::vector<std::pair<const Track*, Lanes>> byTrack;   // sorted by track
+
+    const Lanes* find (const Track* t) const noexcept
+    {
+        auto it = std::lower_bound (byTrack.begin(), byTrack.end(), t,
+                                    [] (const std::pair<const Track*, Lanes>& e, const Track* k) { return std::less<const Track*>() (e.first, k); });
+        return it != byTrack.end() && it->first == t ? &it->second : nullptr;
+    }
+};
+
 struct RenderGraph
 {
     double sampleRate = 0.0;
@@ -165,7 +197,27 @@ struct RenderGraph
 
     std::vector<RenderCue> cues;
     AudioBuffer<float> scratch, click;
+
+    std::unique_ptr<AutomationSet> automation;
+    // Per-sample work for automation, used only in the ordered mixing pass (never in parallel).
+    std::vector<float> autoGain, autoPan, autoMute, autoL, autoR, autoSend;
 };
+
+namespace
+{
+    const AutomationSet::Lanes* lanesFor (const RenderGraph& g, const Track& t) noexcept
+    {
+        return g.automation != nullptr ? g.automation->find (&t) : nullptr;
+    }
+
+    /** A mute lane decides whether the track is muted (instead of its mute button). */
+    bool muteFromLane (const RenderGraph& g, const Track& t) noexcept
+    {
+        const auto* lanes = lanesFor (g, t);
+        return lanes != nullptr && lanes->mute != nullptr && ! t.muteOverridden.load();
+    }
+
+}
 
 //==============================================================================
 // Recording
@@ -1015,7 +1067,75 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
     playHead.loopStartBeats = edit->loopStart;
     playHead.loopEndBeats = edit->loopEnd;
 
+    // --- automation
+    for (auto* v : { &g->autoGain, &g->autoPan, &g->autoMute, &g->autoL, &g->autoR, &g->autoSend })
+        v->assign ((size_t) bs, 0.0f);
+    g->automation = compileAutomation (*edit, sr);
+
     return g;
+}
+
+std::unique_ptr<AutomationSet> Engine::compileAutomation (const Edit& e, double sr)
+{
+    auto set = std::make_unique<AutomationSet>();
+    const double spb = e.samplesPerBeat (sr);
+    const double declick = kAutomationDeclickSeconds * sr;
+
+    for (auto& t : e.allTracks())
+    {
+        AutomationSet::Lanes lanes;
+        bool any = false;
+        for (auto& lane : t->automation)
+        {
+            if (! lane.isActive())
+                continue;
+            set->curves.push_back (std::make_unique<AutoCurve> (AutoCurve::compile (lane, spb, declick)));
+            const auto* curve = set->curves.back().get();
+            switch (lane.target.kind)
+            {
+                case AutoKind::volume: lanes.volume = curve; any = true; break;
+                case AutoKind::pan:    lanes.pan = curve; any = true; break;
+                case AutoKind::mute:   lanes.mute = curve; any = true; break;
+                case AutoKind::send:
+                    if (auto send = e.sendFor (*t, lane.target))
+                    {
+                        lanes.sends.push_back ({ send.get(), curve });
+                        any = true;
+                    }
+                    break;
+                default: break;
+            }
+        }
+        if (any)
+            set->byTrack.push_back ({ t.get(), std::move (lanes) });
+    }
+    std::sort (set->byTrack.begin(), set->byTrack.end(),
+               [] (const auto& a, const auto& b) { return std::less<const Track*>() (a.first, b.first); });
+    return set;
+}
+
+void Engine::updateAutomation()
+{
+    if (edit == nullptr)
+        return;
+    const double sr = deviceRate.load();
+    if (sr <= 0.0)
+        return;
+    auto set = compileAutomation (*edit, sr);   // before the lock: the audio thread keeps going
+    {
+        const ScopedLock sl (graphLock);
+        if (exporting || graph == nullptr)
+        {
+            // The export has the graph: it keeps the lanes it started with; rebuild after.
+            if (exporting)
+                rebuildAfterExport = true;
+            return;   // `set` goes outside the lock
+        }
+        if (! exactlyEqual (graph->sampleRate, sr))
+            return;
+        std::swap (graph->automation, set);
+    }
+    // The old set goes here, on the message thread.
 }
 
 void Engine::installGraph (std::unique_ptr<RenderGraph> g)
@@ -1909,7 +2029,7 @@ void Engine::renderChunk (RenderGraph& g, int64 pos, int len, int offset, bool r
 
     renderTracks (g, pos, len, offset, rolling, inDev, numIn, realtime, notesOff);
     for (auto i : g.order)
-        mixTrack (g, g.tracks[i], len, offset, outDev, numOut, realtime, anySoloTrack);
+        mixTrack (g, g.tracks[i], pos, len, offset, outDev, numOut, realtime, anySoloTrack);
 
     if (realtime)
         for (auto& c : g.cues)
@@ -1921,7 +2041,7 @@ void Engine::renderChunk (RenderGraph& g, int64 pos, int len, int offset, bool r
 
     renderBuses (g, len);
     for (auto& rt : g.buses)
-        mixBus (g, rt, len, offset, outDev, numOut, anySoloBus, realtime);
+        mixBus (g, rt, pos, len, offset, outDev, numOut, anySoloBus, realtime);
 
     // master
     auto& m = g.master;
@@ -1938,7 +2058,8 @@ void Engine::renderChunk (RenderGraph& g, int64 pos, int len, int offset, bool r
     }
     if (m.eqAfter >= m.plugins.size())
         m.track->rtEq.process (m.track->eq, m.buffer, len, g.sampleRate);
-    applyFader (m, len, m.track->mute.load());
+    applyFader (g, m, len, ! muteFromLane (g, *m.track) && m.track->mute.load(),
+                (double) (pos - g.trackLatency - g.busLatency - g.masterLatency));
     addToOutput (m.buffer, len, offset, m.outChannel, true, outDev, numOut);
 
     if (! realtime)
@@ -2018,30 +2139,181 @@ void mixIntoCue (AudioBuffer<float>& dest, const AudioBuffer<float>& src, int le
 }
 } // namespace
 
-void Engine::applyFader (RenderTrack& rt, int len, bool silenced)
+namespace
 {
-    auto& t = *rt.track;
-    const float gain = silenced ? 0.0f : dbToGain (t.volumeDb.load());
-    const float theta = (jlimit (-1.0f, 1.0f, t.pan.load()) + 1.0f) * MathConstants<float>::pi * 0.25f;
-    const float targetL = gain * jmin (1.0f, MathConstants<float>::sqrt2 * std::cos (theta));
-    const float targetR = gain * jmin (1.0f, MathConstants<float>::sqrt2 * std::sin (theta));
-
-    if (! t.rtGainValid)
+    /** out[n] runs from a to b over the block (reaching b at its last sample). */
+    void rampInto (float* out, int len, float a, float b) noexcept
     {
-        t.rtGainL = targetL;
-        t.rtGainR = targetR;
-        t.rtGainValid = true;
+        if (exactlyEqual (a, b))
+        {
+            FloatVectorOperations::fill (out, a, len);
+            return;
+        }
+        const float step = (b - a) / (float) len;
+        for (int n = 0; n < len; ++n)
+            out[n] = a + step * (float) (n + 1);
     }
 
-    rt.buffer.applyGainRamp (0, 0, len, t.rtGainL, targetL);
-    rt.buffer.applyGainRamp (1, 0, len, t.rtGainR, targetR);
-    t.rtGainL = targetL;
-    t.rtGainR = targetR;
+    /** Curve values (fader scale) to gains, in place. */
+    void curveToGain (float* v, int len) noexcept
+    {
+        for (int n = 0; n < len; ++n)
+            v[n] = dbToGain (faderPosToDb (v[n]));
+    }
+}
 
-    const float peakL = rt.buffer.getMagnitude (0, 0, len);
-    const float peakR = rt.buffer.getMagnitude (1, 0, len);
-    if (peakL > t.meterL.load()) t.meterL = peakL;
-    if (peakR > t.meterR.load()) t.meterR = peakR;
+void Engine::applyFader (RenderGraph& g, RenderTrack& rt, int len, bool silenced, double at)
+{
+    auto& t = *rt.track;
+    const auto* lanes = lanesFor (g, t);
+    const AutoCurve* volLane  = lanes != nullptr && ! t.volumeOverridden.load() ? lanes->volume : nullptr;
+    const AutoCurve* panLane  = lanes != nullptr && ! t.panOverridden.load()    ? lanes->pan : nullptr;
+    const AutoCurve* muteLane = lanes != nullptr && ! t.muteOverridden.load()   ? lanes->mute : nullptr;
+
+    const float manualGain = dbToGain (t.volumeDb.load());
+    const float manualPan = jlimit (-1.0f, 1.0f, t.pan.load());
+    const float silence = silenced ? 0.0f : 1.0f;
+
+    auto meter = [&]
+    {
+        const float peakL = rt.buffer.getMagnitude (0, 0, len);
+        const float peakR = rt.buffer.getMagnitude (1, 0, len);
+        if (peakL > t.meterL.load()) t.meterL = peakL;
+        if (peakR > t.meterR.load()) t.meterR = peakR;
+    };
+
+    if (volLane == nullptr && panLane == nullptr && muteLane == nullptr)
+    {
+        // No automation playing: the fader as it always was, ramped over the block.
+        float targetL, targetR;
+        panGains (manualGain * silence, manualPan, targetL, targetR);
+
+        if (! t.rtGainValid)
+        {
+            t.rtGainL = targetL;
+            t.rtGainR = targetR;
+            t.rtGainValid = true;
+        }
+
+        rt.buffer.applyGainRamp (0, 0, len, t.rtGainL, targetL);
+        rt.buffer.applyGainRamp (1, 0, len, t.rtGainR, targetR);
+        t.rtGainL = targetL;
+        t.rtGainR = targetR;
+        t.rtManualGain = manualGain;
+        t.rtManualPan = manualPan;
+        t.rtSilence = silence;
+        t.rtAutoActive = false;
+        meter();
+        return;
+    }
+
+    // Automation: every sample's gain worked out from the lanes (a function of the timeline
+    // position only), and the manual parts ramped block to block as above.
+    if (! t.rtGainValid)
+    {
+        t.rtManualGain = manualGain;
+        t.rtManualPan = manualPan;
+        t.rtSilence = silence;
+    }
+    float* gain = g.autoGain.data();
+    float* pan = g.autoPan.data();
+    float* l = g.autoL.data();
+    float* r = g.autoR.data();
+
+    if (volLane != nullptr)
+    {
+        volLane->fill (at, len, gain);
+        t.playedVolumeDb = faderPosToDb (gain[len - 1]);
+        curveToGain (gain, len);
+    }
+    else
+        rampInto (gain, len, t.rtManualGain, manualGain);
+
+    if (muteLane != nullptr)
+    {
+        float* m = g.autoMute.data();
+        muteLane->fill (at, len, m);
+        t.playedMute = m[len - 1] >= 0.5f;
+        for (int n = 0; n < len; ++n)
+            gain[n] *= 1.0f - m[n];
+    }
+
+    if (t.rtSilence < 1.0f || silence < 1.0f)
+    {
+        const float step = (silence - t.rtSilence) / (float) len;
+        for (int n = 0; n < len; ++n)
+            gain[n] *= t.rtSilence + step * (float) (n + 1);
+    }
+
+    if (panLane != nullptr || ! exactlyEqual (t.rtManualPan, manualPan))
+    {
+        if (panLane != nullptr)
+        {
+            panLane->fill (at, len, pan);
+            t.playedPan = pan[len - 1];
+        }
+        else
+            rampInto (pan, len, t.rtManualPan, manualPan);
+        for (int n = 0; n < len; ++n)
+            panGains (gain[n], pan[n], l[n], r[n]);
+    }
+    else
+    {
+        float lf, rf;
+        panGains (1.0f, manualPan, lf, rf);
+        FloatVectorOperations::multiply (l, gain, lf, len);
+        FloatVectorOperations::multiply (r, gain, rf, len);
+    }
+
+    // Coming from the plain fader (a lane re-enabled, or its first points): no jump.
+    if (t.rtGainValid && ! t.rtAutoActive)
+    {
+        const int fade = jmax (1, jmin (len, (int) (kAutomationDeclickSeconds * g.sampleRate)));
+        for (int n = 0; n < fade; ++n)
+        {
+            const float w = (float) (n + 1) / (float) fade;
+            l[n] = t.rtGainL + (l[n] - t.rtGainL) * w;
+            r[n] = t.rtGainR + (r[n] - t.rtGainR) * w;
+        }
+    }
+
+    FloatVectorOperations::multiply (rt.buffer.getWritePointer (0), l, len);
+    FloatVectorOperations::multiply (rt.buffer.getWritePointer (1), r, len);
+    t.rtGainL = l[len - 1];
+    t.rtGainR = r[len - 1];
+    t.rtGainValid = true;
+    t.rtAutoActive = true;
+    t.rtManualGain = manualGain;
+    t.rtManualPan = manualPan;
+    t.rtSilence = silence;
+    meter();
+}
+
+void Engine::mixSends (RenderGraph& g, RenderTrack& rt, int len, bool pre, double at)
+{
+    const auto* lanes = lanesFor (g, *rt.track);
+    auto& buf = rt.buffer;
+    for (auto& s : rt.sends)
+    {
+        if (s.send->preFader.load() != pre)
+            continue;
+        auto& dest = g.buses[(size_t) s.busIndex].buffer;
+        const auto* lane = lanes != nullptr && ! s.send->overridden.load() ? lanes->sendCurve (s.send.get()) : nullptr;
+        if (lane != nullptr)
+        {
+            float* gain = g.autoSend.data();
+            lane->fill (at, len, gain);
+            s.send->playedDb = faderPosToDb (gain[len - 1]);
+            curveToGain (gain, len);
+            for (int ch = 0; ch < 2; ++ch)
+                FloatVectorOperations::addWithMultiply (dest.getWritePointer (ch), buf.getReadPointer (ch), gain, len);
+            continue;
+        }
+        const float gain = dbToGain (s.send->levelDb.load());
+        if (gain > 0.0f)
+            for (int ch = 0; ch < 2; ++ch)
+                dest.addFrom (ch, 0, buf, ch, 0, len, gain);
+    }
 }
 
 void Engine::addToOutput (const AudioBuffer<float>& buf, int len, int offset, int channel, bool stereo,
@@ -2261,7 +2533,7 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
     rt.heardElsewhere = heardElsewhere;
 }
 
-void Engine::mixTrack (RenderGraph& g, RenderTrack& rt, int len, int offset, float* const* outDev, int numOut,
+void Engine::mixTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, int offset, float* const* outDev, int numOut,
                        bool realtime, bool anySolo)
 {
     auto& t = *rt.track;
@@ -2280,33 +2552,20 @@ void Engine::mixTrack (RenderGraph& g, RenderTrack& rt, int len, int offset, flo
     const bool soloed = t.solo.load() || (rt.group != nullptr && rt.group->solo.load())
                         || (rt.inputTrack >= 0 && g.tracks[(size_t) rt.inputTrack].track->solo.load());   // solo the source: hear it here
     // Exporting some tracks: exactly those play, whatever mute and solo say.
+    // A mute lane, when one plays, mutes in place of the button (in applyFader, with a declick).
+    const bool muted = ! muteFromLane (g, t) && t.mute.load();
     const bool silenced = (! realtime && ! exportOnly.empty()) ? exportOnly.count (t.id) == 0
-                                                               : (t.mute.load() || groupMuted || (anySolo && ! soloed) || heardElsewhere);
+                                                               : (muted || groupMuted || (anySolo && ! soloed) || heardElsewhere);
+    // The sound here left the timeline trackLatency samples ago (it's been lined up with the
+    // slowest track): read the lanes there, so automation lands where it was drawn.
+    const double at = (double) (pos - g.trackLatency);
 
     if (! silenced)
-    {
-        for (auto& s : rt.sends)
-        {
-            if (! s.send->preFader.load())
-                continue;
-            const float gain = dbToGain (s.send->levelDb.load());
-            if (gain > 0.0f)
-                for (int ch = 0; ch < 2; ++ch)
-                    g.buses[(size_t) s.busIndex].buffer.addFrom (ch, 0, buf, ch, 0, len, gain);
-        }
-    }
+        mixSends (g, rt, len, true, at);
 
-    applyFader (rt, len, silenced);
+    applyFader (g, rt, len, silenced, at);
 
-    for (auto& s : rt.sends)
-    {
-        if (s.send->preFader.load())
-            continue;
-        const float gain = dbToGain (s.send->levelDb.load());
-        if (gain > 0.0f)
-            for (int ch = 0; ch < 2; ++ch)
-                g.buses[(size_t) s.busIndex].buffer.addFrom (ch, 0, buf, ch, 0, len, gain);
-    }
+    mixSends (g, rt, len, false, at);
 
     if (rt.outKind == OutputRoute::Kind::bus && rt.outBus >= 0)
         for (int ch = 0; ch < 2; ++ch)
@@ -2350,7 +2609,7 @@ void Engine::renderBus (RenderGraph& g, RenderTrack& rt, int len)
     rt.align.process (rt.buffer, len);
 }
 
-void Engine::mixBus (RenderGraph& g, RenderTrack& rt, int len, int offset, float* const* outDev, int numOut, bool anySolo, bool realtime)
+void Engine::mixBus (RenderGraph& g, RenderTrack& rt, int64 pos, int len, int offset, float* const* outDev, int numOut, bool anySolo, bool realtime)
 {
     auto& t = *rt.track;
 
@@ -2362,7 +2621,8 @@ void Engine::mixBus (RenderGraph& g, RenderTrack& rt, int len, int offset, float
                 mixIntoCue (c.sum, rt.buffer, len, *c.busLevels[index]);
     }
 
-    applyFader (rt, len, t.mute.load() || (anySolo && ! t.solo.load()));
+    const bool muted = ! muteFromLane (g, t) && t.mute.load();
+    applyFader (g, rt, len, muted || (anySolo && ! t.solo.load()), (double) (pos - g.trackLatency - g.busLatency));
 
     if (rt.outKind == OutputRoute::Kind::hardware)
         addToOutput (rt.buffer, len, offset, rt.outChannel, rt.outStereo, outDev, numOut);

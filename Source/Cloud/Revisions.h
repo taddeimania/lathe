@@ -127,6 +127,10 @@ Result createCloudSong (Client&, LocalStore&, const String& name, const String& 
 
 /** Pushes the snapshot as a new revision on top of parent ("" for the first). keepBlobs: files
     the revision also uses that are already in the cloud (not uploaded again). */
+/** The oldest Lathe that can push this project without losing anything ("0.17.0" once it has
+    automation), sent with a push as "requires"; empty: any. */
+String requiredAppVersion (const var& project);
+
 PushOutcome push (Client&, LocalStore&, Snapshot&, const String& parent, const String& message, const Progress&,
                   const StringArray& keepBlobs = {});
 

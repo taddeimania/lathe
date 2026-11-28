@@ -14,7 +14,7 @@ class ArrangementView::Header : public Component, public TooltipClient
 {
 public:
     Header (ArrangementView& o, std::shared_ptr<Track> t)
-        : track (std::move (t)), ctx (o.ctx), meter (track)
+        : track (std::move (t)), ctx (o.ctx), meter (track), volumeDot (o.ctx, track, AutoTarget::volume())
     {
         name.setFont (theme::font (13.0f));
         name.setColour (Label::textColourId, theme::text);
@@ -39,9 +39,19 @@ public:
         styleToggle (mute, "M", theme::mute, "Mute");
         arm.onClick = [this] { track->arm = ! track->arm.load(); ctx.edit.touched(); };
         solo.onClick = [this] { toggleSolo (ctx, track.get(), nullptr); };
-        mute.onClick = [this] { track->mute = ! track->mute.load(); ctx.edit.touched(); };
+        mute.onClick = [this]
+        {
+            autoui::takeOver (ctx, *track, AutoTarget::mute());   // a mute lane: the button takes over
+            track->mute = ! track->mute.load();
+            ctx.edit.touched();
+        };
         for (auto* b : { &arm, &solo, &mute })
             addAndMakeVisible (b);
+
+        styleToggle (lanesButton, "A", theme::accent, "Show the automation lanes under the track: volume, pan, mute and sends");
+        lanesButton.onClick = [this] { autoui::toggleLanes (ctx, track); };
+        addAndMakeVisible (lanesButton);
+        addChildComponent (volumeDot);
 
         input.setTooltip (track->isMidi() ? "MIDI input" : "Audio input: your interface, or another track (to record an instrument with its effects)");
         input.onChange = [this]
@@ -64,9 +74,11 @@ public:
         volume.setColour (Slider::trackColourId, theme::textDim);
         volume.onValueChange = [this]
         {
+            autoui::takeOver (ctx, *track, AutoTarget::volume());   // moving it overrides a volume lane
             track->volumeDb = theme::faderPosToDb ((float) volume.getValue());
             ctx.edit.adjusted();
         };
+        volumeMenu = std::make_unique<AutoMenuHook> (ctx, volume, track, AutoTarget::volume());
         volume.setTooltip ("Volume");
         volume.setScrollWheelEnabled (false);   // the wheel scrolls the track list
         addAndMakeVisible (volume);
@@ -80,8 +92,12 @@ public:
         name.setText (track->name, dontSendNotification);
         arm.setToggleState (track->arm.load(), dontSendNotification);
         solo.setToggleState (track->solo.load(), dontSendNotification);
-        mute.setToggleState (track->mute.load(), dontSendNotification);
-        volume.setValue (theme::dbToFaderPos (track->volumeDb.load()), dontSendNotification);
+        follow();
+        bool hasLanes = false;
+        for (auto& l : track->automation)
+            hasLanes = hasLanes || ! l.points.empty() || ! l.isKnown();
+        lanesButton.setToggleState (track->showAutomation, dontSendNotification);
+        lanesButton.setColour (TextButton::textColourOffId, hasLanes ? track->colour.brighter (0.5f) : theme::text);
         updateMutedLook();
         resized();
 
@@ -99,7 +115,25 @@ public:
         repaint();
     }
 
-    void tick()   { meter.tick(); }
+    void tick()
+    {
+        meter.tick();
+        follow();
+    }
+
+    /** The volume and mute show what their lanes play, while they do. */
+    void follow()
+    {
+        const float pos = theme::dbToFaderPos (autoui::shownValue (ctx.edit, *track, AutoTarget::volume()));
+        if (! volume.isMouseButtonDown() && ! exactlyEqual ((float) volume.getValue(), pos))
+            volume.setValue (pos, dontSendNotification);
+        mute.setToggleState (autoui::shownValue (ctx.edit, *track, AutoTarget::mute()) >= 0.5f, dontSendNotification);
+        volume.setColour (Slider::trackColourId, ctx.edit.isAutomated (*track, AutoTarget::volume()) ? track->colour.brighter (0.3f) : theme::textDim);
+        const bool dotWas = volumeDot.isVisible();
+        volumeDot.refresh();
+        if (dotWas != volumeDot.isVisible())
+            resized();
+    }
 
     int indent() const   { return ctx.edit.findGroup (track->groupId) != nullptr ? 8 : 0; }
 
@@ -173,13 +207,16 @@ public:
         solo.setBounds (row1.removeFromRight (22));
         row1.removeFromRight (2);
         arm.setBounds (row1.removeFromRight (22));
+        row1.removeFromRight (2);
+        lanesButton.setBounds (row1.removeFromRight (22));
         row1.removeFromRight (6);
         name.setBounds (row1);
 
         r.removeFromTop (5);
         auto row2 = r.removeFromTop (20).withTrimmedLeft (40);
         volume.setBounds (row2.removeFromRight (70));
-        row2.removeFromRight (6);
+        volumeDot.setBounds (row2.removeFromRight (12));
+        row2.removeFromRight (2);
         input.setBounds (row2);
     }
 
@@ -226,10 +263,12 @@ public:
 private:
     AppContext& ctx;
     Label name;
-    TextButton arm, solo, mute;
+    TextButton arm, solo, mute, lanesButton;
     ComboBox input;
     Slider volume;
     LevelMeter meter;
+    AutoDot volumeDot;
+    std::unique_ptr<AutoMenuHook> volumeMenu;
     String inputKey;
 };
 
@@ -833,6 +872,8 @@ public:
                 g.fillRect (clip.getX(), y, clip.getWidth(), row.height);
                 continue;
             }
+            if (row.isLane())
+                continue;   // an automation lane draws itself
 
             g.setColour ((stripe++ % 2) ? theme::laneAlt : theme::lane);
             g.fillRect (clip.getX(), y, clip.getWidth(), row.height);
@@ -1869,6 +1910,7 @@ void ArrangementView::layoutRows()
             rows.push_back ({ nullptr, (int) i, y, theme::trackHeight });
             trackTops[i] = y;
             y += theme::trackHeight;
+            addLaneRows (t, y, 0);
             continue;
         }
 
@@ -1889,10 +1931,62 @@ void ArrangementView::layoutRows()
             rows.push_back ({ nullptr, (int) j, y, theme::trackHeight });
             trackTops[j] = y;
             y += theme::trackHeight;
+            addLaneRows (edit.tracks[j], y, 8);
         }
     }
 
+    // Returns and the master have no row of their own: their lanes go at the bottom, while shown
+    // (from the mixer: right-click a fader, or click its automation dot).
+    for (auto& b : edit.buses)
+        addLaneRows (b, y, 0);
+    if (edit.master != nullptr)
+        addLaneRows (edit.master, y, 0);
+
     contentHeight = y;
+}
+
+void ArrangementView::addLaneRows (const std::shared_ptr<Track>& t, int& y, int indent)
+{
+    if (! t->showAutomation)
+        return;
+    for (auto& lane : t->automation)
+    {
+        if (! lane.shown)
+            continue;
+        Row row;
+        row.y = y;
+        row.height = roundToInt (lane.height);
+        row.laneTrack = t;
+        row.laneTarget = lane.target;
+        row.laneIndent = indent;
+        rows.push_back (row);
+        y += row.height;
+    }
+}
+
+void ArrangementView::updateLaneViews()
+{
+    String sig;
+    for (auto& row : rows)
+        if (row.isLane())
+            sig << String::toHexString ((pointer_sized_int) row.laneTrack.get()) << automation::kindId (row.laneTarget.kind)
+                << row.laneTarget.bus << row.laneIndent << ",";
+    if (sig != laneSignature)
+    {
+        laneSignature = sig;
+        laneViews.clear();
+        laneHeaders.clear();
+        for (auto& row : rows)
+        {
+            if (! row.isLane())
+                continue;
+            const bool ofTrack = row.laneTrack->holdsClips();
+            lanes->addAndMakeVisible (laneViews.add (new AutomationLaneView (*this, ctx, row.laneTrack, row.laneTarget)));
+            headerHolder.addAndMakeVisible (laneHeaders.add (new AutomationLaneHeader (ctx, row.laneTrack, row.laneTarget, ! ofTrack, row.laneIndent)));
+        }
+    }
+    for (auto* v : laneViews)
+        v->repaint();
 }
 
 void ArrangementView::refresh()
@@ -1910,6 +2004,7 @@ void ArrangementView::refresh()
     }
 
     layoutRows();
+    updateLaneViews();
     updateTrackKeyStrips();
     for (auto* h : headers)
         h->update();
@@ -1936,6 +2031,8 @@ void ArrangementView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetai
 void ArrangementView::tick()
 {
     for (auto* h : headers)
+        h->tick();
+    for (auto* h : laneHeaders)
         h->tick();
 
     // Recording started or stopped: redraw the lanes so the red take appears / goes.
@@ -2182,6 +2279,20 @@ void ArrangementView::resized()
                 gh->setBounds (0, row.y - scrollY, left.getWidth(), row.height);
                 gh->setVisible (true);
             }
+    }
+    {
+        int n = 0;
+        for (auto& row : rows)
+        {
+            if (! row.isLane())
+                continue;
+            if (n < laneViews.size())
+            {
+                laneViews[n]->setBounds (0, row.y - scrollY, lanes->getWidth(), row.height);
+                laneHeaders[n]->setBounds (0, row.y - scrollY, left.getWidth(), row.height);
+            }
+            ++n;
+        }
     }
 
     updateScrollBars();

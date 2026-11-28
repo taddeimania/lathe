@@ -25,7 +25,7 @@ Options > **AI Assistant...** > *Let AI apps on this computer connect to Lathe*.
 | Tool | |
 |---|---|
 | `describe_session` | Tempo, key changes, transport, every track (input, output, monitoring, plug-ins in order and which ones generate notes, clips), returns and master, plus likely reasons a track can't be heard. |
-| `describe_track` | One track in full: sends, EQ, who it feeds, every clip with its position. |
+| `describe_track` | One track in full: sends, EQ, who it feeds, every clip with its position, and its [automation](automation.md) lanes with their points (and whether each plays, is overridden or is off). |
 | `get_notes` | A MIDI track's notes for one clip or a range of bars, in Lathe's [note notation](notation.md) (or as a JSON list). |
 | `write_notes` | Writes notes into a MIDI track's bars, as a [notation](notation.md) pattern or a JSON list, replacing what was there or adding to it, with an optional repeat. One undo step. |
 | `export_midi` | Saves MIDI clips as a .mid file, as File > Export MIDI File does: every MIDI track, one track, or one clip. Into the song's Exports folder unless you ask for a place; it never replaces a file. |
@@ -36,7 +36,7 @@ Options > **AI Assistant...** > *Let AI apps on this computer connect to Lathe*.
 | `stop` | Stops, like the Stop button. Stop while recording keeps the take. |
 | `set_loop` | Sets the loop region (in bars) and turns it on, or turns it off. The loop is saved with the project, as when you drag the loop brackets. |
 | `list_plugins` | The plug-ins installed on this computer, each marked instrument, note generator or effect. |
-| `edit_session` | Builds or changes the session in one go: add, remove, rename and move tracks and returns; add, remove, move and bypass plug-ins; inputs (another track, an interface input, a MIDI device), outputs, sends, volume, pan, the channel EQ and where it sits among the plug-ins, mute, solo, monitoring, arm, MIDI channel, tempo, time signature and the [key lane](play-along.md) (the whole lane or a range of bars, or a track's own keys). All of it lands as one undo step, or, if one change can't be made, none of it does and the assistant is told why. |
+| `edit_session` | Builds or changes the session in one go: add, remove, rename and move tracks and returns; add, remove, move and bypass plug-ins; inputs (another track, an interface input, a MIDI device), outputs, sends, volume, pan, the channel EQ and where it sits among the plug-ins, mute, solo, monitoring, arm, MIDI channel, tempo, time signature, the [key lane](play-along.md) (the whole lane or a range of bars, or a track's own keys) and [automation](automation.md) (`set_automation`: a ramp such as a fade-out, or points for a ride, on the whole lane or a range of bars; `clear_automation`). All of it lands as one undo step, or, if one change can't be made, none of it does and the assistant is told why. |
 | `get_plugin_params` | Every setting a plug-in on a track publishes (Lathe's own devices and VST3s): name, id, current value, and its choices or its range. |
 | `set_plugin_params` | Turns a plug-in's knobs, flips its switches and picks from its menus ("Kit" to "Simple 808", Delay "Time" to 250 ms). Numbers are in the setting's own units. All the changes for one plug-in land, or none do. Like turning a knob by hand, it isn't an undo step; the reply gives the old values. |
 | `new_project` | Starts a new project, empty or from one of your templates by name, like File > New. |
@@ -53,6 +53,10 @@ New project and open project replace what's open, so if there are unsaved change
 ## Building a session
 
 Plug-ins go where they work: a note generator (an arpeggiator, a step sequencer, a chord generator) before the instrument it drives, an instrument before the effects. A MIDI track plays one instrument. "An arpeggiator into a synth" can be one track with both plug-ins, or two tracks, the synth's track taking the arpeggiator's notes as its input, which lets you record the arpeggiator's part or drive several instruments from it. A track that takes another track as its input gets monitoring set to In, so it plays without being armed. Fader, pan and send levels are part of the undo step, as when you move them yourself; mute, solo, monitoring and arm change live and stay where they are on undo.
+
+## Fades and rides
+
+Ask for "a fade-out over the last four bars" or "bring the guitar up 3 dB for the solo" and the assistant writes an [automation](automation.md) lane with `edit_session`: on the master's volume for the fade, on the guitar's for the solo, only between the bars it names. The fader then follows the lane as the song plays. If you'd moved that fader yourself (which overrides its lane), writing the lane puts it back in charge, and the assistant is told. When it renders the mix (`analyze_mix`, `compare_mix`, `export_audio`), it hears what you hear and is told about any lane that's overridden or switched off. It's one undo step, like any other change it makes.
 
 ## Setting the keys for Play Along
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Widgets.h"
+#include "AutomationLane.h"
 #include "../Model/MidiExport.h"
 
 namespace lathe
@@ -114,13 +115,23 @@ private:
     friend class Header;
     friend class GroupHeader;
 
-    /** One row of the arrangement: a group's header, or a track. */
+    /** One row of the arrangement: a group's header, a track, or one of a track's (or a
+        return's, or the master's) automation lanes. */
     struct Row
     {
         std::shared_ptr<TrackGroup> group;   // set for group header rows
         int trackIndex = -1;                 // set for track rows
         int y = 0, height = 0;
+        std::shared_ptr<Track> laneTrack;    // set for automation lane rows
+        AutoTarget laneTarget;
+        int laneIndent = 0;
+        bool isLane() const noexcept   { return laneTrack != nullptr; }
     };
+    void addLaneRows (const std::shared_ptr<Track>&, int& y, int indent);
+    void updateLaneViews();
+    String laneSignature;
+    OwnedArray<AutomationLaneView> laneViews;
+    OwnedArray<AutomationLaneHeader> laneHeaders;
     void layoutRows();
 
     /** A copied clip: its start is relative to the copied block, its track relative to the top track. */

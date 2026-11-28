@@ -1407,7 +1407,13 @@ void MainComponent::changeListenerCallback (ChangeBroadcaster* source)
     if (edit.needsRebuild)
     {
         edit.needsRebuild = false;
+        edit.needsAutomationUpdate = false;   // a rebuild plays the lanes too
         engine.rebuild();
+    }
+    else if (edit.needsAutomationUpdate)
+    {
+        edit.needsAutomationUpdate = false;
+        engine.updateAutomation();
     }
     refreshAll();
 }

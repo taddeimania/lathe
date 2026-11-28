@@ -19,6 +19,10 @@ Each track's strip has:
 
 The returns, group buses and the master come after the tracks.
 
+## Automation
+
+To change a level, pan, mute or send during the song (a fade-out, a louder solo, more reverb at the end), draw it on an automation lane under the track: click **A** in the track's header. In the mixer, a dot beside a fader or knob means its lane is moving it; right-click a fader, pan or send for **Show Automation**. See [Automation](automation.md).
+
 ## Routing
 
 - **Inputs:** any mono input of your interface (**In 1**, **In 2**, ...), any stereo pair, or another track (see [Recording](recording.md#record-one-track-into-another)).

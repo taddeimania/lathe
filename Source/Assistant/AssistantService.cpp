@@ -138,6 +138,25 @@ var Service::callLongTool (const String& name, const var& args, const std::atomi
                 watch.seen (currentProject(), ctx.edit.projectFile);
                 if (change.any)
                     started->note = "Since you last looked, the person changed:\n" + change.list();
+                // Renders play what the person hears: say which automation isn't playing.
+                if (started->job != nullptr && (name == "export_audio" || name == "analyze_mix" || name == "compare_mix"))
+                {
+                    StringArray off;
+                    for (auto& t : ctx.edit.allTracks())
+                        for (auto& l : t->automation)
+                            if (l.isKnown() && ! l.points.empty() && ! l.on)
+                                off.add (t->name + " " + ctx.edit.laneName (l.target).toLowerCase());
+                    String n;
+                    if (const auto o = ctx.edit.describeOverridden(); o.isNotEmpty())
+                        n << "Automation overridden (the person moved the control, so it plays as they set it, not as the lane says): " << o << ". ";
+                    if (! off.isEmpty())
+                        n << "Automation lanes turned off: " << off.joinIntoString (", ") << ". ";
+                    if (n.isNotEmpty())
+                    {
+                        n << "This render plays them that way. Mention it if the result looks off.";
+                        started->note = started->note.isEmpty() ? n : started->note + "\n\n" + n;
+                    }
+                }
                 if (started->job != nullptr)
                     ++(*longToolsRunning);
             }
