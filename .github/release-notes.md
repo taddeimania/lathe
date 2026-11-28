@@ -3,6 +3,23 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.17.1
+
+- **Automate your plug-ins.** A lane can now drive any knob on a track's plug-ins, Lathe's own devices
+  and VST3s alike, including ones that run separately: open a filter over the build, add reverb mix on the
+  last chorus, switch a synth's wave for the bridge. Click a lane's name, then **Plug-ins**, the plug-in and
+  the knob. Points show in the knob's own units ("2.5 kHz", "Saw"). Playback, exports and every number of
+  processing cores play it the same, on a 64-sample grid that doesn't depend on your buffer size.
+- **Knobs follow, and you can take over.** An automated knob turns with its lane on Lathe's device panels
+  (with a dot beside it) and in a VST3's own window. Turn it and you override the lane, as with faders,
+  until you re-enable it (click the dot, the lane's ↺, or **↺ Automation**). Right-click a device knob
+  for **Show Automation**.
+- **Removing a plug-in removes its lanes**, and undo brings both back. Lanes stay on their plug-in when
+  you reorder the chain.
+- **Lathe Cloud and the assistant know them.** Change summaries and merge choices name the plug-in and
+  knob ("Poly Synth › Cutoff automation added"). The assistant reads and writes plug-in lanes. Songs with
+  plug-in lanes need 0.17.1 to push, so update everyone in the band.
+
 ## New in 0.17.0
 
 - **Automation.** Fade the song out, ride a vocal, bring the guitar up for the solo, sweep a pan, mute a part
