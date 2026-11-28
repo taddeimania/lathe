@@ -3,6 +3,22 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.17.0
+
+- **Automation.** Fade the song out, ride a vocal, bring the guitar up for the solo, sweep a pan, mute a part
+  for one verse or open up the reverb on the last chorus. Click **A** in a track's header to show its lanes
+  for volume, pan, mute and each send, then click to add points, drag to move them, Alt-drag to bend a line
+  into a curve, or right-click for steps. Returns and the master have lanes too: right-click a fader in the
+  mixer, then **Show Automation**. Every edit is one undo step.
+- **Faders follow along.** While a lane plays, its fader or knob moves with it. Grab it and you take over
+  (the lane goes grey) until you click **↺ Automation**. Exports play what you hear, and the export window
+  says when a lane is overridden.
+- **The AI assistant writes automation too.** Ask for "a fade-out over the last four bars" or "the guitar
+  3 dB louder in the solo": it writes the lane, and sees each track's lanes when it reads the session.
+- **Lathe Cloud keeps lanes safe.** Change summaries show automation by bar, and lanes merge one at a time.
+  Songs with automation need Lathe 0.17: older versions can open them, but can't push them (they'd drop
+  the lanes), so update everyone in the band.
+
 ## New in 0.16.0
 
 - **A much better piano roll.** Draw a note and its length in one drag (double-click and drag, or turn on
