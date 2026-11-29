@@ -67,6 +67,14 @@ Lathe writes a short report when it crashes. The next time it opens, it shows yo
 
 If you were working on a saved song, Lathe offers to recover your unsaved changes the next time you open it: see [Project files](project-files.md).
 
+## Getting help
+
+- **Help > Lathe Guide** opens this guide.
+- **Help > Contact Lathe...** starts an email to [hello@getlathe.app](mailto:hello@getlathe.app), with your Lathe version and system at the bottom. Joel, who makes Lathe, reads it and writes back. Write about anything: a question, Lathe Cloud, getting your band set up, or what you'd like Lathe to do.
+- **Help > Report a Problem...** opens a new issue on [GitHub](https://github.com/taddeimania/lathe/issues) with your version and system filled in. Say what you did, what you expected, and what happened.
+
+More on [getlathe.app/contact](https://getlathe.app/contact.html).
+
 ## Next
 
 Take [a tour of the window](tour.md), then [record](recording.md) or [write some notes](midi.md).

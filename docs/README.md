@@ -42,6 +42,10 @@ Everything Lathe does, one task at a time: setting it up, recording, arranging, 
 | [Project files](project-files.md) | What's in a project folder, saving, autosave and recovery |
 | [Updating Lathe](updating.md) | Lathe Patcher and the automatic update check |
 
+## Getting help
+
+Questions, help with Lathe Cloud, or feedback: email [hello@getlathe.app](mailto:hello@getlathe.app), or use **Help > Contact Lathe...** in Lathe. Joel, who makes Lathe, reads it and writes back. Bugs can also go to [GitHub Issues](https://github.com/taddeimania/lathe/issues) (**Help > Report a Problem...**). See [getlathe.app/contact](https://getlathe.app/contact.html).
+
 ## For contributors
 
 These pages are about Lathe's code rather than using it, and live on GitHub: the [code map](code-map.md), [multi-core audio](multicore.md) and a planned refactor, [explicit state machines](state-machines.md).

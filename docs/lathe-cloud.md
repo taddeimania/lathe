@@ -8,6 +8,7 @@ Lathe can share a song with the people you make music with, through Lathe Cloud.
 ## Getting set up
 - Release builds are already set up for Lathe Cloud.
 - **Cloud > Sign In** with your Lathe Cloud account. The first time, Lathe asks you to choose your own password.
+- Questions about your account, an invite, or getting your band set up: email [hello@getlathe.app](mailto:hello@getlathe.app). The address is in the sign-in window too; clicking it starts the email.
 
 ## Friends, projects and songs
 

@@ -1,5 +1,6 @@
 #include "CloudUI.h"
 #include "../Cloud/Milestones.h"
+#include "../Cloud/Contact.h"
 #include "../Cloud/ProjectDiff.h"
 #include "CloudUIHelpers.h"
 
@@ -18,6 +19,8 @@ enum MenuIds
 };
 
 constexpr int parallelChoices[] = { 1, 2, 4, 6, 8 };
+
+constexpr const char* cloudQuestionSubject = "Lathe Cloud question";
 
 /** You and a collaborator both changed these: pick whose to keep, one by one. */
 class ConflictPicker : public Component
@@ -226,6 +229,16 @@ public:
                          "You'll get an email with a temporary password.", dontSendNotification);
         addAndMakeVisible (message);
 
+        questions.setText ("Questions about Lathe Cloud?", dontSendNotification);
+        questions.setFont (theme::font (12.5f));
+        questions.setColour (Label::textColourId, theme::textDim);
+        addAndMakeVisible (questions);
+        writeToUs.setButtonText (contact::kAddress);
+        writeToUs.setFont (theme::font (12.5f), false, Justification::centredLeft);
+        writeToUs.setColour (HyperlinkButton::textColourId, theme::accent);
+        writeToUs.onClick = [] { contact::writeEmail (cloudQuestionSubject); };
+        addAndMakeVisible (writeToUs);
+
         signIn.setButtonText ("Sign In");
         signIn.onClick = [this] { submit(); };
         cancel.setButtonText ("Cancel");
@@ -234,7 +247,7 @@ public:
         addAndMakeVisible (cancel);
 
         showNewPassword (false);
-        setSize (420, 300);
+        setSize (420, 320);
     }
 
     void visibilityChanged() override
@@ -269,6 +282,10 @@ public:
         buttons.removeFromRight (8);
         signIn.setBounds (buttons.removeFromRight (110));
         r.removeFromBottom (8);
+        auto ask = r.removeFromBottom (20);
+        questions.setBounds (ask.removeFromLeft (GlyphArrangement::getStringWidthInt (questions.getFont(), questions.getText()) + 10));
+        writeToUs.setBounds (ask.withWidth (GlyphArrangement::getStringWidthInt (theme::font (12.5f), contact::kAddress) + 8));
+        r.removeFromBottom (4);
         message.setBounds (r);
     }
 
@@ -362,9 +379,10 @@ private:
 
     CloudController& owner;
     std::function<void()> then;
-    Label title, emailLabel, passwordLabel, newLabel, againLabel, message;
+    Label title, emailLabel, passwordLabel, newLabel, againLabel, message, questions;
     TextEditor email, password, newPassword, again;
     TextButton signIn, cancel;
+    HyperlinkButton writeToUs;
 };
 
 //==============================================================================

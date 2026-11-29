@@ -60,6 +60,10 @@ The sound engines of Multi Synth, Resonator, Grains and Random Notes are Émilie
 
 MP3 export uses [LAME](https://lame.sourceforge.io) 3.100 (LGPL), which CMake fetches at a fixed commit and builds as a static library; `cmake/lame/config.h` replaces the one LAME's own build would generate. FLAC and Ogg Vorbis come with JUCE.
 
+## Getting help
+
+Email [hello@getlathe.app](mailto:hello@getlathe.app) with questions, Lathe Cloud help or feedback (in Lathe: **Help > Contact Lathe...**); Joel, who makes Lathe, reads it and replies. Report bugs in [Issues](https://github.com/taddeimania/lathe/issues) (**Help > Report a Problem...**). More at [getlathe.app/contact](https://getlathe.app/contact.html).
+
 ## Documentation
 
 The user guide and the code map are in [docs/](docs/README.md): getting started, recording and mixing, keys, Lathe Cloud, the AI assistant, the built-in devices and plug-in browser, updating, project files, and where things live in the source.

@@ -196,6 +196,7 @@ target_sources(Lathe PRIVATE
     Source/Engine/Mp3Writer.cpp
     Source/Cloud/Milestones.cpp
     Source/Cloud/CrashReports.cpp
+    Source/Cloud/Contact.cpp
     Source/Engine/RenderPool.cpp
     Source/Engine/ClipJoin.cpp
     Source/UI/Theme.cpp
@@ -427,6 +428,7 @@ if(LATHE_BUILD_TESTS)
         Source/Engine/Mp3Writer.cpp
         Source/Cloud/Milestones.cpp
         Source/Cloud/CrashReports.cpp
+        Source/Cloud/Contact.cpp
         Source/Engine/RenderPool.cpp
         Source/Engine/ClipJoin.cpp
         Source/Patcher/Updater.cpp

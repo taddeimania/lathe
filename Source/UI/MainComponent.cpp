@@ -14,6 +14,7 @@
 #include "../Demo/Welcome.h"
 #include "../Cloud/Milestones.h"
 #include "../Cloud/CrashReports.h"
+#include "../Cloud/Contact.h"
 #include "../Model/MidiImport.h"
 #include "../Model/StemFolder.h"
 
@@ -30,6 +31,7 @@ namespace menu
         addAudio = 200, addMidi, addReturn, deleteTrack, groupTracks, ungroupTracks,
         toggleView = 300, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong,
         settings = 400, scan, metronome, browser, checkUpdates, autoUpdates, assistant,
+        guide = 500, contactLathe, reportProblem,
         templateBase = 1000, deleteTemplateBase = 1500, restoreTemplates = 1999, recentBase = 2000
     };
 }
@@ -1728,7 +1730,7 @@ void MainComponent::resized()
 //==============================================================================
 StringArray MainComponent::getMenuBarNames()
 {
-    return { "File", "Edit", "Track", "View", "Options", "Cloud" };
+    return { "File", "Edit", "Track", "View", "Options", "Cloud", "Help" };
 }
 
 PopupMenu MainComponent::getMenuForIndex (int index, const String&)
@@ -1890,6 +1892,13 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
     {
         cloud->addMenuItems (m);
     }
+    else if (index == 6)
+    {
+        item (menu::guide, "Lathe Guide", {});
+        m.addSeparator();
+        item (menu::contactLathe, "Contact Lathe...", {});
+        item (menu::reportProblem, "Report a Problem...", {});
+    }
     return m;
 }
 
@@ -2050,6 +2059,9 @@ void MainComponent::menuItemSelected (int id, int)
         case menu::scan:          host.startScan (false); break;
         case menu::browser:       openPluginBrowser(); break;
         case menu::checkUpdates:  openPatcher(); break;
+        case menu::guide:         URL (contact::kGuideUrl).launchInDefaultBrowser(); break;
+        case menu::contactLathe:  contact::writeEmail(); break;
+        case menu::reportProblem: contact::reportProblem(); break;
         case menu::autoUpdates:
             if (updateNotice != nullptr)
                 updateNotice->setChecksAutomatically (! updateNotice->checksAutomatically());

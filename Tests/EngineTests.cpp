@@ -15,6 +15,7 @@
 #include "Cloud/Packing.h"
 #include "Cloud/Milestones.h"
 #include "Cloud/CrashReports.h"
+#include "Cloud/Contact.h"
 #include "Assistant/AssistantServer.h"
 #include "Assistant/AssistantTools.h"
 #include "Assistant/MixAnalysis.h"
@@ -2840,6 +2841,35 @@ int main (int argc, char** argv)
         }
         engine.setEdit (&edit);
         engine.rebuild();
+    }
+
+    std::cout << "Contact Lathe and Report a Problem (Help menu)" << std::endl;
+    {
+        const auto mail = contact::mailtoUrl ("0.18.0", "Mac OSX 14.6, Apple M2");
+        check (mail.startsWith ("mailto:hello@getlathe.app?subject=Lathe%200.18.0%20feedback&body="),
+               "the email goes to hello@getlathe.app, with the version in the subject: " + mail);
+        const auto body = URL::removeEscapeChars (mail.fromFirstOccurrenceOf ("&body=", false, false));
+        check (body.startsWith ("\r\n\r\n") && body.contains ("Lathe 0.18.0\r\nMac OSX 14.6, Apple M2"),
+               "the body leaves room to write, then gives the version and system");
+        check (! mail.fromFirstOccurrenceOf ("&body=", false, false).containsAnyOf (" +\r\n&?=#") && ! mail.contains (" "),
+               "the body is fully encoded (spaces as %20, never +)");
+        check (contact::mailtoUrl ("0.18.0", "x", "Lathe Cloud question").contains ("subject=Lathe%20Cloud%20question&"),
+               "the Cloud window's email has its own subject");
+
+        const auto issue = contact::issueUrl ("0.18.0", "Windows 11, AMD Ryzen 7");
+        check (issue.startsWith ("https://github.com/taddeimania/lathe/issues/new?body="), "a problem opens a new issue on taddeimania/lathe: " + issue);
+        const auto filed = URL::removeEscapeChars (issue.fromFirstOccurrenceOf ("?body=", false, false));
+        check (filed.contains ("Lathe 0.18.0\nWindows 11, AMD Ryzen 7") && filed.contains ("**What happened**"),
+               "the issue has the version and system filled in");
+
+        const auto home = File::getSpecialLocation (File::userHomeDirectory).getFullPathName();
+        const auto me = SystemStats::getLogonName();
+        // Only what comes from this computer: the mail's subject and body, and the issue's body (the
+        // address and the repository's name are fixed, and taddeimania could contain a user name).
+        const auto real = contact::mailtoUrl (contact::appVersion(), contact::systemLine()).fromFirstOccurrenceOf ("?", false, false)
+                        + contact::issueUrl (contact::appVersion(), contact::systemLine()).fromFirstOccurrenceOf ("?", false, false);
+        check (! URL::removeEscapeChars (real).contains (home) && (me.length() < 3 || ! URL::removeEscapeChars (real).containsIgnoreCase (me)),
+               "neither says who you are: no home folder or user name");
     }
 
     std::cout << "Crash reports (asked before sending)" << std::endl;
