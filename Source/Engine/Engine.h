@@ -103,6 +103,9 @@ public:
         armed or the transport is running, so you can hear a note before drawing it.
         Velocity 0..1; 0 ends the note. Never recorded. Message thread. */
     void previewNote (int trackId, int note, float velocity);
+    /** The seed for notes that play by chance (Note::chance), from the next rebuild: 0 (the
+        usual) rolls differently every time; tests set one to get the same rolls. */
+    std::atomic<int64> chanceSeed { 0 };
 
     // --- playing something other than the song (the Compare window)
     /** Plays instead of the song while it says it's playing: what the master would send to the

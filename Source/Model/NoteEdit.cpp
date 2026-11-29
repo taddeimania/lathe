@@ -187,13 +187,13 @@ Selection splitAtGrid (Notes& notes, const Selection& selection, double gridStep
             if (first)
                 n.length = cut - n.start;
             else
-                pieces.push_back ({ n.pitch, from, cut - from, n.velocity });
+                pieces.push_back ({ n.pitch, from, cut - from, n.velocity, n.chance });
             first = false;
             from = cut;
             cut += gridStep;
         }
         if (! first)
-            pieces.push_back ({ n.pitch, from, end - from, n.velocity });
+            pieces.push_back ({ n.pitch, from, end - from, n.velocity, n.chance });
         out.insert (i);
     }
     for (auto& p : pieces)

@@ -476,6 +476,13 @@ String requiredAppVersion (const var& project)
             for (auto& p : *plugins)
                 if (p["samples"].size() > 0)
                     n = jmax (n, 3);
+        // 4: notes that play by chance (0.19.0): older Lathes would save them as always.
+        if (auto* clips = ch["clips"].getArray())
+            for (auto& c : *clips)
+                if (auto* notes = c["notes"].getArray())
+                    for (auto& note : *notes)
+                        if (note.size() > 4)
+                            return 4;
         return n;
     };
     int n = need (project["master"]);
@@ -483,7 +490,7 @@ String requiredAppVersion (const var& project)
         if (auto* list = project[key].getArray())
             for (auto& ch : *list)
                 n = jmax (n, need (ch));
-    return n == 3 ? String (Edit::kSamplerAppVersion) : n == 2 ? String (Edit::kParamAutomationAppVersion)
+    return n == 4 ? String (Edit::kChanceAppVersion) : n == 3 ? String (Edit::kSamplerAppVersion) : n == 2 ? String (Edit::kParamAutomationAppVersion)
          : n == 1 ? String (Edit::kAutomationAppVersion) : String();
 }
 
