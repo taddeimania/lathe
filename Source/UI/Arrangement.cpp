@@ -1316,7 +1316,8 @@ public:
         for (auto& mark : noteMarks())
             if (mark.r.contains (e.position))
             {
-                setMouseCursor (MouseCursor::PointingHandCursor);
+                // Yours (or you own the song): drag it along the lane or to another track.
+                setMouseCursor (mark.movable ? MouseCursor::DraggingHandCursor : MouseCursor::PointingHandCursor);
                 return;
             }
         auto h = hitTestClip (e.getPosition());
@@ -1331,12 +1332,26 @@ public:
         clickBeat = jmax (0.0, owner.snap (owner.xToBeat ((float) e.x), e.mods.isAltDown()));
         clickScreen = Rectangle<int> (e.getScreenX() - 2, e.getScreenY() - 2, 4, 4);
 
-        // A note's marker: open its conversation.
+        // A note's marker: a click opens its conversation (on mouse up); dragging moves it.
         for (auto& mark : noteMarks())
             if (mark.r.contains (e.position))
             {
-                if (ctx.notes != nullptr)
+                if (ctx.notes == nullptr)
+                    return;
+                if (e.mods.isPopupMenu() || ! mark.movable)
+                {
                     ctx.notes->showThread (mark.id, localAreaToGlobal (mark.r.toNearestInt()));
+                    return;
+                }
+                if (auto* n = ctx.notes->find (mark.id))
+                {
+                    drag.mode = Drag::note;
+                    drag.noteId = mark.id;
+                    drag.noteArea = mark.r;
+                    drag.grabBeat = owner.xToBeat (e.position.x) - n->beat;   // where on the bubble it was grabbed
+                    drag.noteBeat = n->beat;
+                    drag.noteTrackIndex = owner.trackIndexAtY ((int) mark.r.getCentreY());
+                }
                 return;
             }
 
@@ -1425,6 +1440,22 @@ public:
     {
         if (drag.mode == Drag::none || (e.getDistanceFromDragStart() < 3 && ! drag.started))
             return;
+
+        if (drag.mode == Drag::note)
+        {
+            // Along the lane, snapped to the grid like clips (Alt, or Cmd/Ctrl, places it freely),
+            // or onto another track.
+            drag.started = true;
+            const bool noSnap = e.mods.isAltDown() || e.mods.isCommandDown() || e.mods.isCtrlDown();
+            const double beat = jmax (0.0, owner.xToBeat (e.position.x) - drag.grabBeat);
+            drag.noteBeat = noSnap ? beat : jmax (0.0, owner.snap (beat, false));
+            const int over = owner.trackIndexAtY (e.y);
+            if (over >= 0 && owner.isTrackShown (over))
+                drag.noteTrackIndex = over;
+            setMouseCursor (MouseCursor::DraggingHandCursor);
+            repaint();
+            return;
+        }
 
         if (drag.mode == Drag::marquee)
         {
@@ -1516,6 +1547,20 @@ public:
 
     void mouseUp (const MouseEvent&) override
     {
+        if (drag.mode == Drag::note)
+        {
+            const auto d = drag;
+            drag = {};
+            if (ctx.notes == nullptr)
+                return;
+            if (! d.started)
+                ctx.notes->showThread (d.noteId, localAreaToGlobal (d.noteArea.toNearestInt()));
+            else if (isPositiveAndBelow (d.noteTrackIndex, (int) ctx.edit.tracks.size()))
+                ctx.notes->move (d.noteId, ctx.edit.tracks[(size_t) d.noteTrackIndex]->id, d.noteBeat);
+            repaint();
+            return;
+        }
+
         if (drag.mode == Drag::marquee)
         {
             stopTimer();
@@ -1615,7 +1660,8 @@ private:
     void changeListenerCallback (ChangeBroadcaster*) override   { repaint(); }
 
     // --- notes
-    struct NoteMark { String id; Rectangle<float> r; int messages = 1; bool resolved = false, unread = false, pending = false; };
+    struct NoteMark { String id; Rectangle<float> r; int messages = 1; bool resolved = false, unread = false, pending = false,
+                      movable = false, dragging = false; int changedIn = 0; };
 
     std::vector<NoteMark> noteMarks() const
     {
@@ -1626,7 +1672,10 @@ private:
         {
             if (! ctx.notes->isShownOnTracks (n))
                 continue;
-            const auto onTrack = ctx.edit.trackForNote (n);   // by the track's tag, not its number
+            auto onTrack = ctx.edit.trackForNote (n);   // by the track's tag, not its number
+            const bool dragging = drag.mode == Drag::note && drag.started && drag.noteId == n.id;
+            if (dragging && isPositiveAndBelow (drag.noteTrackIndex, (int) ctx.edit.tracks.size()))
+                onTrack = ctx.edit.tracks[(size_t) drag.noteTrackIndex];
             if (onTrack == nullptr)
                 continue;
             for (int i = 0; i < (int) ctx.edit.tracks.size(); ++i)
@@ -1639,8 +1688,11 @@ private:
                 m.resolved = n.resolved;
                 m.pending = n.pending;
                 m.unread = ctx.notes->isUnread (n);
+                m.movable = ctx.notes->canMove (n);
+                m.dragging = dragging;
+                m.changedIn = n.resolved ? 0 : ctx.notes->trackChangedSince (n);
                 const float w = m.messages > 9 ? 26.0f : 20.0f;
-                m.r = { owner.beatToX (n.beat), (float) owner.trackTop (i) + 3.0f, w, 15.0f };
+                m.r = { owner.beatToX (dragging ? drag.noteBeat : n.beat), (float) owner.trackTop (i) + 3.0f, w, 15.0f };
                 out.push_back (m);
             }
         }
@@ -1669,6 +1721,21 @@ private:
             g.setColour (Colours::white);
             g.fillEllipse (m.r.getRight() - 4.0f, m.r.getY() - 3.0f, 7.0f, 7.0f);
         }
+        if (m.changedIn > 0)
+        {
+            // Left on an older version of this track: a small hollow ring on the bubble's corner
+            // (the unread dot is solid, on the other corner).
+            const Rectangle<float> ring (m.r.getX() - 3.0f, m.r.getY() - 3.0f, 7.0f, 7.0f);
+            g.setColour (theme::panel);
+            g.fillEllipse (ring);
+            g.setColour (theme::text);
+            g.drawEllipse (ring.reduced (0.75f), 1.5f);
+        }
+        if (m.dragging)
+        {
+            g.setColour (theme::text.withAlpha (0.8f));
+            g.drawRoundedRectangle (m.r.expanded (1.5f), 4.0f, 1.0f);
+        }
     }
 
     String getTooltip() override
@@ -1685,6 +1752,10 @@ private:
                         text = text.substring (0, 157) + "...";
                     if (! n->replies.empty())
                         text << "\n(" << (int) n->replies.size() << (n->replies.size() == 1 ? " reply" : " replies") << ". Click to read.)";
+                    if (const auto rev = ctx.notes->describeRevision (*n); rev.isNotEmpty())
+                        text << "\n" << rev << (ctx.notes->trackChangedSince (*n) > 0 ? " (revision " + String (ctx.notes->trackChangedSince (*n)) + ")" : String());
+                    if (mark.movable)
+                        text << "\nDrag to move it.";
                     return text;
                 }
         return {};
@@ -1813,7 +1884,11 @@ private:
 
     struct Drag
     {
-        enum Mode { none, move, trimStart, trimEnd, marquee } mode = none;
+        enum Mode { none, move, trimStart, trimEnd, marquee, note } mode = none;
+        String noteId;                                    // note: the comment being dragged,
+        Rectangle<float> noteArea;                        //   its bubble when grabbed,
+        double noteBeat = 0.0;                            //   and where it would go
+        int noteTrackIndex = -1;
         int trackId = -1, clipId = -1;
         int originalTrackId = -1;                         // where the grabbed clip was (drag.trackId follows it)
         Clip original;

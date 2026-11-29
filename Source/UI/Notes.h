@@ -39,6 +39,16 @@ public:
 
     bool canEditText (const SongNote&) const;
     bool canDelete (const String& author) const;
+    /** Dragging its bubble: the comment's author or the song's owner (anyone, for a song that
+        isn't in the cloud). */
+    bool canMove (const SongNote&) const;
+
+    /** The revision (seq) your copy of the cloud song is on; 0 if it isn't in the cloud or has none. */
+    int currentRevision() const noexcept   { return baseSeq; }
+    /** The newer revision that changed the note's track since it was left there (0: none, or not known). */
+    int trackChangedSince (const SongNote&) const;
+    /** "Left on revision 12 · this track has changed since" ("" without a stamp). */
+    String describeRevision (const SongNote&) const;
 
     /** Notes and replies from others you haven't opened yet. */
     int unreadCount() const;
@@ -50,6 +60,9 @@ public:
     void reply (const String& noteId, const String& text, std::function<void (bool)> done = {});
     void setResolved (const String& noteId, bool resolved);
     void editText (const String& noteId, const String& text, std::function<void (bool)> done = {});
+    /** Moves a note on a track to another moment, or another track (trackId), and stamps it with
+        your copy's revision: it's about that version of the track now. */
+    void move (const String& noteId, int trackId, double beat);
     void remove (const String& noteId);
     void removeReply (const String& noteId, const String& replyId);
     void refresh();
@@ -111,6 +124,10 @@ private:
     int flushCountdown = 0;
     var seen;                     // {noteId: last activity seen}
     std::set<String> seenTracks;  // tags of every track this song has had here (so a gone one is "deleted")
+    std::map<String, int> trackRevisions;   // the server's {track tag: revision that last changed it}
+    String baseId;                // the revision the working copy started from, and its number
+    int baseSeq = 0, baseCountdown = 0;
+    void updateBase();
     void rememberTracks();
     int pollCountdown = 0;
     bool uploading = false;

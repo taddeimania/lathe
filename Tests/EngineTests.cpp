@@ -2699,6 +2699,57 @@ int main (int argc, char** argv)
         check (! snap.project.hasProperty ("notes"), "cloud revisions never carry notes (they live on the server)");
     }
 
+    std::cout << "Comments and the revision they were left on" << std::endl;
+    {
+        auto noPlugins = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+        Edit e;
+        e.sampleRate = 48000.0;
+        auto bass = e.addTrack (TrackKind::audio, "Bass");
+        auto gtr = e.addTrack (TrackKind::audio, "Guitar");
+
+        // The server's answer, with a stamp: read and written back the same.
+        auto server = JSON::parse (R"({"id":"n1","track":)" + String (bass->id) + R"(,"trackName":"Bass","trackUid":")" + bass->uid
+                                   + R"(","beat":32,"revision":12,"trackRevision":11,"text":"This fill is late"})");
+        auto n = SongNote::fromVar (server);
+        check (n.revision == 12 && n.trackRevision == 11 && ! n.moved, "a comment's revision stamp is read from the server");
+        auto again = SongNote::fromVar (n.toVar());
+        check (again.revision == 12 && again.trackRevision == 11, "and kept (in .lathe/notes.json) as it was");
+        auto old = SongNote::fromVar (JSON::parse (R"({"id":"n0","track":1,"trackUid":"t-x","beat":0,"text":"from before stamps"})"));
+        check (old.revision == 0 && ! old.toVar().hasProperty ("revision"), "a comment from before stamps has none, and none is written");
+
+        // Has the track changed since? Only a newer revision of that track says so.
+        std::map<String, int> revs { { bass->uid, 12 }, { gtr->uid, 14 } };
+        check (trackChangedSince (n, revs) == 0, "the track as it was when the comment was left: no marker");
+        revs[bass->uid] = 13;
+        check (trackChangedSince (n, revs) == 13, "a newer push of that track: changed since");
+        check (describeNoteRevision (n, 13) == String::fromUTF8 ("Left on revision 12 \xc2\xb7 this track has changed since"),
+               "the thread says where it was left and that the track has changed");
+        check (describeNoteRevision (n, 0) == "Left on revision 12", "and just where, when it hasn't");
+        check (trackChangedSince (old, revs) == 0 && describeNoteRevision (old, 0).isEmpty(), "no stamp: no marker, no line");
+        SongNote untagged = n;
+        untagged.trackUid = {};
+        check (trackChangedSince (untagged, revs) == 0, "a comment without its track's tag can't tell");
+        SongNote songComment;
+        songComment.revision = 3;
+        check (trackChangedSince (songComment, revs) == 0, "a song comment never gets the marker");
+        check (trackChangedSince (n, {}) == 0, "an older server (no track revisions) shows no marker");
+
+        // Dragged to the guitar (a song that isn't in the cloud): it follows the guitar's tag.
+        SongNote local;
+        local.id = "1-a";
+        local.text = "Move me";
+        placeNote (local, bass->id, bass->uid, bass->name, 16.0);
+        e.localNotes.push_back (local);
+        placeNote (e.localNotes[0], gtr->id, gtr->uid, gtr->name, 20.5);
+        Edit back;
+        back.loadFrom (e.toVar (false), File(), noPlugins);
+        check (back.localNotes.size() == 1 && back.trackForNote (back.localNotes[0]) == back.findTrack (gtr->id)
+                   && back.localNotes[0].beat == 20.5 && back.localNotes[0].trackName == "Guitar",
+               "a moved comment is saved on its new track and moment");
+        placeNote (e.localNotes[0], gtr->id, gtr->uid, gtr->name, -4.0);
+        check (e.localNotes[0].beat == 0.0, "a comment can't be dragged before the start of the song");
+    }
+
     std::cout << "Clip editing" << std::endl;
     {
         Edit e;

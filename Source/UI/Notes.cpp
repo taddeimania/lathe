@@ -94,6 +94,48 @@ bool NotesController::canDelete (const String& author) const
     return ! isCloud() || author.isEmpty() || author == getMe() || cloud.getSongRole() == "owner";
 }
 
+bool NotesController::canMove (const SongNote& n) const
+{
+    return ! n.isSongNote() && (! isCloud() || n.author.isEmpty() || n.author == getMe() || cloud.getSongRole() == "owner");
+}
+
+int NotesController::trackChangedSince (const SongNote& n) const
+{
+    return isCloud() ? lathe::trackChangedSince (n, trackRevisions) : 0;
+}
+
+String NotesController::describeRevision (const SongNote& n) const
+{
+    return isCloud() ? describeNoteRevision (n, trackChangedSince (n)) : String();
+}
+
+void NotesController::updateBase()
+{
+    // Which revision the open copy is on. A Local revision (your changes set aside, or combined)
+    // counts as the pushed one it's on top of.
+    auto* store = cloud.getStore();
+    const auto id = store != nullptr && isCloud() ? store->getBase() : String();
+    if (id == baseId)
+        return;
+    baseId = id;
+    baseSeq = 0;
+    String at = id;
+    for (int hops = 0; at.isNotEmpty() && hops < 64; ++hops)
+    {
+        const auto rev = store->getRevision (at);
+        if (! rev)
+            break;
+        if (! rev->local)
+        {
+            baseSeq = rev->seq;
+            break;
+        }
+        at = rev->parent;
+    }
+    pollCountdown = 0;   // a push or a pull: see which tracks it changed
+    changed();
+}
+
 //==============================================================================
 void NotesController::loadSeen()
 {
@@ -184,6 +226,7 @@ void NotesController::loadState()
 {
     notes.clear();
     outbox.clear();
+    trackRevisions.clear();
     const auto f = stateFile();
     if (! f.existsAsFile())
         return;
@@ -200,6 +243,10 @@ void NotesController::loadState()
     if (auto* list = data["outbox"].getArray())
         for (auto& v : *list)
             outbox.push_back (v);
+    trackRevisions.clear();
+    if (auto* o = data["trackRevisions"].getDynamicObject())
+        for (auto& p : o->getProperties())
+            trackRevisions[p.name.toString()] = (int) p.value;
 }
 
 void NotesController::saveState()
@@ -220,6 +267,10 @@ void NotesController::saveState()
     for (auto& uid : seenTracks)
         tracksSeen.add (uid);
     o->setProperty ("seenTracks", tracksSeen);
+    DynamicObject::Ptr revs = new DynamicObject();
+    for (auto& [uid, seq] : trackRevisions)
+        revs->setProperty (Identifier (uid), seq);
+    o->setProperty ("trackRevisions", var (revs.get()));
     f.getParentDirectory().createDirectory();
     f.replaceWithText (JSON::toString (var (o.get())));
 }
@@ -280,7 +331,16 @@ void NotesController::timerCallback()
     }
 
     if (! isCloud())
+    {
+        baseId = {};
+        baseSeq = 0;
         return;
+    }
+    if (--baseCountdown <= 0)
+    {
+        baseCountdown = 3;
+        updateBase();
+    }
     rememberTracks();
     if (! ctx.edit.localNotes.empty() && ! uploading)
         uploadLocalNotes();
@@ -340,6 +400,12 @@ void NotesController::refresh()
         if (auto* list = resp["notes"].getArray())
             for (auto& v : *list)
                 self->notes.push_back (SongNote::fromVar (v));
+        if (auto* revs = resp["trackRevisions"].getDynamicObject())   // servers from before 0.17.2 don't say
+        {
+            self->trackRevisions.clear();
+            for (auto& p : revs->getProperties())
+                self->trackRevisions[p.name.toString()] = (int) p.value;
+        }
         self->reapplyUnsent();
         self->error = {};
         if (self->outbox.empty())
@@ -396,6 +462,7 @@ void NotesController::optimistic (const var& op)
         n.trackName = body["trackName"].toString();
         n.trackUid = body["trackUid"].toString();
         n.beat = body["beat"].isVoid() ? 0.0 : (double) body["beat"];
+        n.revision = body["revision"].isVoid() ? 0 : (int) body["revision"];
         n.author = getMe();
         n.createdAt = n.updatedAt = now;
         n.pending = true;
@@ -427,6 +494,19 @@ void NotesController::optimistic (const var& op)
         }
         if (body.hasProperty ("text"))
             n->text = body["text"].toString();
+        if (body.hasProperty ("beat"))
+            n->beat = (double) body["beat"];
+        if (body.hasProperty ("track"))
+        {
+            n->track = (int) body["track"];
+            n->trackName = body["trackName"].toString();
+            n->trackUid = body["trackUid"].toString();
+        }
+        if (body.hasProperty ("revision"))
+        {
+            n->revision = (int) body["revision"];
+            n->moved = true;
+        }
     }
     else if (kind == "deleteReply")
     {
@@ -661,6 +741,9 @@ void NotesController::add (int trackId, const String& trackName, double beat, co
             body->setProperty ("trackUid", trackUid);
         body->setProperty ("beat", jmax (0.0, beat));
     }
+    updateBase();
+    if (baseSeq > 0)
+        body->setProperty ("revision", baseSeq);   // which version of the song (and track) it's about
     enqueue (makeOp ("add", "pending-" + newLocalId(), var (body.get())));
     if (done) done (true);
 }
@@ -715,6 +798,41 @@ void NotesController::editText (const String& noteId, const String& text, std::f
     body->setProperty ("text", text);
     enqueue (makeOp ("update", noteId, var (body.get())));
     if (done) done (true);
+}
+
+void NotesController::move (const String& noteId, int trackId, double beat)
+{
+    const auto* n = find (noteId);
+    const auto track = ctx.edit.findTrack (trackId);
+    if (n == nullptr || n->isSongNote() || track == nullptr || ! canMove (*n))
+        return;
+    beat = jmax (0.0, beat);
+    const bool toOtherTrack = track->uid.isNotEmpty() ? track->uid != n->trackUid : track->id != n->track;
+    if (! toOtherTrack && std::abs (beat - n->beat) < 1.0e-6)
+        return;
+    if (! isCloud())
+    {
+        for (auto& local : ctx.edit.localNotes)
+            if (local.id == noteId)
+            {
+                placeNote (local, track->id, track->uid, track->name, beat);
+                local.updatedAt = Time::currentTimeMillis();
+            }
+        saveLocal();
+        return;
+    }
+    DynamicObject::Ptr body = new DynamicObject();
+    body->setProperty ("beat", beat);
+    if (toOtherTrack || n->track != track->id)
+    {
+        body->setProperty ("track", track->id);
+        body->setProperty ("trackName", track->name);
+        body->setProperty ("trackUid", track->uid);
+    }
+    updateBase();
+    if (baseSeq > 0)
+        body->setProperty ("revision", baseSeq);
+    enqueue (makeOp ("update", noteId, var (body.get())));
 }
 
 void NotesController::remove (const String& noteId)
@@ -807,6 +925,8 @@ public:
     {
         auto r = getLocalBounds().reduced (12, 10);
         where.setBounds (r.removeFromTop (20));
+        if (revision.getText().isNotEmpty())
+            revision.setBounds (r.removeFromTop (18));
         if (state.getText().isNotEmpty())
             state.setBounds (r.removeFromTop (18));
         r.removeFromTop (4);
@@ -875,8 +995,11 @@ private:
         where.setFont (theme::font (13.0f, true));
         state.setFont (theme::font (11.5f));
         state.setColour (Label::textColourId, theme::textDim);
+        revision.setFont (theme::font (11.5f));
+        revision.setColour (Label::textColourId, theme::textDim);
         addAndMakeVisible (where);
         addAndMakeVisible (state);
+        addAndMakeVisible (revision);
         view.setViewedComponent (&messages, false);
         view.setScrollBarsShown (true, false);
         addAndMakeVisible (view);
@@ -940,6 +1063,8 @@ private:
             return;
 
         where.setText (nc.describeWhere (*n), dontSendNotification);
+        revision.setText (nc.describeRevision (*n), dontSendNotification);
+        revision.setColour (Label::textColourId, nc.trackChangedSince (*n) > 0 ? theme::text : theme::textDim);
         state.setText (n->resolved ? "Resolved" + (n->resolvedBy.isNotEmpty() ? " by " + who (n->resolvedBy, me) : String()) + ". Reopen it to keep talking."
                                    : String(), dontSendNotification);
 
@@ -987,7 +1112,7 @@ private:
         int contentH = 0;
         for (auto* m : items)
             contentH += m->heightFor (w - 24 - view.getScrollBarThickness()) + 6;
-        const int extra = 20 + (state.getText().isNotEmpty() ? 18 : 0) + 4 + 8 + 58 + 8 + 28 + 20;
+        const int extra = 20 + (state.getText().isNotEmpty() ? 18 : 0) + (revision.getText().isNotEmpty() ? 18 : 0) + 4 + 8 + 58 + 8 + 28 + 20;
         setSize (w, jlimit (200, 520, extra + contentH));
         resized();
         view.setViewPosition (0, messages.getHeight());   // newest at the bottom, in view
@@ -1068,7 +1193,7 @@ private:
     int newTrack = -1;
     double newBeat = 0.0;
     bool composing = false, editing = false;
-    Label where, state;
+    Label where, state, revision;
     Viewport view;
     Component messages;
     OwnedArray<Message> items;
@@ -1237,9 +1362,20 @@ private:
             g.setFont (theme::font (11.5f));
             g.drawText (right, w - 130, 4, 122, 18, Justification::centredRight, true);
 
+            // Left on an older version of its track: say so (not on resolved ones).
+            const int changedIn = n.resolved ? 0 : nc.trackChangedSince (n);
+            if (changedIn > 0)
+            {
+                const auto text = "track changed since r" + String (n.revision);
+                const int tw = GlyphArrangement::getStringWidthInt (theme::font (11.5f), text) + 4;
+                g.setColour (theme::text);
+                g.drawText (text, w - 8 - tw, 23, tw, 18, Justification::centredRight, false);
+            }
+            const int textRight = changedIn > 0 ? 160 : 8;
+
             g.setColour (theme::textDim.withAlpha (alpha));
             g.setFont (theme::font (12.5f));
-            g.drawText (who (n.author, nc.getMe()) + ": " + n.text.replaceCharacters ("\r\n", "  "), 18, 23, w - 26, 18,
+            g.drawText (who (n.author, nc.getMe()) + ": " + n.text.replaceCharacters ("\r\n", "  "), 18, 23, w - 18 - textRight, 18,
                         Justification::centredLeft, true);
             g.setColour (theme::border);
             g.drawHorizontalLine (h - 1, 0.0f, (float) w);

@@ -136,7 +136,7 @@ If there's nothing to bounce (no clips, or everything plays to interface outputs
 
 ## Comments
 
-Leave a comment at a moment in the song: right-click the lane (or a clip) > **Add Comment Here...**. It shows as a speech bubble with the number of messages in the thread. See [Lathe Cloud](lathe-cloud.md#comments-and-conversations) for conversations with the people you share the song with.
+Leave a comment at a moment in the song: right-click the lane (or a clip) > **Add Comment Here...**. It shows as a speech bubble with the number of messages in the thread. Click it to open the conversation; drag it to move the comment along the lane or onto another track (it snaps to the grid; Alt places it freely). See [Lathe Cloud](lathe-cloud.md#comments-and-conversations) for conversations with the people you share the song with.
 
 ## Undo
 

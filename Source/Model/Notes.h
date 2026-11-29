@@ -21,6 +21,9 @@ struct SongNote
     String trackName;            // what the track was called when the note was left
     String trackUid;             // the track's permanent tag (Edit::trackForNote); "" from older Lathes
     double beat = 0.0;
+    int revision = 0;            // the cloud revision (seq) the commenter's copy was on; 0: not known (older comments, local songs)
+    int trackRevision = 0;       // the revision that had last changed the track then (0: not known)
+    bool moved = false;          // revision is where it was moved to, not where it was left
     String text, author, authorId;
     int64 createdAt = 0, updatedAt = 0;
     bool resolved = false;
@@ -48,6 +51,12 @@ struct SongNote
         if (trackUid.isNotEmpty())
             o->setProperty ("trackUid", trackUid);
         o->setProperty ("beat", track >= 0 ? var (beat) : var());
+        if (revision > 0)
+            o->setProperty ("revision", revision);
+        if (trackRevision > 0)
+            o->setProperty ("trackRevision", trackRevision);
+        if (moved)
+            o->setProperty ("moved", true);
         o->setProperty ("text", text);
         o->setProperty ("author", author);
         o->setProperty ("createdAt", createdAt);
@@ -79,6 +88,9 @@ struct SongNote
         n.trackName = v["trackName"].toString();
         n.trackUid = v["trackUid"].toString();
         n.beat = v["beat"].isVoid() ? 0.0 : (double) v["beat"];
+        n.revision = v["revision"].isVoid() ? 0 : jmax (0, (int) v["revision"]);
+        n.trackRevision = v["trackRevision"].isVoid() ? 0 : jmax (0, (int) v["trackRevision"]);
+        n.moved = (bool) v["moved"];
         n.text = v["text"].toString();
         n.author = v["author"].toString();
         n.authorId = v["authorId"].toString();
@@ -94,4 +106,37 @@ struct SongNote
         return n;
     }
 };
+
+/** Puts a note on a track (its number, permanent tag and name) at a beat: a dragged bubble. */
+inline void placeNote (SongNote& n, int trackId, const String& trackUid, const String& trackName, double beat)
+{
+    n.track = trackId;
+    n.trackUid = trackUid;
+    n.trackName = trackName;
+    n.beat = jmax (0.0, beat);
+}
+
+/** The revision that has changed the note's track since the note was left (or moved) there; 0 if
+    none has, or it can't be known (a song note, a comment from before stamps or from an older
+    Lathe, a track without a tag). trackRevisions: the cloud song's {track tag: the revision that
+    last changed its clips, plug-ins, EQ or automation}. */
+inline int trackChangedSince (const SongNote& n, const std::map<String, int>& trackRevisions)
+{
+    if (n.isSongNote() || n.revision <= 0 || n.trackUid.isEmpty())
+        return 0;
+    const auto it = trackRevisions.find (n.trackUid);
+    return it != trackRevisions.end() && it->second > n.revision ? it->second : 0;
+}
+
+/** "Left on revision 12", "Moved on revision 14", with " · this track has changed since" when
+    changedIn > 0. "" for a note without a stamp. */
+inline String describeNoteRevision (const SongNote& n, int changedIn)
+{
+    if (n.revision <= 0)
+        return {};
+    String s = (n.moved ? "Moved on revision " : "Left on revision ") + String (n.revision);
+    if (changedIn > 0)
+        s << String::fromUTF8 (" \xc2\xb7 this track has changed since");
+    return s;
+}
 } // namespace lathe
