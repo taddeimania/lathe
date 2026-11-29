@@ -3,6 +3,11 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.18.2
+
+- **Fixed:** on Windows, a Lathe Cloud change summary named a Drum Sampler pad's new sample with a stray
+  slash ("/Snare on pad 1"). It now reads "Snare on pad 1", as on the Mac.
+
 ## New in 0.18.1
 
 - **Contact Lathe.** A new Help menu: **Lathe Guide**, **Contact Lathe…** (an email to hello@getlathe.app
