@@ -155,7 +155,12 @@ void diffSamples (const String& name, const var& a, const var& b, StringArray& c
             moved.add ("pad " + String (p) + " cleared");
         else if (x == before.end() || x->second.first != y->second.first
                  || (x->second.second.isNotEmpty() && y->second.second.isNotEmpty() && x->second.second != y->second.second))
-            moved.add (File::createFileWithoutCheckingPath ("/" + y->second.first).getFileNameWithoutExtension() + " on pad " + String (p));
+        {
+            // Already a bare file name; drop the extension as text (a File built from "/Snare.wav"
+            // isn't absolute on Windows, and kept the slash).
+            const auto& file = y->second.first;
+            moved.add ((file.containsChar ('.') ? file.upToLastOccurrenceOf (".", false, false) : file) + " on pad " + String (p));
+        }
     }
     if (moved.isEmpty())
         return;
