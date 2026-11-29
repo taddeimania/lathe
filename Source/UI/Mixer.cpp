@@ -99,6 +99,12 @@ public:
             midiOut.onChange = [this] { applyMidiOutput (midiOut, *track, ctx.engine.getMidiOutputNames()); ctx.edit.changed(); };
             midiOut.setTooltip ("Send this track's MIDI to a hardware port (e.g. your interface's MIDI OUT)");
             addAndMakeVisible (midiOut);
+            inputChannel.onPick = [this] (int ch)
+            {
+                track->midiInputChannel = ch;
+                ctx.edit.changed();
+            };
+            addAndMakeVisible (inputChannel);
         }
 
         output.onChange = [this]
@@ -233,6 +239,8 @@ public:
             key << audioInputKey (ctx.edit, *track, ctx.engine.getInputChannelNames().size());
         else if (track->isMidi())
             key << midiInputKey (ctx.edit, *track, ctx.engine.getMidiInputNames());
+        if (track->isMidi())
+            inputChannel.show (*track);
         key << track->input.channel << (track->input.stereo ? 1 : 0) << track->midiInput << track->midiOutput
             << (int) track->output.kind << track->output.busId << track->output.channel << (track->output.stereo ? 1 : 0);
 
@@ -471,7 +479,7 @@ public:
         const bool cueMaster = cue != nullptr && track->isMaster();
 
         // Routing: a fixed-height block, so strips line up side by side.
-        for (auto* c : std::initializer_list<Component*> { &input, &midiOut, &output, &monAuto, &monIn, &monOff })
+        for (auto* c : std::initializer_list<Component*> { &input, &inputChannel, &midiOut, &output, &monAuto, &monIn, &monOff })
             c->setVisible (false);
         if (plan.io)
         {
@@ -488,6 +496,14 @@ public:
                 c.setVisible (true);
             };
             rowFor (input, "In", track->holdsClips());
+            if (track->isMidi() && input.isVisible())
+            {
+                auto in = input.getBounds();
+                inputChannel.setBounds (in.removeFromRight (30));
+                in.removeFromRight (2);
+                input.setBounds (in);
+                inputChannel.setVisible (true);
+            }
             rowFor (midiOut, "MIDI to", track->isMidi());
             rowFor (output, "Out", true);
             if (track->holdsClips())
@@ -640,6 +656,7 @@ private:
     std::shared_ptr<CueLevel> cueLevel;
     Label name;
     ComboBox input, midiOut, output;
+    MidiInputChannelButton inputChannel;
     TextButton monAuto { "Auto" }, monIn { "In" }, monOff { "Off" };
     OwnedArray<InsertSlot> inserts;
     TextButton addInsert { "+" };

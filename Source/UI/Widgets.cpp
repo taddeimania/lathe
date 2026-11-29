@@ -376,6 +376,40 @@ void applyMidiOutput (ComboBox& box, Track& t, const StringArray& names)
     else if (id >= 10)  t.midiOutput = names[id - 10];
 }
 
+MidiInputChannelButton::MidiInputChannelButton()
+{
+    setButtonText ("All");
+    setWantsKeyboardFocus (false);
+    setColour (TextButton::textColourOffId, theme::text);
+}
+
+void MidiInputChannelButton::show (const Track& t)
+{
+    channel = jlimit (0, 16, t.midiInputChannel);
+    const auto text = channel == 0 ? String ("All") : "Ch " + String (channel);
+    if (getButtonText() != text)
+        setButtonText (text);
+    const bool fromDevice = ! t.input.isTrack() && t.midiInput != "None";
+    setAlpha (fromDevice ? 1.0f : 0.45f);
+    setTooltip (String ("MIDI input channel: ") + (channel == 0 ? "all channels" : "only channel " + String (channel))
+                + (fromDevice ? String() : " (for a MIDI device input)"));
+}
+
+void MidiInputChannelButton::clicked()
+{
+    PopupMenu m;
+    m.addItem (1, "All channels", true, channel == 0);
+    m.addSeparator();
+    for (int ch = 1; ch <= 16; ++ch)
+        m.addItem (ch + 1, "Channel " + String (ch), true, channel == ch);
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (this),
+                     [safe = Component::SafePointer<MidiInputChannelButton> (this)] (int r)
+                     {
+                         if (r > 0 && safe != nullptr && safe->onPick)
+                             safe->onPick (r - 1);
+                     });
+}
+
 //==============================================================================
 namespace
 {

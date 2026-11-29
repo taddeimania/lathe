@@ -204,6 +204,21 @@ String midiInputKey (const Edit&, const Track&, const StringArray& deviceNames);
 void applyMidiInput (ComboBox&, Track&, const StringArray& deviceNames);
 void fillMidiOutputs (ComboBox&, const Track&, const StringArray& deviceNames);
 void applyMidiOutput (ComboBox&, Track&, const StringArray& deviceNames);
+/** Beside a MIDI track's input: which channel of its MIDI device(s) it hears. Shows "All" or
+    "Ch 5"; a click offers All channels and Channel 1-16. Dimmed while the input is another track
+    or none (the channel picks from a device's messages). */
+class MidiInputChannelButton : public TextButton
+{
+public:
+    MidiInputChannelButton();
+    /** Shows the track's choice; call when it could have changed. */
+    void show (const Track&);
+    std::function<void (int channel)> onPick;   // 0 = all channels, else 1..16
+
+private:
+    void clicked() override;
+    int channel = 0;
+};
 
 /** Short label for a track's input, e.g. "In 3", "In 1/2" or "From Synth". */
 String describeInput (const Track&, const Edit* = nullptr);

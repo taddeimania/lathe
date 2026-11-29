@@ -795,6 +795,7 @@ struct TrackState
     Colour colour;
     AudioInput input;
     String midiInput, midiOutput;
+    int midiInputChannel = 0;
     int midiChannel = 1;
     int groupId = -1;
     OutputRoute output;
@@ -846,6 +847,7 @@ static TrackState captureTrack (const std::shared_ptr<Track>& t)
     s.colour = t->colour;
     s.input = t->input;
     s.midiInput = t->midiInput;
+    s.midiInputChannel = t->midiInputChannel;
     s.midiOutput = t->midiOutput;
     s.midiChannel = t->midiChannel;
     s.groupId = t->groupId;
@@ -885,6 +887,7 @@ static void restoreTrack (const TrackState& s)
     t.colour = s.colour;
     t.input = s.input;
     t.midiInput = s.midiInput;
+    t.midiInputChannel = s.midiInputChannel;
     t.midiOutput = s.midiOutput;
     t.midiChannel = s.midiChannel;
     t.groupId = s.groupId;
@@ -1007,7 +1010,7 @@ static bool sameTrack (const TrackState& a, const TrackState& b)
 {
     return a.track == b.track && a.name == b.name && a.colour == b.colour
         && a.input.channel == b.input.channel && a.input.stereo == b.input.stereo && a.input.track == b.input.track
-        && a.midiInput == b.midiInput && a.midiOutput == b.midiOutput && a.midiChannel == b.midiChannel
+        && a.midiInput == b.midiInput && a.midiInputChannel == b.midiInputChannel && a.midiOutput == b.midiOutput && a.midiChannel == b.midiChannel
         && a.groupId == b.groupId
         && a.output.kind == b.output.kind && a.output.busId == b.output.busId
         && a.output.channel == b.output.channel && a.output.stereo == b.output.stereo
@@ -1209,7 +1212,7 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
                     break;
                 }
         if (x.input.channel != y.input.channel || x.input.stereo != y.input.stereo || x.input.track != y.input.track
-            || x.midiInput != y.midiInput)
+            || x.midiInput != y.midiInput || x.midiInputChannel != y.midiInputChannel)
             out.add ("Input of " + q (name));
         if (x.output.kind != y.output.kind || x.output.busId != y.output.busId || x.output.channel != y.output.channel
             || x.output.stereo != y.output.stereo || x.groupId != y.groupId)
@@ -1654,6 +1657,8 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
     if (t.isMidi())
     {
         o->setProperty ("midiInput", t.midiInput);
+        if (t.midiInputChannel > 0)   // left out for all channels, so older songs save as they were
+            o->setProperty ("midiInputChannel", t.midiInputChannel);
         o->setProperty ("midiOutput", t.midiOutput);
         o->setProperty ("midiChannel", t.midiChannel);
     }
@@ -1766,7 +1771,7 @@ namespace
     const std::set<String>& knownTrackKeys()
     {
         static const std::set<String> keys { "id", "uid", "kind", "name", "colour", "volume", "pan", "mute", "solo", "arm",
-                                             "monitor", "input", "group", "keys", "midiInput", "midiOutput", "midiChannel",
+                                             "monitor", "input", "group", "keys", "midiInput", "midiInputChannel", "midiOutput", "midiChannel",
                                              "output", "sends", "plugins", "eq", "clips", "automation", "showAutomation" };
         return keys;
     }
@@ -1815,6 +1820,7 @@ std::shared_ptr<Track> Edit::trackFromVar (const var& v, const File& baseDir, co
         t->midiInput = v["midiInput"].toString();
         t->midiOutput = v["midiOutput"].toString();
         t->midiChannel = jlimit (1, 16, (int) v["midiChannel"]);
+        t->midiInputChannel = jlimit (0, 16, (int) v.getProperty ("midiInputChannel", 0));
     }
 
     if (auto out = v["output"]; out.isObject())

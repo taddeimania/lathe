@@ -220,7 +220,7 @@ String keyName (const String& key)
     static const std::map<String, String> names {
         { "volume", "fader" }, { "pan", "pan" }, { "mute", "mute" }, { "solo", "solo" }, { "name", "name" },
         { "colour", "colour" }, { "input", "input" }, { "output", "output" }, { "sends", "sends" }, { "eq", "EQ" },
-        { "plugins", "plug-ins" }, { "group", "group" }, { "kind", "track type" }, { "midiInput", "MIDI input" },
+        { "plugins", "plug-ins" }, { "group", "group" }, { "kind", "track type" }, { "midiInput", "MIDI input" }, { "midiInputChannel", "MIDI input channel" },
         { "midiOutput", "MIDI output" }, { "midiChannel", "MIDI channel" }, { "keys", "key changes" } };
     auto it = names.find (key);
     return it != names.end() ? it->second : key;

@@ -111,6 +111,7 @@ struct RenderTrack
     bool tapMidi = false;          // a MIDI track takes its input from this one
     MidiBuffer midiTap;            // this block's notes at the tap
     int midiInput = -1;            // -1 = all devices, -2 = none, else device index
+    int midiInputChannel = 0;      // 0 = every channel of the device(s), else 1..16 only
     MidiOutput* midiOut = nullptr;
     int midiChannel = 1;
 
@@ -914,6 +915,7 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
         rt.midiInput = t->midiInput == "All" ? -1 : t->midiInput == "None" ? -2 : midiNames.indexOf (t->midiInput);
         if (rt.midiInput < -2 || (rt.midiInput >= 0 && rt.midiInput >= (int) collectors.size()))
             rt.midiInput = -2;
+        rt.midiInputChannel = jlimit (0, 16, t->midiInputChannel);
         if (t->isMidi())
             rt.midiOut = getMidiOutput (t->midiOutput);
 
@@ -2709,7 +2711,8 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
                     if (rt.midiInput >= 0 && (size_t) rt.midiInput != i)
                         continue;
                     for (const auto meta : liveMidi[i])
-                        if (meta.samplePosition >= offset && meta.samplePosition < offset + len && meta.numBytes >= 1 && meta.numBytes <= 3)
+                        if (meta.samplePosition >= offset && meta.samplePosition < offset + len && meta.numBytes >= 1 && meta.numBytes <= 3
+                            && midiInputChannelPasses (meta.data[0], rt.midiInputChannel))
                             addIncoming (meta.data, meta.numBytes, meta.samplePosition - offset);
                 }
             }

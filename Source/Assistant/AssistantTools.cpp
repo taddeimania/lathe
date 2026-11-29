@@ -160,7 +160,12 @@ String Tools::describeInput (const Track& t) const
         return "from track \"" + (src != nullptr ? src->name : String ("(deleted)")) + "\"";
     }
     if (t.isMidi())
-        return t.midiInput == "All" ? String ("all MIDI inputs") : t.midiInput == "None" ? String ("none") : "MIDI device \"" + t.midiInput + "\"";
+    {
+        if (t.midiInput == "None")
+            return "none";
+        return (t.midiInput == "All" ? String ("all MIDI inputs") : "MIDI device \"" + t.midiInput + "\"")
+             + (t.midiInputChannel > 0 ? ", channel " + String (t.midiInputChannel) + " only" : String (", all channels"));
+    }
     if (t.isAudio())
     {
         if (t.input.channel < 0)
@@ -442,6 +447,7 @@ var Tools::describeTrack (const Track& t) const
     if (t.isMidi())
     {
         set (o, "midi_channel", t.midiChannel);
+        set (o, "midi_input_channel", t.midiInputChannel > 0 ? var (t.midiInputChannel) : var ("all"));
         set (o, "midi_output", t.midiOutput.isNotEmpty() ? t.midiOutput : String ("none"));
     }
 
@@ -1695,6 +1701,29 @@ var Tools::editSession (const var& args, String& status)
             if (t == nullptr) return {};
             if (! t->holdsClips()) { error = quoted (t->name) + " is a " + trackWord (*t) + ": only audio and MIDI tracks have inputs."; return {}; }
 
+            // Which channel of the MIDI device(s) the track hears: on its own, or with midi_input.
+            String channelLine;
+            if (hasKey (c, "midi_input_channel"))
+            {
+                if (! t->isMidi()) { error = "only MIDI tracks have a MIDI input channel."; return {}; }
+                const auto v = c["midi_input_channel"];
+                const auto word = v.toString().trim();
+                int ch = -1;
+                if (word.equalsIgnoreCase ("all"))
+                    ch = 0;
+                else if (v.isInt() || v.isInt64() || v.isDouble() || (word.isNotEmpty() && word.containsOnly ("0123456789")))
+                    ch = (int) (v.isString() ? word.getIntValue() : (int) v);
+                if (ch < 0 || ch > 16 || (ch == 0 && ! word.equalsIgnoreCase ("all")))
+                {
+                    error = "midi_input_channel is \"all\" or 1 to 16.";
+                    return {};
+                }
+                t->midiInputChannel = ch;
+                channelLine = ch == 0 ? String ("all channels") : "channel " + String (ch) + " only";
+                if (! hasKey (c, "from_track") && ! hasKey (c, "interface_input") && ! hasKey (c, "midi_input") && ! (bool) c.getProperty ("none", false))
+                    return quoted (t->name) + " now hears " + channelLine + " of its MIDI input";
+            }
+
             if (hasKey (c, "from_track"))
             {
                 auto src = needTrack ("from_track");
@@ -1757,7 +1786,7 @@ var Tools::editSession (const var& args, String& status)
                 }
                 t->input.track = -1;
                 t->midiInput = value;
-                return quoted (t->name) + "'s MIDI input is now " + value;
+                return quoted (t->name) + "'s MIDI input is now " + value + (channelLine.isNotEmpty() ? ", " + channelLine : String());
             }
 
             if ((bool) c.getProperty ("none", false))

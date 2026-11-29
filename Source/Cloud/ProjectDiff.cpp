@@ -417,7 +417,8 @@ StringArray channelChanges (const var& a, const var& b, const std::map<int, Stri
         c.add ("input changed");
     if (! same (a["output"], b["output"]))
         c.add ("output -> " + describeOutput (b["output"], returnNames));
-    if (a["midiChannel"] != b["midiChannel"] || a["midiOutput"] != b["midiOutput"] || a["midiInput"] != b["midiInput"])
+    if (a["midiChannel"] != b["midiChannel"] || a["midiOutput"] != b["midiOutput"] || a["midiInput"] != b["midiInput"]
+        || a["midiInputChannel"] != b["midiInputChannel"])
         c.add ("MIDI routing changed");
     if (a["group"] != b["group"])
         c.add (b.hasProperty ("group") ? "moved to a group" : "left its group");

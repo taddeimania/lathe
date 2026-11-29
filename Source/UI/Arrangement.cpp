@@ -64,6 +64,15 @@ public:
             ctx.edit.changed();
         };
         addAndMakeVisible (input);
+        if (track->isMidi())
+        {
+            inputChannel.onPick = [this] (int ch)
+            {
+                track->midiInputChannel = ch;
+                ctx.edit.changed();
+            };
+            addAndMakeVisible (inputChannel);
+        }
 
         volume.setSliderStyle (Slider::LinearHorizontal);
         volume.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
@@ -113,6 +122,8 @@ public:
             else
                 fillAudioInputs (input, ctx.edit, *track, ctx.engine.getInputChannelNames().size());
         }
+        if (track->isMidi())
+            inputChannel.show (*track);
         repaint();
     }
 
@@ -218,6 +229,11 @@ public:
         volume.setBounds (row2.removeFromRight (70));
         volumeDot.setBounds (row2.removeFromRight (12));
         row2.removeFromRight (2);
+        if (track->isMidi())
+        {
+            inputChannel.setBounds (row2.removeFromRight (34));
+            row2.removeFromRight (2);
+        }
         input.setBounds (row2);
     }
 
@@ -266,6 +282,7 @@ private:
     Label name;
     TextButton arm, solo, mute, lanesButton;
     ComboBox input;
+    MidiInputChannelButton inputChannel;
     Slider volume;
     LevelMeter meter;
     AutoDot volumeDot;

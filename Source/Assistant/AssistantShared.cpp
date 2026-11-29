@@ -435,6 +435,8 @@ var toolDefinitions()
             { "from_track", prop ("string", "set_input: take this track's notes (MIDI tracks, from a MIDI track) or sound (audio tracks)") },
             { "interface_input", prop ("integer", "set_input (audio tracks): the interface input to record, 1-based") },
             { "midi_input", prop ("string", "set_input (MIDI tracks): \"all\", \"none\" or a MIDI device's name") },
+            { "midi_input_channel", prop ("string", "set_input (MIDI tracks): which channel of the MIDI input the track hears, \"all\" (the default) or 1-16; "
+                                                    "notes, CC, pitch bend and aftertouch on other channels are ignored. Give it alone or with midi_input") },
             { "none", prop ("boolean", "set_input: true for no input") },
             { "stereo", prop ("boolean", "with interface_input (default false) or interface_output (default true): use a pair of channels") },
             { "to", prop ("string", "set_output: \"master\" or a return's name") },
@@ -454,7 +456,7 @@ var toolDefinitions()
             { "before", prop ("string", "set_eq: move the EQ to just before this plug-in (name or 1-based position), or \"end\" for after them all") },
             { "monitor", prop ("string", "set_track (also set_input): \"auto\", \"in\" or \"off\"") },
             { "arm", prop ("boolean", "set_track: arm for recording") },
-            { "midi_channel", prop ("integer", "set_track (MIDI tracks): 1-16") },
+            { "midi_channel", prop ("integer", "set_track (MIDI tracks): 1-16, the channel its clips play on and its MIDI out sends on (for the input's channel, see midi_input_channel)") },
             { "bpm", prop ("number", "set_tempo") },
             { "numerator", prop ("integer", "set_time_signature") },
             { "denominator", prop ("integer", "set_time_signature: 2, 4, 8 or 16") },

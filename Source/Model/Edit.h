@@ -171,6 +171,14 @@ struct CueMix
     bool rtGainValid = false;
 };
 
+/** Whether a MIDI message with this status byte reaches a track listening to one channel of its
+    MIDI input (Track::midiInputChannel: 0 = all). Channel messages pass only on that channel;
+    system messages (clock, start/stop, song position) always pass. */
+inline bool midiInputChannelPasses (uint8 status, int channel) noexcept
+{
+    return channel <= 0 || status < 0x80 || status >= 0xf0 || (status & 0x0f) == channel - 1;
+}
+
 struct Track
 {
     int id = 0;
@@ -203,6 +211,10 @@ struct Track
 
     AudioInput input;
     String midiInput { "All" };   // "All", "None" or a device name
+    /** Which channel of the MIDI input device reaches the track: 0 = all channels (the default,
+        and every song from before the choice), else 1..16. Channel messages (notes, CC, pitch
+        bend, aftertouch, program change) on other channels are dropped; system messages pass. */
+    int midiInputChannel = 0;
     String midiOutput;            // hardware MIDI output device name; empty = none
     int midiChannel = 1;          // 1..16, used for clip playback and hardware out
     int groupId = -1;             // TrackGroup id, or -1

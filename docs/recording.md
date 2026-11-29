@@ -45,6 +45,8 @@ If your setup still lands early or late, adjust **Recording offset** in Settings
 
 MIDI tracks record notes, controllers (CC) and pitch bend, from any MIDI input or the one you pick. To play a hardware synth from a MIDI track, set **MIDI to** in its mixer strip, for example to your interface's MIDI OUT.
 
+Beside a MIDI track's input, in its header and its mixer strip, is its input channel: **All** (the default) hears all 16 channels, or click it and pick **Channel 1** to **Channel 16** so the track hears only that channel. Notes, controllers, pitch bend and aftertouch on other channels don't reach it; clock and other system messages still do. Use it to play two tracks from one controller split into zones, or to pick one part from a sequencer that sends several channels down one cable. The channel picks from MIDI devices, so it's dimmed while the track takes its notes from another track. It's saved with the song, and Undo takes it back.
+
 ## Record one track into another
 
 Record an instrument with its effects, played live, as audio:

@@ -1365,6 +1365,124 @@ Played renderSampler (devices::DrumSampler& d, const std::vector<std::pair<int, 
     return out;
 }
 
+void midiInputChannelTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "MIDI input channel" << std::endl;
+    const auto noPlugins = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+
+    // Which messages reach a track listening to one channel.
+    {
+        auto passes = [] (const MidiMessage& m, int ch) { return midiInputChannelPasses (m.getRawData()[0], ch); };
+        const MidiMessage on3 = MidiMessage::noteOn (3, 60, 0.8f), off3 = MidiMessage::noteOff (3, 60),
+                          on4 = MidiMessage::noteOn (4, 60, 0.8f), cc3 = MidiMessage::controllerEvent (3, 1, 64),
+                          cc4 = MidiMessage::controllerEvent (4, 1, 64), bend3 = MidiMessage::pitchWheel (3, 9000),
+                          bend4 = MidiMessage::pitchWheel (4, 9000), touch4 = MidiMessage::channelPressureChange (4, 50),
+                          poly4 = MidiMessage::aftertouchChange (4, 60, 50), prog4 = MidiMessage::programChange (4, 2);
+        bool all = true;
+        for (auto& m : { on3, off3, on4, cc3, cc4, bend3, bend4, touch4, poly4, prog4 })
+            all = all && passes (m, 0);
+        check (all, "All channels (0) lets every channel through, as before");
+        check (passes (on3, 3) && passes (off3, 3) && passes (cc3, 3) && passes (bend3, 3),
+               "on channel 3, channel 3's notes, CC and pitch bend reach the track");
+        check (! passes (on4, 3) && ! passes (cc4, 3) && ! passes (bend4, 3) && ! passes (touch4, 3) && ! passes (poly4, 3) && ! passes (prog4, 3),
+               "...and channel 4's notes, CC, pitch bend, aftertouch and program changes don't");
+        check (passes (MidiMessage::midiClock(), 3) && passes (MidiMessage::midiStart(), 3) && passes (MidiMessage::songPositionPointer (8), 3),
+               "clock, start and song position pass whatever the channel");
+        check (passes (MidiMessage::noteOn (16, 60, 0.5f), 16) && ! passes (MidiMessage::noteOn (1, 60, 0.5f), 16)
+                   && passes (MidiMessage::noteOn (1, 60, 0.5f), 1),
+               "channels 1 and 16 are the ends of the range");
+    }
+
+    // Saved with the song; songs from before open as All.
+    {
+        Edit e;
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto bass = e.addTrack (TrackKind::midi, "Bass");
+        check (keys->midiInputChannel == 0, "a new MIDI track hears all channels");
+        const auto plain = e.toVar (false);
+        check (! plain["tracks"][0].hasProperty ("midiInputChannel"), "All isn't written, so older songs save as they were");
+        bass->midiInputChannel = 10;
+        const auto saved = e.toVar (false);
+        check ((int) saved["tracks"][1]["midiInputChannel"] == 10, "a chosen channel is saved");
+
+        Edit back;
+        check (back.loadFrom (JSON::parse (JSON::toString (saved)), File(), noPlugins).wasOk()
+                   && back.tracks.size() == 2 && back.tracks[0]->midiInputChannel == 0 && back.tracks[1]->midiInputChannel == 10,
+               "it opens again with Bass on channel 10 and Keys on all");
+        check (! back.tracks[1]->extras.contains ("midiInputChannel"), "...read, not kept as a newer Lathe's extra");
+
+        auto old = plain;
+        old["tracks"][1].getDynamicObject()->removeProperty ("midiInputChannel");
+        Edit fromOld;
+        check (fromOld.loadFrom (old, File(), noPlugins).wasOk() && fromOld.tracks[1]->midiInputChannel == 0, "an old song opens as All channels");
+        auto wild = saved;
+        wild["tracks"][1].getDynamicObject()->setProperty ("midiInputChannel", 99);
+        Edit fromWild;
+        check (fromWild.loadFrom (wild, File(), noPlugins).wasOk() && fromWild.tracks[1]->midiInputChannel == 16, "an out-of-range channel is kept in range");
+
+        // Cloud: a change summary says so; a template (how a track's set-up is copied) keeps it.
+        check (cloud::summariseChanges (plain, saved).contains ("MIDI routing changed"),
+               "Lathe Cloud's change summary names it: " + cloud::summariseChanges (plain, saved).replace ("\n", " / "));
+        check (cloud::summariseChanges (saved, saved) == "No changes", "...and an unchanged one isn't a change");
+        check ((int) e.toVar (true)["tracks"][1]["midiInputChannel"] == 10, "a template keeps the channel");
+    }
+
+    // Undo.
+    {
+        Edit u;
+        auto t = u.addTrack (TrackKind::midi, "Lead");
+        u.commitUndoStep();
+        const int depth = u.getUndoDepth();
+        t->midiInputChannel = 2;
+        u.commitUndoStep();
+        check (u.getUndoDepth() == depth + 1 && u.getDoneSteps().back().label.contains ("Input of"),
+               "choosing a channel is one undo step (\"" + u.getDoneSteps().back().label + "\")");
+        u.undo();
+        check (t->midiInputChannel == 0, "undo puts All back");
+        u.redo();
+        check (t->midiInputChannel == 2, "redo puts channel 2 back");
+    }
+
+    // The AI assistant reads and sets it.
+    {
+        Edit s;
+        auto lead = s.addTrack (TrackKind::midi, "Lead");
+        s.addTrack (TrackKind::audio, "Vox");
+        Engine eng (host, pool, props);
+        eng.setEdit (&s);
+        assistant::Tools tools (s, eng);
+        String status;
+        auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        auto change = [&] (const String& json) { return tools.call ("edit_session", JSON::parse (R"({"changes":)" + json + "}"), status); };
+        auto describe = [&] { return JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"Lead"})"), status))); };
+        s.commitUndoStep();
+        const int depth = s.getUndoDepth();
+
+        auto d = describe();
+        check (d["midi_input_channel"].toString() == "all" && d["input"].toString().contains ("all channels"),
+               "describe_track says a MIDI track hears all channels: " + d["input"].toString());
+        auto r = change (R"([{"action":"set_input","track":"Lead","midi_input_channel":5}])");
+        check (! (bool) r["isError"] && lead->midiInputChannel == 5 && s.getUndoDepth() == depth + 1,
+               "set_input with midi_input_channel 5 sets it, in one undo step: " + text (r));
+        d = describe();
+        check ((int) d["midi_input_channel"] == 5 && d["input"].toString().contains ("channel 5 only"), "describe_track reads it back: " + d["input"].toString());
+        r = change (R"([{"action":"set_input","track":"Lead","midi_input":"all","midi_input_channel":"12"}])");
+        check (! (bool) r["isError"] && lead->midiInputChannel == 12 && lead->midiInput == "All", "with midi_input, both change: " + text (r));
+        r = change (R"([{"action":"set_input","track":"Lead","midi_input_channel":"all"}])");
+        check (! (bool) r["isError"] && lead->midiInputChannel == 0, "\"all\" goes back to every channel");
+        for (auto bad : { R"([{"action":"set_input","track":"Lead","midi_input_channel":17}])", R"([{"action":"set_input","track":"Lead","midi_input_channel":0}])",
+                          R"([{"action":"set_input","track":"Lead","midi_input_channel":"seven"}])", R"([{"action":"set_input","track":"Vox","midi_input_channel":1}])" })
+        {
+            r = change (bad);
+            check ((bool) r["isError"], "refused: " + text (r));
+        }
+        check (lead->midiInputChannel == 0, "a refused change leaves the channel alone");
+        s.undo();
+        check (lead->midiInputChannel == 12, "undo takes the assistant's change back");
+        eng.setEdit (nullptr);
+    }
+}
+
 void drumSamplerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
 {
     using devices::DrumSampler;
@@ -8684,6 +8802,7 @@ int main (int argc, char** argv)
 
     automationTests (host, pool, props, dir);
     drumSamplerTests (host, pool, props, dir);
+    midiInputChannelTests (host, pool, props);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;
