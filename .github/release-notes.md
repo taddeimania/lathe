@@ -3,6 +3,16 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.18.3
+
+- **Pick a MIDI input channel.** A MIDI track used to hear all 16 channels of its MIDI input. Beside its
+  input, in the track header and the mixer strip, you can now choose **All channels** (still the default)
+  or **Channel 1** to **Channel 16**, so the track only hears notes, controllers, pitch bend and aftertouch
+  on that channel. Play two tracks from one keyboard split into zones, or pick one part out of a sequencer.
+  Clock and other system messages still get through. It's saved with the song (older songs open as All
+  channels), and Undo takes it back.
+- **The assistant can set it too:** `set_input` takes `midi_input_channel`, and `describe_track` reads it back.
+
 ## New in 0.18.2
 
 - **Fixed:** on Windows, a Lathe Cloud change summary named a Drum Sampler pad's new sample with a stray
