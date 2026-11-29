@@ -3,6 +3,11 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.19.1
+
+- The Drum Sequencer release, built properly: 0.19.0's builds didn't finish, so this is the first
+  release with everything below.
+
 ## New in 0.19.0
 
 - **The Drum Sequencer.** Open a MIDI clip and pick **Drum Sequencer** from the menu in the piano roll's
