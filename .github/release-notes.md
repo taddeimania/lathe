@@ -3,6 +3,17 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.17.2
+
+- **Comments know which revision they're about.** A comment on a track remembers the revision your copy
+  was on ("Left on revision 12"). When someone pushes a change to that track afterwards (its clips,
+  plug-ins, EQ or automation), the conversation says "this track has changed since", the bubble gets a
+  small ring, and the Comments window says so too. So "this fill is late" doesn't quietly point at a
+  new take. Comments from before 0.17.2 keep working, without the marker.
+- **Drag a bubble to move a comment**, along its lane or onto another track. It snaps to the grid like a
+  clip (hold Alt to place it freely). You can move your own comments, and the song's owner can move any.
+  Moving one stamps it with your revision. Songs that aren't in the cloud can move theirs too.
+
 ## New in 0.17.1
 
 - **Automate your plug-ins.** A lane can now drive any knob on a track's plug-ins, Lathe's own devices
