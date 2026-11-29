@@ -922,7 +922,27 @@ void DrumSampler::edited (const String& label)
 //==============================================================================
 MemoryBlock DrumSampler::stateWithFiles()
 {
-    auto tree = state.copyState();
+    // On the message thread, read the parameters ourselves instead of copyState(): edited()
+    // runs inside a parameter's endChangeGesture(), which holds that parameter's listener
+    // lock, and copyState() takes the state's lock, the reverse of the order replaceState()
+    // takes them in (setStateInformation, undo). The state's tree only changes on the
+    // message thread, so there it needs no lock. Anywhere else, copyState() as before.
+    ValueTree tree;
+    if (MessageManager::existsAndIsCurrentThread())
+    {
+        tree = state.state.createCopy();
+        for (auto* p : getParameters())
+            if (auto* rp = dynamic_cast<RangedAudioParameter*> (p))
+            {
+                auto child = tree.getChildWithProperty ("id", rp->paramID);
+                if (child.isValid())
+                    child.setProperty ("value", rp->convertFrom0to1 (rp->getValue()), nullptr);
+            }
+    }
+    else
+    {
+        tree = state.copyState();
+    }
     tree.setProperty ("device", identifier, nullptr);
     tree.setProperty ("kit", currentKit, nullptr);
     tree.setProperty ("preset", currentPreset, nullptr);
