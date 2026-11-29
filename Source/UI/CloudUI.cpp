@@ -246,8 +246,17 @@ public:
         addAndMakeVisible (signIn);
         addAndMakeVisible (cancel);
 
+        // Only when Cognito says the invite's temporary password has expired: a new one by email.
+        renew.setButtonText ("Send Me a New One");
+        renew.setTooltip ("Emails a new temporary password to this address, if it has an invite waiting");
+        renew.setColour (TextButton::buttonColourId, theme::accent);
+        renew.setColour (TextButton::textColourOffId, theme::textDark);
+        renew.onClick = [this] { renewInvite(); };
+        addChildComponent (renew);
+        email.onTextChange = [this] { showRenew (false); };
+
         showNewPassword (false);
-        setSize (420, 320);
+        setSize (420, 340);
     }
 
     void visibilityChanged() override
@@ -283,6 +292,11 @@ public:
         signIn.setBounds (buttons.removeFromRight (110));
         r.removeFromBottom (8);
         auto ask = r.removeFromBottom (20);
+        if (renew.isVisible())
+        {
+            r.removeFromBottom (10);
+            renew.setBounds (r.removeFromBottom (32).withWidth (190));
+        }
         questions.setBounds (ask.removeFromLeft (GlyphArrangement::getStringWidthInt (questions.getFont(), questions.getText()) + 10));
         writeToUs.setBounds (ask.withWidth (GlyphArrangement::getStringWidthInt (theme::font (12.5f), contact::kAddress) + 8));
         r.removeFromBottom (4);
@@ -295,6 +309,53 @@ private:
         for (Component* c : { (Component*) &newLabel, (Component*) &newPassword, (Component*) &againLabel, (Component*) &again })
             c->setVisible (show);
         resized();
+    }
+
+    void showRenew (bool show)
+    {
+        if (renew.isVisible() == show)
+            return;
+        renew.setVisible (show);
+        renew.setEnabled (true);
+        renew.setButtonText ("Send Me a New One");
+        resized();
+    }
+
+    void renewInvite()
+    {
+        const auto mail = email.getText().trim();
+        if (mail.isEmpty())
+        {
+            say ("Enter your email first.", true);
+            return;
+        }
+        renew.setEnabled (false);
+        renew.setButtonText ("Sending...");
+        say ("Asking Lathe Cloud for a new temporary password...", false);
+        auto result = std::make_shared<Result> (Result::ok());
+        auto answer = std::make_shared<String>();
+        Component::SafePointer<SignInDialog> safe (this);
+        auto api = owner.client;
+        owner.run ("Sending a new temporary password", [api, mail, result, answer]
+        {
+            *result = api->renewInvite (mail, *answer);
+        },
+        [safe, result, answer]
+        {
+            if (safe == nullptr)
+                return;
+            if (result->failed())
+            {
+                safe->renew.setEnabled (true);
+                safe->renew.setButtonText ("Send Me a New One");
+                safe->say (result->getErrorMessage(), true);
+                return;
+            }
+            safe->renew.setButtonText ("Sent");
+            safe->say (*answer + " Type the new temporary password above and sign in.", false);
+            safe->password.clear();
+            safe->password.grabKeyboardFocus();
+        });
     }
 
     void say (const String& text, bool error)
@@ -367,6 +428,13 @@ private:
                 safe->newPassword.grabKeyboardFocus();
                 return;
             }
+            if (cloud::Client::isExpiredTemporaryPassword (result->getErrorMessage()))
+            {
+                safe->showRenew (true);
+                safe->say ("The temporary password from your invite has expired. "
+                           "Lathe Cloud can email you a new one.", false);
+                return;
+            }
             safe->say (result->getErrorMessage(), true);
         });
     }
@@ -381,7 +449,7 @@ private:
     std::function<void()> then;
     Label title, emailLabel, passwordLabel, newLabel, againLabel, message, questions;
     TextEditor email, password, newPassword, again;
-    TextButton signIn, cancel;
+    TextButton signIn, cancel, renew;
     HyperlinkButton writeToUs;
 };
 

@@ -83,6 +83,14 @@ public:
     /** Refreshes the ID token when it's about to expire. */
     Result ensureFreshToken();
 
+    /** Whether a sign-in error is Cognito saying the invite's temporary password has expired
+        (it "must be reset by an administrator"): renewInvite() can then email a new one. */
+    static bool isExpiredTemporaryPassword (const String& signInError);
+    /** Asks Lathe Cloud to email a new temporary password to an account that has never signed
+        in (POST /renew-invite, no token). The server answers the same whether or not the address
+        has one waiting, and limits how often; `message` gets what it said. Blocks. */
+    Result renewInvite (const String& email, String& message);
+
     /** Called (on the calling thread) whenever tokens change, so they can be saved. */
     std::function<void (const Session&)> onSessionChanged;
 

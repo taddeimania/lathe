@@ -401,6 +401,35 @@ Result Client::revoke (const String& refreshToken)
     return cognito ("RevokeToken", var (payload.get()), resp);
 }
 
+bool Client::isExpiredTemporaryPassword (const String& signInError)
+{
+    return signInError.containsIgnoreCase ("temporary password has expired")
+        || (signInError.containsIgnoreCase ("expired") && signInError.containsIgnoreCase ("reset by an administrator"));
+}
+
+Result Client::renewInvite (const String& email, String& message)
+{
+    if (! config.isValid())
+        return Result::fail ("Lathe Cloud isn't set up in this build.");
+    DynamicObject::Ptr payload = new DynamicObject();
+    payload->setProperty ("email", email.trim());
+    const auto text = JSON::toString (var (payload.get()), true);
+    MemoryBlock body (text.toRawUTF8(), text.getNumBytesAsUTF8());
+    const auto r = httpRequest ("POST", config.apiUrl + "/renew-invite", &body, "Content-Type: application/json\r\n", 20000);
+    if (r.status == 0)
+        return Result::fail (r.errorMessage());
+    const auto answer = r.json();
+    if (r.ok())
+    {
+        message = answer["message"].toString();
+        if (message.isEmpty())
+            message = "If that address has an invite waiting, a new temporary password is on its way.";
+        return Result::ok();
+    }
+    const auto said = answer["error"].toString();
+    return Result::fail (said.isNotEmpty() ? said : r.errorMessage());
+}
+
 Result Client::ensureFreshToken()
 {
     const auto startedIn = generation.load();

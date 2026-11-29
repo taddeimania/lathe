@@ -5591,6 +5591,20 @@ int main (int argc, char** argv)
         folder.deleteRecursively();
     }
 
+    std::cout << "Cloud: an expired invite" << std::endl;
+    {
+        using cloud::Client;
+        check (Client::isExpiredTemporaryPassword ("Temporary password has expired and must be reset by an administrator."),
+               "Cognito's expired temporary password is recognised");
+        check (! Client::isExpiredTemporaryPassword ("Incorrect username or password.")
+                   && ! Client::isExpiredTemporaryPassword ("Your sign-in expired. Sign in again (Cloud > Sign In)."),
+               "a wrong password or an expired session isn't");
+        Client offline (cloud::Config {});
+        String said;
+        check (offline.renewInvite ("mara@example.com", said).failed() && said.isEmpty(),
+               "asking for a new one without Lathe Cloud set up fails cleanly");
+    }
+
     std::cout << "Cloud: change summaries" << std::endl;
     {
         Edit a;
@@ -5846,6 +5860,11 @@ int main (int argc, char** argv)
         cloud::Client mara (config), dev (config);
         check (mara.signIn (maraEmail, maraPass, {}).wasOk() && dev.signIn (devEmail, devPass, {}).wasOk(), "both sign in");
         check (mara.signIn (maraEmail, "wrong-password", {}).failed(), "a wrong password is refused");
+        {
+            String said;
+            check (cloud::Client (config).renewInvite (maraEmail, said).wasOk() && said.contains ("If that address"),
+                   "asking for a new temporary password gets the same answer for an account that's signed in before");
+        }
         mara.signIn (maraEmail, maraPass, {});
 
         // Mara's project, with a recorded take.
