@@ -1276,7 +1276,8 @@ String guide()
 
 A pattern is lines; # starts a comment. It fills from_bar to to_bar: every line LOOPS to fill
 that range (a one-bar line plays in every bar). repeat still repeats the whole range.
-Pitches: note names, C3 = 60 = middle C (F#2, Bb1, C-1), or MIDI numbers. Drum names:
+Pitches: note names, C3 = 60 = middle C (F#2, Bb1, C-1), or MIDI numbers. Drum names (Lathe's
+Drums and Drum Sampler pads play these notes):
 kick(bd) 36, rim(rs) 37, snare(sd) 38, clap(cp) 39, hat(hh) 42, phat 44, ohat(oh) 46,
 ltom 41, mtom 45, htom 48, crash 49, ride 51, tamb 54, cowbell(cb) 56.
 

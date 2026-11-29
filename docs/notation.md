@@ -42,7 +42,7 @@ a one-bar line fills every bar of the range, a two-bar line alternates, and so o
 than the range is an error. `write_notes`'s `repeat` still repeats the whole range.
 
 Pitches are note names or MIDI numbers, as in Lathe: C3 = 60 = middle C, `F#2`, `Bb1`, `C-1`.
-Any case. Drum names stand for the General MIDI notes Lathe's Drums plays:
+Any case. Drum names stand for the General MIDI notes Lathe's Drums and Drum Sampler play:
 
 | Name (and short forms) | Note |
 |---|---|

@@ -3,6 +3,7 @@
 #include "Cloud/Milestones.h"
 #include "Cloud/CrashReports.h"
 #include "Devices/Device.h"
+#include "Devices/Sampler.h"
 
 #include <iostream>
 
@@ -95,6 +96,8 @@ public:
             {
                 auto device = info.create();
                 device->prepareToPlay (48000.0, 256);
+                if (auto* ds = dynamic_cast<devices::DrumSampler*> (device.get()))
+                    devices::loadShowcaseKit (*ds);   // a kit on its pads, not sixteen empty ones
                 std::unique_ptr<AudioProcessorEditor> editor (device->createEditor());
                 const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
                 const auto file = dir.getChildFile (info.id + ".png");

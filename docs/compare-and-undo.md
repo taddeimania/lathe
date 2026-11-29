@@ -25,7 +25,7 @@ Under the versions, each one is measured: loudness, true peak, crest, width, cor
 
 ## Undo and redo
 
-**Cmd/Ctrl+Z** undoes, **Cmd/Ctrl+Shift+Z** redoes. Undo covers clips and notes, tracks, returns, groups, plug-ins, routing, sends, names, tempo, key changes, automation lanes, and fader, pan, send level and channel EQ moves. Everything the AI assistant changes in one go is a single step.
+**Cmd/Ctrl+Z** undoes, **Cmd/Ctrl+Shift+Z** redoes. Undo covers clips and notes, tracks, returns, groups, plug-ins, routing, sends, names, tempo, key changes, automation lanes, and fader, pan, send level and channel EQ moves. Plug-in knobs aren't undone, except a [Drum Sampler](devices.md#drum-sampler)'s: its samples, kits and knobs are. Everything the AI assistant changes in one go is a single step.
 
 ## Undo History
 

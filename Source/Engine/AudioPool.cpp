@@ -101,6 +101,16 @@ Result copyFileWithProgress (const File& from, const File& to, const std::functi
     return Result::ok();
 }
 
+File AudioPool::importOnce (const File& source, const File& audioDir, double sampleRate, String& error)
+{
+    if (source.isAChildOf (audioDir))
+        return source;
+    const auto same = audioDir.getChildFile (File::createLegalFileName (source.getFileNameWithoutExtension()) + ".wav");
+    if (same.existsAsFile() && same.getSize() == source.getSize() && same.hasIdenticalContentTo (source))
+        return same;
+    return importFile (source, audioDir, sampleRate, error);
+}
+
 File AudioPool::importFile (const File& source, const File& audioDir, double sampleRate, String& error,
                             const std::function<bool (double)>& progress)
 {

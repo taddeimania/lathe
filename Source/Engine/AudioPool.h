@@ -40,6 +40,11 @@ public:
     File importFile (const File& source, const File& audioDir, double sampleRate, String& error,
                      const std::function<bool (double)>& progress = {});
 
+    /** As importFile, for a file that's often brought in again (a Drum Sampler kit's samples):
+        a copy already in audioDir (the same name and the same bytes) is used again. A file already
+        inside audioDir is returned as it is. Message thread or any. */
+    File importOnce (const File& source, const File& audioDir, double sampleRate, String& error);
+
     /** Drops sources no longer referenced by anything but the pool. */
     void purgeUnused();
 

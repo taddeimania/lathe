@@ -8,6 +8,8 @@
 #include "../Compare/Compare.h"
 #include "../Assistant/AssistantShared.h"
 #include "../Devices/Device.h"
+#include "../Devices/Sampler.h"
+#include "../Model/PluginFiles.h"
 #include "../Demo/DemoSong.h"
 #include "../Demo/Welcome.h"
 #include "../Cloud/Milestones.h"
@@ -253,6 +255,25 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     };
     ctx.showStatus = [this] (const String& m) { setStatus (m); };
     autoui::installDeviceHooks (ctx);   // automation dots and menus on Lathe's device panels
+    {
+        // Drum Sampler pads: their samples come into the project like imported clips, and what's
+        // done on its panel is an undo step.
+        auto& sh = devices::drumSamplerHooks();
+        sh.importSample = [this] (const File& f, String& error) -> File
+        {
+            edit.ensureWorkDir();
+            if (f.isAChildOf (edit.workDir))
+                return f;
+            const double rate = engine.getSampleRate() > 0 ? engine.getSampleRate() : edit.sampleRate;
+            return pool.importOnce (f, edit.getAudioDir(), rate, error);
+        };
+        sh.edited = [this] (devices::DrumSampler&, const String& label)
+        {
+            edit.labelNextStep (label, false);
+            edit.touched();
+        };
+        sh.showStatus = [this] (const String& m) { setStatus (m); };
+    }
     ctx.openPluginBrowser = [this] { openPluginBrowser(); };
     ctx.showDevices = [this] { if (! detailShown || pianoRollShown) showDetail (false); };
 
@@ -861,9 +882,16 @@ void MainComponent::finishLoading (const File& file, const var& data, const Edit
 
     int missingAudio = 0;
     for (auto& t : edit.tracks)
+    {
         for (auto& c : t->clips)
             if (c.kind == ClipKind::audio && ! c.file.existsAsFile())
                 ++missingAudio;
+        for (auto& p : t->plugins)
+            if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
+                for (auto& f : u->audioFiles())
+                    if (! f.existsAsFile())
+                        ++missingAudio;
+    }
 
     StringArray problems;
     if (! missing.isEmpty())
@@ -1005,18 +1033,27 @@ void MainComponent::saveTo (const File& chosen, std::function<void (bool)> done,
     // its own name (or "Name 2" if that's taken).
     CopyAudioThread::Copies copies;
     std::set<String> planned, taken;
-    for (auto& t : edit.tracks)
+    auto plan = [&] (const File& file)
+    {
+        if (! file.existsAsFile() || file.isAChildOf (folder) || ! planned.insert (file.getFullPathName()).second)
+            return;
+        auto dest = audioDir.getChildFile (file.getFileName());
+        for (int n = 2; dest.exists() || taken.count (dest.getFullPathName()) > 0; ++n)
+            dest = audioDir.getChildFile (file.getFileNameWithoutExtension() + " " + String (n) + file.getFileExtension());
+        taken.insert (dest.getFullPathName());
+        copies.push_back ({ file, dest });
+    };
+    for (auto& t : edit.allTracks())
+    {
         for (auto& c : t->clips)
-        {
-            if (c.kind != ClipKind::audio || ! c.file.existsAsFile() || c.file.isAChildOf (folder)
-                || ! planned.insert (c.file.getFullPathName()).second)
-                continue;
-            auto dest = audioDir.getChildFile (c.file.getFileName());
-            for (int n = 2; dest.exists() || taken.count (dest.getFullPathName()) > 0; ++n)
-                dest = audioDir.getChildFile (c.file.getFileNameWithoutExtension() + " " + String (n) + c.file.getFileExtension());
-            taken.insert (dest.getFullPathName());
-            copies.push_back ({ c.file, dest });
-        }
+            if (c.kind == ClipKind::audio)
+                plan (c.file);
+        // Samples a plug-in plays (a Drum Sampler's pads) come along too.
+        for (auto& p : t->plugins)
+            if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
+                for (auto& f : u->audioFiles())
+                    plan (f);
+    }
     if (! copies.empty())
         audioDir.createDirectory();
 
@@ -1052,11 +1089,16 @@ void MainComponent::saveTo (const File& chosen, std::function<void (bool)> done,
             else
                 ++failures;
         }
-        for (auto& t : self->edit.tracks)
+        for (auto& t : self->edit.allTracks())
+        {
             for (auto& c : t->clips)
                 if (c.kind == ClipKind::audio)
                     if (auto it = moved.find (c.file.getFullPathName()); it != moved.end())
                         c.file = it->second;
+            for (auto& p : t->plugins)
+                if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
+                    u->relinkAudioFiles (moved);
+        }
 
         self->edit.projectFile = newFile;
         self->edit.workDir = folder;
@@ -2726,6 +2768,8 @@ void MainComponent::runDocShots (const File& outDir, const File& song, std::func
     {
         auto device = info.create();
         device->prepareToPlay (48000.0, 256);
+        if (auto* ds = dynamic_cast<devices::DrumSampler*> (device.get()))
+            devices::loadShowcaseKit (*ds);   // a kit on its pads, not sixteen empty ones
         std::unique_ptr<AudioProcessorEditor> editor (device->createEditor());
         if (editor == nullptr)
             continue;

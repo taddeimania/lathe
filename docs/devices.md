@@ -63,6 +63,46 @@ It plays the usual drum notes:
 
 ![Drums](https://getlathe.app/img/docs/docs-device-drums.jpg)
 
+### Drum Sampler
+
+Sixteen pads, one sample each: put your own kick, snare and hats on a MIDI track.
+
+- **Load a sample:** drop a WAV, AIFF, FLAC, MP3 or Ogg file from the Finder or Explorer onto a pad. Drop several and they fill the pads after it. Dropped on the Drum Sampler's card in the device panel, or on its track in the arrangement, they go onto the next empty pads.
+- **Click a pad** to hear it: harder at the top of the pad, softer at the bottom. Each pad shows its note, its sample's name and a small waveform, and lights up when it plays.
+- **Right-click a pad** for **Load Sample** (or **Replace Sample**), **Clear**, **Show in Finder** (or Explorer), **Copy** and **Paste**. Copy and Paste work between Drum Samplers too.
+- The sample is copied into the song's `Audio` folder, like an imported clip. Save, Save As and [Lathe Cloud](lathe-cloud.md) keep it with the song, and a bandmate who pulls the track gets it.
+- A pad takes samples **up to 30 seconds or 25 MB**. A longer recording belongs on an audio track, and Lathe says so instead of loading it.
+
+Click a pad to see its controls:
+
+- **Pitch:** Tune (semitones) and Fine (cents).
+- **Sample:** Start and End (the part of the sample it plays, shown on the waveform) and Reverse.
+- **Envelope:** Attack, Decay (Full plays the whole sample) and Mode. **One-shot** plays to the end, however short the note. **Gate** stops when the note ends.
+- **Filter:** a low-pass, with Cutoff (Open: no filter), Resonance and **Vel > Filter**, which makes softer notes darker.
+- **Pad:** Level, Pan and **Choke**. Pads in the same choke group cut each other off. The three hats start in group 1, so the closed and pedal hats stop the open hat.
+- Playing harder is louder, as on Drums. **Output** sets the level of every pad together.
+
+Every knob can be [automated](automation.md). Loading, clearing and pasting samples, loading a kit and letting go of a knob are all undo steps.
+
+**Kits:** the menu at the top loads a kit, and **Save Kit...** saves every pad's sample and controls as one, in `Documents/Lathe/Kits`, to use in any song. Lathe comes with two starter kits, **Simple 909** and **Simple 808**: the Drums kits, rendered onto the pads the first time you load one.
+
+The pads play the same notes as Drums, so a drum part (and the piano roll's drum names, and the [assistant's](ai-assistant.md) drum grids) plays the same on either:
+
+| Pad | Note | | Pad | Note |
+|---|---|---|---|---|
+| 1 Kick | C1 (36) | | 9 Low tom | F1 (41) |
+| 2 Snare | D1 (38) | | 10 Mid tom | A1 (45) |
+| 3 Rim | C#1 (37) | | 11 High tom | C2 (48) |
+| 4 Clap | D#1 (39) | | 12 Cowbell | G#2 (56) |
+| 5 Closed hat | F#1 (42) | | 13 Crash | C#2 (49) |
+| 6 Pedal hat | G#1 (44) | | 14 Ride | D#2 (51) |
+| 7 Open hat | A#1 (46) | | 15 Kick 2 | B0 (35) |
+| 8 Tambourine | F#2 (54) | | 16 Snare 2 | E1 (40) |
+
+The General MIDI kit's other drums play the nearest pad: 43, 47 and 50 the toms, 52, 55 and 57 the crash, 53 and 59 the ride. An empty Kick 2, Snare 2 or Pedal hat plays the kick, snare or closed hat.
+
+![Drum Sampler](https://getlathe.app/img/docs/docs-device-drumsampler.jpg)
+
 ### Multi Synth
 
 Eight voices, each one of 24 models: analog, waveshaped, FM (two-op, and six-op keys, bells and basses), phase distortion, wavetables, wave terrain, harmonics, formants, chords, string ensemble, chiptune, speech, swarm, filtered noise, particles, plucked string, struck bell, kick, snare and hi-hat.

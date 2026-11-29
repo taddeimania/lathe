@@ -3,6 +3,7 @@
 #include "../Engine/Engine.h"
 
 namespace lathe { class Compare; }
+namespace lathe::devices { class DrumSampler; }
 
 namespace lathe::assistant
 {
@@ -99,6 +100,9 @@ private:
     bool isRendering() const;
     var getPluginParams (const var& args) const;
     var setPluginParams (const var& args, String& status);
+    /** A Drum Sampler's pads, samples, controls and kits. */
+    var drumSampler (const var& args, String& status);
+    var describeDrumSampler (const devices::DrumSampler&) const;
 
     /** The installed plug-in a name means: exact name first, then a unique partial match.
         Sets `error` (naming the candidates when it's ambiguous) and returns nothing otherwise. */

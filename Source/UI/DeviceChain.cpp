@@ -1,9 +1,10 @@
 #include "DeviceChain.h"
 #include "../Devices/Device.h"
+#include "../Devices/Sampler.h"
 
 namespace lathe
 {
-class DeviceChainView::DeviceBox : public Component
+class DeviceChainView::DeviceBox : public Component, public FileDragAndDropTarget
 {
 public:
     DeviceBox (AppContext& c, std::shared_ptr<Track> t, std::shared_ptr<PluginSlot> s)
@@ -69,13 +70,6 @@ public:
         g.drawText (line2, info.removeFromTop (16), Justification::centredLeft, true);
     }
 
-    void paintOverChildren (Graphics& g) override
-    {
-        // power symbol on the bypass toggle
-        auto p = power.getBounds().toFloat().withSizeKeepingCentre (9.0f, 9.0f);
-        g.setColour (power.getToggleState() ? theme::textDark : theme::textDim);
-        g.drawEllipse (p, 1.5f);
-    }
 
     void resized() override
     {
@@ -103,11 +97,49 @@ public:
         openPluginEditor (ctx, slot, track->name);
     }
 
+    // A Drum Sampler's card takes samples: they go onto its empty pads.
+    devices::DrumSampler* sampler() const   { return dynamic_cast<devices::DrumSampler*> (slot->instance.get()); }
+    bool isInterestedInFileDrag (const StringArray& files) override
+    {
+        if (sampler() == nullptr)
+            return false;
+        for (auto& f : files)
+            if (devices::sampler::isAudioFile (File (f)))
+                return true;
+        return false;
+    }
+    void fileDragEnter (const StringArray&, int, int) override   { dropping = true; repaint(); }
+    void fileDragExit (const StringArray&) override              { dropping = false; repaint(); }
+    void filesDropped (const StringArray& files, int, int) override
+    {
+        dropping = false;
+        repaint();
+        Array<File> list;
+        for (auto& f : files)
+            if (devices::sampler::isAudioFile (File (f)))
+                list.add (File (f));
+        if (auto* s = sampler())
+            ctx.showStatus (devices::dropOntoDrumSampler (*s, list));
+    }
+    void paintOverChildren (Graphics& g) override
+    {
+        // power symbol on the bypass toggle
+        auto p = power.getBounds().toFloat().withSizeKeepingCentre (9.0f, 9.0f);
+        g.setColour (power.getToggleState() ? theme::textDark : theme::textDim);
+        g.drawEllipse (p, 1.5f);
+        if (dropping)
+        {
+            g.setColour (theme::accent);
+            g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f), 3.0f, 2.0f);
+        }
+    }
+
 private:
     AppContext& ctx;
     std::shared_ptr<Track> track;
     std::shared_ptr<PluginSlot> slot;
     TextButton power, openButton { "Open" }, leftButton { "<" }, rightButton { ">" }, removeButton { "x" };
+    bool dropping = false;
 };
 
 //==============================================================================

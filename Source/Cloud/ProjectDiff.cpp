@@ -132,6 +132,39 @@ void diffPluginParams (const String& name, const var& a, const var& b, StringArr
     changes.add (c);
 }
 
+/** A sampler's pads (a plug-in's "samples"): which sample went on or came off which pad. */
+void diffSamples (const String& name, const var& a, const var& b, StringArray& changes)
+{
+    auto byPad = [] (const var& list)
+    {
+        std::map<int, std::pair<String, String>> out;   // pad -> file name, hash
+        for (auto& s : arrayOf (list))
+            out[(int) s["pad"]] = { s["file"].toString().replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false),
+                                    s["hash"].toString() };
+        return out;
+    };
+    const auto before = byPad (a), after = byPad (b);
+    StringArray moved;
+    std::set<int> pads;
+    for (auto& [p, f] : before) pads.insert (p);
+    for (auto& [p, f] : after)  pads.insert (p);
+    for (const int p : pads)
+    {
+        const auto x = before.find (p), y = after.find (p);
+        if (y == after.end())
+            moved.add ("pad " + String (p) + " cleared");
+        else if (x == before.end() || x->second.first != y->second.first
+                 || (x->second.second.isNotEmpty() && y->second.second.isNotEmpty() && x->second.second != y->second.second))
+            moved.add (File::createFileWithoutCheckingPath ("/" + y->second.first).getFileNameWithoutExtension() + " on pad " + String (p));
+    }
+    if (moved.isEmpty())
+        return;
+    String c = name + ": " + moved.joinIntoString (", ", 0, 4);
+    if (moved.size() > 4)
+        c << " (+" << (moved.size() - 4) << " more)";
+    changes.add (c);
+}
+
 void diffPlugins (const var& a, const var& b, StringArray& changes)
 {
     const auto& pa = arrayOf (a);
@@ -157,7 +190,11 @@ void diffPlugins (const var& a, const var& b, StringArray& changes)
             const auto& y = pb.getReference (i);
             if ((bool) x["bypassed"] != (bool) y["bypassed"])
                 changes.add (namesB[i] + ((bool) y["bypassed"] ? " bypassed" : " back on"));
-            if (x["state"].toString() != y["state"].toString())
+            const int before = changes.size();
+            diffSamples (namesB[i], x["samples"], y["samples"], changes);
+            // A new sample isn't also "settings changed" unless a knob moved too.
+            if (x["state"].toString() != y["state"].toString()
+                && (changes.size() == before || JSON::toString (x["params"]) != JSON::toString (y["params"])))
                 diffPluginParams (namesB[i], x["params"], y["params"], changes);
         }
         return;

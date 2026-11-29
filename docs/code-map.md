@@ -10,6 +10,7 @@ Source/
   Model/ChannelEq.*     the built-in channel EQ: settings, biquads, response curve
   Model/MidiImport.*    reads .mid files into parts and places them as MIDI clips (drag and drop, import_midi)
   Model/MidiExport.*    writes MIDI clips as a .mid file (File menu, clip menu, dragging out, export_midi)
+  Model/PluginFiles.h   what a plug-in tells the project beyond its settings: audio files it plays (saved, Save As, Cloud) and settings that undo
   Model/StemFolder.h    File > Import Folder as New Project: which files in a folder, in what order, track names
   Model/AudioToMidi.*   Convert to MIDI: a melody's notes (the Tuner's YIN) and drum hits (three bands) in an audio clip
   Engine/Engine.*       audio callback, render snapshot, PDC, recording, metronome, export
@@ -33,6 +34,8 @@ Source/
   Devices/              Lathe's built-in devices: Device.* (base class, shared panel, catalogue), Effects.cpp
                         (Reverb, Delay, Compressor, Saturator, Mastering), and their engines in
                         Reverb/, Delay/ and Master/; Instruments.* (Bass Synth, Poly Synth, Drums);
+                        Sampler.* (Drum Sampler, and the sample engine under it: loading and the
+                        30 s / 25 MB cap, a voice, kits) and SamplerPanel.cpp (its pads panel);
                         Piano.cpp (the modelled piano: waveguide strings, hammer, soundboard);
                         Tuner.* (the Tuner: YIN pitch detection, its own panel);
                         Mutable.* (Multi Synth, Resonator, Grains, Random Notes, and CoreRate, which

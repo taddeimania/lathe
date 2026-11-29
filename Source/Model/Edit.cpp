@@ -1,4 +1,5 @@
 #include "Edit.h"
+#include "PluginFiles.h"
 
 namespace lathe
 {
@@ -800,6 +801,7 @@ struct TrackState
     std::vector<std::shared_ptr<Send>> sends;
     std::vector<std::shared_ptr<PluginSlot>> plugins;
     std::vector<bool> bypassed;
+    std::vector<MemoryBlock> settings;   // parallel to plugins: the record of those whose settings undo (UndoableSettings)
     int eqPosition = -1;
     std::vector<KeyChange> keys;
     std::vector<Clip> clips;
@@ -853,7 +855,11 @@ static TrackState captureTrack (const std::shared_ptr<Track>& t)
     s.eqPosition = t->eqPosition;
     s.keys = t->keys;
     for (auto& p : t->plugins)
+    {
         s.bypassed.push_back (p->bypassed.load());
+        auto* u = dynamic_cast<UndoableSettings*> (p->instance.get());
+        s.settings.push_back (u != nullptr ? u->undoRecord() : MemoryBlock());
+    }
     s.clips = t->clips;
     s.automation = t->automation;
     s.volumeDb = t->volumeDb.load();
@@ -889,6 +895,9 @@ static void restoreTrack (const TrackState& s)
     t.keys = s.keys;
     for (size_t i = 0; i < s.plugins.size() && i < s.bypassed.size(); ++i)
         s.plugins[i]->bypassed = s.bypassed[i];
+    for (size_t i = 0; i < s.plugins.size() && i < s.settings.size(); ++i)
+        if (auto* u = dynamic_cast<UndoableSettings*> (s.plugins[i]->instance.get()); u != nullptr && u->undoRecord() != s.settings[i])
+            u->restoreUndoRecord (s.settings[i]);
     t.clips = s.clips;
     {
         // The lanes come back; how they're shown stays as it is now (and so do rows opened
@@ -1002,7 +1011,7 @@ static bool sameTrack (const TrackState& a, const TrackState& b)
         && a.groupId == b.groupId
         && a.output.kind == b.output.kind && a.output.busId == b.output.busId
         && a.output.channel == b.output.channel && a.output.stereo == b.output.stereo
-        && a.sends == b.sends && a.plugins == b.plugins && a.bypassed == b.bypassed && a.eqPosition == b.eqPosition
+        && a.sends == b.sends && a.plugins == b.plugins && a.bypassed == b.bypassed && a.settings == b.settings && a.eqPosition == b.eqPosition
         && a.keys == b.keys && sameClips (a.clips, b.clips) && sameLanes (a.automation, b.automation)
         && exactlyEqual (a.volumeDb, b.volumeDb) && exactlyEqual (a.pan, b.pan) && a.sendLevels == b.sendLevels
         && sameEq (a.eq, b.eq);
@@ -1192,6 +1201,13 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
                     break;
                 }
         }
+        if (x.plugins == y.plugins && x.settings != y.settings)
+            for (size_t i = 0; i < y.settings.size() && i < x.settings.size(); ++i)
+                if (x.settings[i] != y.settings[i])
+                {
+                    out.add (y.plugins[i]->getName() + " on " + q (name));
+                    break;
+                }
         if (x.input.channel != y.input.channel || x.input.stereo != y.input.stereo || x.input.track != y.input.track
             || x.midiInput != y.midiInput)
             out.add ("Input of " + q (name));
@@ -1674,6 +1690,26 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
         else
             state = p->savedState;
 
+        // The audio a plug-in plays (a Drum Sampler's pads) is kept like clips' audio: outside its
+        // settings, relative to the project, so the folder can move and Lathe Cloud can share it.
+        if (p->description.pluginFormatName == "Lathe")
+        {
+            Array<var> samples;
+            for (auto& f : takeStateFiles (state))
+            {
+                const File file (f.path);
+                String path = f.path;
+                if (workDir != File() && file.isAChildOf (workDir))
+                    path = file.getRelativePathFrom (workDir).replaceCharacter ('\\', '/');
+                DynamicObject::Ptr so = new DynamicObject();
+                so->setProperty ("pad", f.key.getIntValue());
+                so->setProperty ("file", path);
+                samples.add (var (so.get()));
+            }
+            if (! samples.isEmpty())
+                po->setProperty ("samples", samples);
+        }
+
         po->setProperty ("uid", p->uid);
         po->setProperty ("state", state.toBase64Encoding());
         po->setProperty ("bypassed", p->bypassed.load());
@@ -1813,6 +1849,20 @@ std::shared_ptr<Track> Edit::trackFromVar (const var& v, const File& baseDir, co
 
             MemoryBlock state;
             state.fromBase64Encoding (p["state"].toString());
+            if (auto* samples = p["samples"].getArray(); samples != nullptr && ! samples->isEmpty())
+            {
+                const auto base = baseDir != File() ? baseDir : workDir;
+                std::vector<StateFile> files;
+                for (auto& sv : *samples)
+                {
+                    const auto path = sv["file"].toString();
+                    if (path.isEmpty())
+                        continue;
+                    const auto file = File::isAbsolutePath (path) ? File (path) : base.getChildFile (path);
+                    files.push_back ({ String ((int) sv["pad"]), file.getFullPathName() });
+                }
+                putStateFiles (state, files);
+            }
 
             if (auto slot = makePlugin (desc, state, (bool) p.getProperty ("separate", false)))
             {

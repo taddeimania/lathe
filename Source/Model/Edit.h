@@ -430,6 +430,8 @@ public:
     static constexpr const char* kAutomationAppVersion = "0.17.0";
     /** ...and one with plug-in parameter lanes. */
     static constexpr const char* kParamAutomationAppVersion = "0.17.1";
+    /** ...and one with samples on a Drum Sampler's pads (older Lathes drop them when they save). */
+    static constexpr const char* kSamplerAppVersion = "0.18.0";
 
     // --- clip editing helpers (all positions in beats)
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */

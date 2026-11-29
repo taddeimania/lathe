@@ -3,6 +3,7 @@
 #include "../Engine/ClipJoin.h"
 #include "../Model/MidiImport.h"
 #include "../Model/AudioToMidi.h"
+#include "../Devices/Sampler.h"
 #include <set>
 
 namespace lathe
@@ -2796,6 +2797,16 @@ void ArrangementView::filesDropped (const StringArray& files, int x, int y)
 
     const int trackIndex = trackIndexAtY (p.y);
     const double at = jmax (0.0, snap (xToBeat ((float) p.x), false));
+    // Samples dropped on a MIDI track with a Drum Sampler go onto its empty pads.
+    if (! audio.isEmpty() && isPositiveAndBelow (trackIndex, (int) ctx.edit.tracks.size()))
+        if (auto& t = ctx.edit.tracks[(size_t) trackIndex]; t->isMidi())
+            for (auto& slot : t->plugins)
+                if (auto* s = dynamic_cast<devices::DrumSampler*> (slot->instance.get()))
+                {
+                    ctx.showStatus (devices::dropOntoDrumSampler (*s, audio));
+                    audio.clear();
+                    break;
+                }
     importFiles (audio, trackIndex, at);
     importMidiFiles (midi, trackIndex, at);
 }

@@ -168,7 +168,9 @@ set(LATHE_DEVICE_SOURCES
     Source/Devices/Delay/Types.cpp
     Source/Devices/Master/Master.cpp
     Source/Devices/Master/Loudness.cpp
-    Source/Devices/Mutable.cpp)
+    Source/Devices/Mutable.cpp
+    Source/Devices/Sampler.cpp
+    Source/Devices/SamplerPanel.cpp)
 
 target_sources(Lathe PRIVATE
     ${LATHE_DEVICE_SOURCES}

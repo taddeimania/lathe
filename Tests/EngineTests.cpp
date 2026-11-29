@@ -5,6 +5,7 @@
 #include "Devices/Device.h"
 #include "Devices/Instruments.h"
 #include "Devices/Tuner.h"
+#include "Devices/Sampler.h"
 #include "Devices/Reverb/Types.h"
 #include "Engine/ClipJoin.h"
 #include "Patcher/Updater.h"
@@ -1320,6 +1321,498 @@ void automationTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, 
 
 } // namespace
 
+//==============================================================================
+// Drum Sampler.
+
+File writeSampleWav (const File& f, const std::vector<float>& left, const std::vector<float>* right = nullptr,
+                     double rate = 48000.0, int bits = 24)
+{
+    f.getParentDirectory().createDirectory();
+    AudioBuffer<float> b (right != nullptr ? 2 : 1, (int) left.size());
+    for (int i = 0; i < (int) left.size(); ++i)
+    {
+        b.setSample (0, i, left[(size_t) i]);
+        if (right != nullptr)
+            b.setSample (1, i, (*right)[(size_t) i]);
+    }
+    f.deleteFile();
+    std::unique_ptr<OutputStream> stream (f.createOutputStream());
+    WavAudioFormat wav;
+    auto w = wav.createWriterFor (stream, AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (b.getNumChannels()).withBitsPerSample (bits));
+    w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+    return f;
+}
+
+/** A Drum Sampler on its own: MIDI at absolute sample positions, in blocks of `block`. */
+Played renderSampler (devices::DrumSampler& d, const std::vector<std::pair<int, MidiMessage>>& events, int total, int block = 256)
+{
+    d.prepareToPlay (48000.0, block);
+    Played out;
+    AudioBuffer<float> buf (2, block);
+    for (int at = 0; at < total; at += block)
+    {
+        MidiBuffer midi;
+        for (auto& [pos, m] : events)
+            if (pos >= at && pos < at + block)
+                midi.addEvent (m, pos - at);
+        d.processBlock (buf, midi);
+        out.l.insert (out.l.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+        out.r.insert (out.r.end(), buf.getReadPointer (1), buf.getReadPointer (1) + block);
+    }
+    out.l.resize ((size_t) total);
+    out.r.resize ((size_t) total);
+    return out;
+}
+
+void drumSamplerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    using devices::DrumSampler;
+    namespace smp = devices::sampler;
+    std::cout << "Drum Sampler" << std::endl;
+
+    const auto sdir = dir.getChildFile ("sampler");
+    sdir.createDirectory();
+    DrumSampler::kitsFolderOverride() = sdir.getChildFile ("Kits");   // never the real Documents folder
+    auto& hooks = devices::drumSamplerHooks();
+    hooks = {};
+
+    auto near = [] (float a, float b, float tol = 1.0e-4f) { return std::abs (a - b) <= tol; };
+    auto dc = [] (float v, int n) { return std::vector<float> ((size_t) n, v); };
+    auto sounding = [] (const std::vector<float>& v, size_t from = 0)
+    {
+        int n = 0;
+        for (size_t i = from; i < v.size(); ++i)
+            if (std::abs (v[i]) > 1.0e-6f)
+                ++n;
+        return n;
+    };
+    std::vector<float> ramp (4800), nyquist (4800);
+    for (int i = 0; i < 4800; ++i)
+    {
+        ramp[(size_t) i] = 0.8f * (float) (i + 1) / 4800.0f;
+        nyquist[(size_t) i] = (i % 2 == 0) ? 0.25f : -0.25f;
+    }
+    const auto kickWav = writeSampleWav (sdir.getChildFile ("In/Kick.wav"), dc (0.25f, 4800));
+    const auto snareWav = writeSampleWav (sdir.getChildFile ("In/Snare.wav"), dc (0.5f, 4800));
+    const auto rampWav = writeSampleWav (sdir.getChildFile ("In/Ramp.wav"), ramp);
+    const auto buzzWav = writeSampleWav (sdir.getChildFile ("In/Buzz.wav"), nyquist);
+    const auto openWav = writeSampleWav (sdir.getChildFile ("In/Open.wav"), dc (0.25f, 48000));
+    const auto hatWav = writeSampleWav (sdir.getChildFile ("In/Hat.wav"), dc (0.1f, 480));
+    auto on = [] (int note, float vel = 1.0f) { return MidiMessage::noteOn (10, note, vel); };
+    auto off = [] (int note) { return MidiMessage::noteOff (10, note); };
+
+    // The pads are on Lathe's drum notes, so drum parts play the same as on the Drums.
+    {
+        bool all = true;
+        for (const int n : { 36, 37, 38, 39, 42, 44, 46, 41, 45, 48, 49, 51, 54, 56 })   // every drum name in the notation
+            all = all && smp::padForNote (n) >= 0 && smp::pads()[(size_t) smp::padForNote (n)].note == n;
+        check (all, "every drum the notation names (kick C1 36 ... cowbell 56) has a pad on its note");
+        check (smp::noteName (36) == "C1" && smp::pads()[0].note == 36 && String (smp::pads()[0].drum) == "kick"
+                   && smp::padForNote (43) == smp::padForNote (41) && smp::padForNote (57) == smp::padForNote (49) && smp::padForNote (60) == -1,
+               "pad 1 is the kick on C1; the General MIDI kit's extra toms and cymbals play the nearest pad");
+        const auto* info = [] { for (auto& i : devices::all()) if (i.id == "drumsampler") return &i; return (const devices::Info*) nullptr; }();
+        check (info != nullptr && info->kind == devices::Kind::instrument && info->name == "Drum Sampler",
+               "Drum Sampler is one of Lathe's built-in instruments");
+    }
+
+    std::cout << "Drum Sampler: playback" << std::endl;
+    {
+        DrumSampler d;
+        check (d.loadPad (0, kickWav).isEmpty() && d.loadPad (1, snareWav).isEmpty() && d.sampleOn (0) != nullptr
+                   && d.sampleOn (0)->name == "Kick" && near ((float) d.sampleOn (0)->seconds(), 0.1f),
+               "pads take samples (name and length known)");
+        auto out = renderSampler (d, { { 0, on (36) } }, 6000);
+        check (near (out.l[100], 0.25f) && near (out.r[100], 0.25f) && sounding (out.l) == 4800,
+               "C1 plays the kick pad: the sample as it is, all of it (" + String (sounding (out.l)) + " samples)");
+        out = renderSampler (d, { { 0, on (38) } }, 6000);
+        check (near (out.l[100], 0.5f), "D1 plays the snare pad");
+        out = renderSampler (d, { { 0, on (39) } }, 6000);
+        check (sounding (out.l) == 0, "a note on an empty pad (the clap) is silent");
+        out = renderSampler (d, { { 0, on (36, 0.5f) } }, 6000);
+        check (near (out.l[100], 0.25f * std::pow (64.0f / 127.0f, 1.5f), 1.0e-3f), "velocity scales the level, as on the Drums");
+
+        d.setControl (0, "tune", 12.0f);
+        out = renderSampler (d, { { 0, on (36) } }, 6000);
+        check (std::abs (sounding (out.l) - 2400) <= 2, "tune +12 plays it an octave up, in half the time (" + String (sounding (out.l)) + ")");
+        d.setControl (0, "tune", 0.0f);
+        d.setControl (0, "cents", 100.0f);
+        out = renderSampler (d, { { 0, on (36) } }, 6000);
+        check (std::abs (sounding (out.l) - roundToInt (4800.0 / std::pow (2.0, 1.0 / 12.0))) <= 2, "+100 cents is a semitone up");
+        d.setControl (0, "cents", 0.0f);
+
+        d.loadPad (2, rampWav);   // the rim
+        d.setControl (2, "start", 0.5f);
+        d.setControl (2, "end", 0.75f);
+        out = renderSampler (d, { { 0, on (37) } }, 6000);
+        check (std::abs (sounding (out.l) - 1200) <= 2 && near (out.l[100], ramp[2500], 0.002f),
+               "start and end play just that part of the sample (" + String (sounding (out.l)) + " samples)");
+        d.setControl (2, "start", 0.0f);
+        d.setControl (2, "end", 1.0f);
+        d.setControl (2, "reverse", 1.0f);
+        out = renderSampler (d, { { 0, on (37) } }, 6000);
+        check (near (out.l[10], ramp[4789], 0.002f) && out.l[10] > out.l[2400] && out.l[2400] > out.l[4000] && sounding (out.l) <= 4801,
+               "reverse plays it backwards, from the end");
+        d.setControl (2, "reverse", 0.0f);
+
+        // The hats: the closed hat cuts the open hat off (choke group 1).
+        d.loadPad (6, openWav);
+        d.loadPad (4, hatWav);
+        check (roundToInt (d.control (4, "choke")) == 1 && roundToInt (d.control (6, "choke")) == 1 && roundToInt (d.control (0, "choke")) == 0,
+               "the hats start in choke group 1, the rest in none");
+        out = renderSampler (d, { { 0, on (46) }, { 4800, on (42) } }, 12000);
+        check (near (out.l[4000], 0.25f) && sounding (out.l, 6000) == 0, "the closed hat chokes the open hat");
+        d.setControl (6, "choke", 0.0f);
+        out = renderSampler (d, { { 0, on (46) }, { 4800, on (42) } }, 12000);
+        check (near (out.l[8000], 0.25f), "with its choke group off, the open hat rings on");
+        d.setControl (6, "choke", 1.0f);
+
+        out = renderSampler (d, { { 0, on (46) }, { 2400, off (46) } }, 12000);
+        check (near (out.l[8000], 0.25f), "one-shot (the default) plays on after the note ends");
+        d.setControl (6, "mode", 1.0f);
+        out = renderSampler (d, { { 0, on (46) }, { 2400, off (46) } }, 12000);
+        check (near (out.l[2000], 0.25f) && sounding (out.l, 2400 + 600) == 0, "gate stops it when the note ends");
+        d.setControl (6, "mode", 0.0f);
+        d.setControl (6, "decay", 100.0f);
+        out = renderSampler (d, { { 0, on (46) } }, 12000);
+        check (out.l[100] > 0.2f && out.l[2400] < out.l[100] && out.l[4790] < 0.25f * 0.0015f && sounding (out.l, 6600) == 0,
+               "decay fades it out (-60 dB at 100 ms)");
+        d.setControl (6, "decay", 10000.0f);
+        out = renderSampler (d, { { 0, on (46) } }, 12000);
+        check (near (out.l[11000], 0.25f), "decay at Full plays the whole sample");
+        d.setControl (6, "attack", 50.0f);
+        out = renderSampler (d, { { 0, on (46) } }, 6000);
+        check (near (out.l[1200], 0.125f, 0.002f) && near (out.l[4000], 0.25f), "attack fades it in");
+        d.setControl (6, "attack", 0.0f);
+
+        d.loadPad (3, buzzWav);   // the clap: a tone at the top of the range
+        out = renderSampler (d, { { 0, on (39) } }, 4800);
+        float open = 0.0f, shut = 0.0f;
+        for (int i = 1000; i < 3000; ++i) open = jmax (open, std::abs (out.l[(size_t) i]));
+        d.setControl (3, "cutoff", 1000.0f);
+        out = renderSampler (d, { { 0, on (39) } }, 4800);
+        for (int i = 1000; i < 3000; ++i) shut = jmax (shut, std::abs (out.l[(size_t) i]));
+        check (open > 0.24f && shut < 0.002f, "the filter: open passes the top, at 1 kHz it's gone");
+        d.setControl (3, "cutoff", 20000.0f);
+
+        d.setControl (1, "pan", -1.0f);
+        out = renderSampler (d, { { 0, on (38) } }, 2000);
+        check (out.l[500] > 0.7f && std::abs (out.r[500]) < 1.0e-4f, "pan left puts the pad on the left");
+        d.setControl (1, "pan", 0.0f);
+        d.setControl (1, "level", -6.0206f);
+        out = renderSampler (d, { { 0, on (38) } }, 2000);
+        check (near (out.l[500], 0.25f, 1.0e-3f), "a pad's level");
+        d.setControl (1, "level", 0.0f);
+
+        // The same in any size of block: a busy pattern, blocks of 256 and of 61.
+        std::vector<std::pair<int, MidiMessage>> pattern;
+        for (int k = 0; k < 16; ++k)
+        {
+            pattern.push_back ({ k * 1500, on (k % 2 == 0 ? 36 : 42, 0.4f + 0.035f * (float) k) });
+            if (k % 4 == 1) pattern.push_back ({ k * 1500 + 700, on (46) });
+            if (k % 3 == 0) pattern.push_back ({ k * 1500 + 300, on (37, 0.7f) });
+        }
+        const auto a = renderSampler (d, pattern, 30000, 256), b = renderSampler (d, pattern, 30000, 61);
+        check (sounding (a.l) > 10000 && sameSamples (a.l, b.l) && sameSamples (a.r, b.r), "it plays the same in any size of block");
+
+        d.copyPad (0, 14);
+        check (d.fileOn (14) == d.fileOn (0) && d.sampleOn (14) == d.sampleOn (0), "copy a pad onto another (sample and controls)");
+        out = renderSampler (d, { { 0, on (35) } }, 2000);
+        check (near (out.l[100], 0.25f), "and Kick 2 (35) plays it");
+        d.clearPad (14);
+        out = renderSampler (d, { { 0, on (35) } }, 2000);
+        check (d.fileOn (14) == File() && near (out.l[100], 0.25f), "an empty Kick 2 plays the kick, as the Drums do");
+        check (d.nextEmptyPad() == 5, "the next empty pad");
+    }
+
+    std::cout << "Drum Sampler: the cap" << std::endl;
+    {
+        check (smp::kPadLimits.maxSeconds == 30.0 && smp::kPadLimits.maxBytes == 25000000, "the cap is one constant: 30 seconds or 25 MB");
+        DrumSampler d;
+        const auto longWav = writeSampleWav (sdir.getChildFile ("In/Long take.wav"), dc (0.1f, 48000 * 134));
+        const auto why = d.loadPad (0, longWav);
+        check (why == "Drum Sampler pads take samples up to 30 seconds (this one is 2:14). Trim it first, or put it on an audio track."
+                   && d.fileOn (0) == File(), "a pad refuses a sample over 30 seconds, and says why: " + why);
+        const auto thirty = writeSampleWav (sdir.getChildFile ("In/Thirty.wav"), dc (0.1f, 48000 * 30));
+        check (d.loadPad (0, thirty).isEmpty(), "30 seconds exactly is fine");
+        std::vector<float> big ((size_t) (192000 * 20), 0.1f);
+        const auto bigWav = writeSampleWav (sdir.getChildFile ("In/Big.wav"), big, &big, 192000.0, 32);
+        const auto why2 = d.loadPad (1, bigWav);
+        check (why2.startsWith ("Drum Sampler pads take samples up to 25 MB (this one is 31 MB)") && d.fileOn (1) == File(),
+               "and one over 25 MB: " + why2);
+        check (d.loadPad (2, sdir.getChildFile ("In/nothing.wav")).isNotEmpty() && d.loadPad (2, dir.getChildFile ("test.settings")).contains ("isn't an audio file"),
+               "a missing file or one that isn't audio is refused");
+        longWav.deleteFile();
+        bigWav.deleteFile();
+        big = {};
+    }
+
+    std::cout << "Drum Sampler: in a song" << std::endl;
+    {
+        const auto songDir = sdir.getChildFile ("Song");
+        Edit e;
+        e.projectFile = songDir.getChildFile ("Song.lathe");
+        e.workDir = songDir;
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;
+        hooks.importSample = [&pool, &e] (const File& f, String& error)
+        {
+            e.ensureWorkDir();
+            return pool.importOnce (f, e.getAudioDir(), 48000.0, error);
+        };
+        hooks.edited = [&e] (DrumSampler&, const String& label)
+        {
+            e.labelNextStep (label, false);
+            e.touched();
+        };
+        Engine eng (host, pool, props);
+        const auto* info = [] { for (auto& i : devices::all()) if (i.id == "drumsampler") return &i; return (const devices::Info*) nullptr; }();
+        String err;
+        auto slot = eng.makeSlot (devices::describe (*info), {}, err);
+        auto t = e.addTrack (TrackKind::midi, "Drums");
+        t->plugins.push_back (slot);
+        auto* dp = dynamic_cast<DrumSampler*> (slot->instance.get());
+        check (dp != nullptr, "the engine makes a Drum Sampler from its description");
+        auto& d = *dp;
+        e.commitUndoStep();
+        e.clearUndo();
+
+        check (d.loadPad (0, kickWav).isEmpty() && d.fileOn (0) == e.getAudioDir().getChildFile ("Kick.wav")
+                   && d.fileOn (0).hasIdenticalContentTo (kickWav) && kickWav.existsAsFile(),
+               "a pad's sample is copied into the project's Audio folder, like an imported clip");
+        d.edited ("Drum Sampler: Kick.wav on Kick");
+        e.commitUndoStep();
+        d.loadPad (1, snareWav);
+        d.loadPad (4, hatWav);
+        d.loadPad (6, openWav);
+        d.loadPad (2, rampWav);
+        d.edited ("Drum Sampler: 4 samples");
+        e.commitUndoStep();
+        check (d.loadPad (1, snareWav).isEmpty() && ! e.getAudioDir().getChildFile ("Snare 2.wav").exists(), "the same file again isn't copied twice");
+        check (e.getDoneSteps().size() == 2 && e.getDoneSteps()[0].label == "Drum Sampler: Kick.wav on Kick", "loading samples is an undo step");
+        e.undo();
+        check (d.fileOn (1) == File() && d.fileOn (0) != File(), "undo takes the samples off again");
+        e.redo();
+        check (d.fileOn (1) != File() && d.sampleOn (6) != nullptr, "redo puts them back");
+        {
+            auto* p = d.state.getParameter ("p2tune");
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (-3.0f));
+            p->endChangeGesture();
+            e.commitUndoStep();
+            check (e.getDoneSteps().back().label.startsWith ("Drum Sampler: Snare tune"), "letting go of a pad's knob is an undo step: " + e.getDoneSteps().back().label);
+            e.undo();
+            check (near (d.control (1, "tune"), 0.0f), "undo puts the knob back");
+            e.redo();
+            check (near (d.control (1, "tune"), -3.0f), "and redo");
+            const int depth = e.getUndoDepth();
+            d.state.getRawParameterValue ("p1level")->store (-12.0f);   // what automation does while it plays
+            e.commitUndoStep();
+            check (e.getUndoDepth() == depth, "automation moving a knob isn't an undo step");
+            d.state.getRawParameterValue ("p1level")->store (0.0f);
+        }
+
+        // A beat, live (two block sizes, one and four cores) and offline: the same samples.
+        Clip c;
+        c.id = e.newId();
+        c.kind = ClipKind::midi;
+        c.start = 0.0;
+        c.length = 8.0;
+        for (int k = 0; k < 16; ++k)
+        {
+            c.notes.push_back ({ 42, k * 0.5, 0.25, 0.5f + 0.03f * (float) k });
+            if (k % 4 == 0) c.notes.push_back ({ 36, k * 0.5, 0.25, 1.0f });
+            if (k % 4 == 2) c.notes.push_back ({ 38, k * 0.5, 0.25, 0.8f });
+            if (k % 8 == 7) c.notes.push_back ({ 46, k * 0.5 + 0.25, 0.5, 0.9f });
+            if (k % 5 == 0) c.notes.push_back ({ 37, k * 0.5 + 0.125, 0.25, 0.6f });
+        }
+        t->clips.push_back (c);
+        // And a lane on a pad's knob: automatable like any device's.
+        auto* cutoff = d.state.getParameter ("p5cutoff");
+        auto& lane = e.laneFor (*t, Edit::parameterTarget (*slot, *cutoff));
+        automation::addPoint (lane, { 0.0, 1.0f });
+        automation::addPoint (lane, { 8.0, 0.2f });
+        e.automationChanged();
+        const int total = 24000 * 8;
+        const auto a = renderLive (host, pool, props, e, 256, total, 1);
+        const auto b = renderLive (host, pool, props, e, 64, total, 4);
+        const auto m = renderMix (host, pool, props, e, 512, 0.0, 8.0);
+        check (sounding (a.l) > 50000 && sameSamples (a.l, b.l) && sameSamples (a.r, b.r),
+               "a beat plays the same, sample for sample, in blocks of 256 on one core and of 64 on four");
+        check (sameSamples (a.l, m.l) && sameSamples (a.r, m.r), "and offline (export) the same");
+
+        // Saving: the samples by their place in the project, like clips' audio.
+        const auto json = JSON::toString (e.toVar (false));
+        const auto saved = JSON::parse (json);
+        const auto samples = saved["tracks"][0]["plugins"][0]["samples"];
+        check (samples.size() == 5 && samples[0]["pad"].toString() == "1" && samples[0]["file"].toString() == "Audio/Kick.wav"
+                   && ! json.contains (songDir.getFullPathName()) && ! json.contains (sdir.getFullPathName()),
+               "the project keeps the pads' samples relative to its folder (no full paths)");
+        d.setControl (4, "choke", 3.0f);
+        auto factory = [&eng] (const PluginDescription& desc, const MemoryBlock& state, bool separate)
+        {
+            String error;
+            return eng.makeSlot (desc, state, error, separate);
+        };
+        {
+            // The project folder moved (or another computer): the samples are found in it.
+            const auto moved = sdir.getChildFile ("Moved");
+            songDir.copyDirectoryTo (moved);
+            Edit back;
+            back.workDir = moved;
+            back.loadFrom (JSON::parse (JSON::toString (e.toVar (false))), moved, factory);
+            auto* d2 = back.tracks.empty() || back.tracks[0]->plugins.empty() ? nullptr
+                     : dynamic_cast<DrumSampler*> (back.tracks[0]->plugins[0]->instance.get());
+            check (d2 != nullptr && d2->fileOn (0) == moved.getChildFile ("Audio/Kick.wav") && d2->sampleOn (0) != nullptr
+                       && d2->sampleOn (6) != nullptr && d2->fileOn (5) == File() && near (d2->control (1, "tune"), -3.0f)
+                       && roundToInt (d2->control (4, "choke")) == 3,
+                   "saved and opened again (in a moved folder): every pad's sample and controls");
+            const auto again = renderLive (host, pool, props, back, 256, total, 1);
+            d.setControl (4, "choke", 1.0f);
+            d2->setControl (4, "choke", 1.0f);
+            d.reset();      // the last render's open hat is still ringing (the engine only prepares a plug-in again for a new block size)
+            d2->reset();
+            const auto first = renderLive (host, pool, props, e, 256, total, 1);
+            const auto second = renderLive (host, pool, props, back, 256, total, 1);
+            check (sameSamples (first.l, second.l) && sameSamples (first.r, second.r), "and it plays the same");
+            ignoreUnused (again);
+            moved.getChildFile ("Audio/Hat.wav").deleteFile();
+            Edit missing;
+            missing.workDir = moved;
+            missing.loadFrom (JSON::parse (JSON::toString (back.toVar (false))), moved, factory);
+            auto* d3 = dynamic_cast<DrumSampler*> (missing.tracks[0]->plugins[0]->instance.get());
+            check (d3->sampleOn (4) == nullptr && d3->fileOn (4) == moved.getChildFile ("Audio/Hat.wav")
+                       && JSON::toString (missing.toVar (false)).contains ("Audio/Hat.wav"),
+                   "a missing sample is silent but kept, so saving doesn't lose it");
+        }
+
+        {
+            // Save As copies the project's audio into the new folder; the pads follow their copies.
+            DrumSampler s2;
+            s2.loadPad (0, d.fileOn (0));
+            const auto copy = sdir.getChildFile ("Saved As/Audio/Kick.wav");
+            copy.getParentDirectory().createDirectory();
+            d.fileOn (0).copyFileTo (copy);
+            check (s2.audioFiles().size() == 1 && s2.audioFiles()[0] == d.fileOn (0), "a Drum Sampler lists the audio it plays (for Save As)");
+            s2.relinkAudioFiles ({ { d.fileOn (0).getFullPathName(), copy } });
+            MemoryBlock st;
+            s2.getStateInformation (st);
+            const auto files = takeStateFiles (st);
+            check (s2.fileOn (0) == copy && s2.sampleOn (0) != nullptr && files.size() == 1 && File (files[0].path) == copy,
+                   "and plays (and saves) the copies after Save As");
+        }
+
+        // Lathe Cloud: the samples go in the push with the clips' audio.
+        {
+            cloud::LocalStore store (e.projectFile);
+            auto snap = cloud::Snapshot::capture (e);
+            check (snap.finish (store).wasOk(), "a song with a Drum Sampler can be pushed");
+            const auto list = snap.project["tracks"][0]["plugins"][0]["samples"];
+            const auto kickHash = cloud::sha256OfFile (d.fileOn (0));
+            check (list[0]["hash"].toString() == kickHash && list[0]["file"].toString() == "Audio/Kick.wav"
+                       && std::any_of (snap.audio.begin(), snap.audio.end(), [&] (const cloud::Snapshot::Audio& x) { return x.file == d.fileOn (0); }),
+                   "each pad's sample is a content-hashed blob in the push, like a clip's audio");
+            const auto rev = cloud::keepWorkingCopy (store, snap, "me", "with samples");
+            check (rev.blobs.contains (kickHash), "the revision keeps the samples");
+            check (cloud::requiredAppVersion (snap.project) == "0.18.0",
+                   "a song with samples on a Drum Sampler needs Lathe 0.18 to push (older ones would drop them)");
+            var opened;
+            check (cloud::prepareRevision (nullptr, store, rev, opened, {}).wasOk()
+                       && opened["tracks"][0]["plugins"][0]["samples"][0]["file"].toString() == "Audio/Kick.wav",
+                   "and opening the revision finds them");
+
+            Edit other;
+            other.workDir = songDir;
+            other.loadFrom (JSON::parse (JSON::toString (e.toVar (false))), songDir, factory);
+            auto* od = dynamic_cast<DrumSampler*> (other.tracks[0]->plugins[0]->instance.get());
+            od->loadPad (0, snareWav);
+            od->clearPad (6);
+            const auto changes = cloud::describeChanges (snap.project, cloud::Snapshot::capture (other).project).joinIntoString (" / ");
+            check (changes.contains ("Drum Sampler: Snare on pad 1, pad 7 cleared") && ! changes.contains ("settings changed"),
+                   "the change summary says which pad got which sample: " + changes);
+            d.fileOn (2).moveFileTo (d.fileOn (2).getSiblingFile ("gone.tmp"));
+            auto broken = cloud::Snapshot::capture (e);
+            check (broken.finish (store).getErrorMessage().contains ("Ramp.wav"), "a missing sample stops a push, like a missing clip");
+            d.fileOn (2).getSiblingFile ("gone.tmp").moveFileTo (d.fileOn (2));
+        }
+
+        // The assistant: one tool for pads, controls and kits; describe_track reads it all back.
+        {
+            assistant::Tools tools (e, eng);
+            String status;
+            auto call = [&] (const String& json) { return tools.call ("drum_sampler", JSON::parse (json), status); };
+            auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+            auto q = [] (const File& f) { return JSON::toString (f.getFullPathName()); };
+            e.commitUndoStep();
+            const int before = e.getUndoDepth();
+            auto r = call (R"({"track":"Drums","action":"load_sample","pad":"clap","path":)" + q (buzzWav) + "}");
+            check (! (bool) r["isError"] && d.fileOn (3) == e.getAudioDir().getChildFile ("Buzz.wav") && text (r).contains ("Clap (pad 4, D#1)"),
+                   "load_sample puts a file on a pad by its drum name, copied into the project: " + text (r));
+            check (e.getUndoDepth() == before + 1 && e.getDoneSteps().back().byAssistant, "as one undo step, the assistant's");
+            r = call (R"({"track":"Drums","action":"set_pad","pad":"C1","controls":{"tune":-2,"fine":15,"decay":"300 ms","mode":"gate","cutoff":"2 kHz","reverse":true,"choke":2,"pan":-0.5,"level":"-3 dB","start":"10%"}})");
+            check (! (bool) r["isError"] && near (d.control (0, "tune"), -2.0f) && near (d.control (0, "cents"), 15.0f)
+                       && std::abs (d.control (0, "decay") - 300.0f) < 1.0f && d.control (0, "mode") >= 0.5f
+                       && std::abs (d.control (0, "cutoff") - 2000.0f) < 5.0f && d.control (0, "reverse") >= 0.5f
+                       && roundToInt (d.control (0, "choke")) == 2 && near (d.control (0, "pan"), -0.5f, 0.01f)
+                       && near (d.control (0, "level"), -3.0f, 0.01f) && near (d.control (0, "start"), 0.1f, 0.001f),
+                   "set_pad sets any of a pad's controls, in their own units: " + text (r));
+            r = call (R"({"track":"Drums","action":"set_pad","pad":1,"controls":{"tune":5,"wobble":3}})");
+            check ((bool) r["isError"] && near (d.control (0, "tune"), -2.0f), "an unknown control changes nothing");
+            r = call (R"({"track":"Drums","action":"set_pad","pad":1,"controls":{"decay":"full","cutoff":"open","choke":"off","mode":"one-shot","reverse":false}})");
+            check (! (bool) r["isError"] && d.control (0, "decay") >= 9999.0f && d.control (0, "cutoff") >= 19999.0f
+                       && roundToInt (d.control (0, "choke")) == 0 && d.control (0, "mode") < 0.5f, "and words for the ends: full, open, off, one-shot");
+            r = call (R"({"track":"Drums","action":"copy_pad","pad":"snare","to":"Snare 2"})");
+            check (! (bool) r["isError"] && d.fileOn (15) == d.fileOn (1) && near (d.control (15, "tune"), -3.0f), "copy_pad");
+            r = call (R"({"track":"Drums","action":"clear_pad","pad":40})");
+            check (! (bool) r["isError"] && d.fileOn (15) == File(), "clear_pad, by note");
+            const auto longWav = writeSampleWav (sdir.getChildFile ("In/Whole song.wav"), dc (0.1f, 48000 * 45));
+            r = call (R"({"track":"Drums","action":"load_sample","pad":2,"path":)" + q (longWav) + "}");
+            check ((bool) r["isError"] && text (r).contains ("up to 30 seconds (this one is 45.0 s)") && d.fileOn (1) != longWav
+                       && ! e.getAudioDir().getChildFile ("Whole song.wav").exists(),
+                   "the cap applies to the assistant too: " + text (r));
+            longWav.deleteFile();
+
+            auto desc = JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"Drums"})"), status)));
+            const auto ds = desc["plugins"][0]["drum_sampler"];
+            check (ds["pads"].size() == 16 && (int) ds["pads"][0]["note"] == 36 && ds["pads"][0]["note_name"].toString() == "C1"
+                       && ds["pads"][0]["drum"].toString() == "kick" && ds["pads"][0]["sample"].toString() == "Kick.wav"
+                       && std::abs ((double) ds["pads"][0]["seconds"] - 0.1) < 0.001 && ds["pads"][1]["controls"]["tune"].toString() == "-3 st"
+                       && ds["pads"][5]["sample"].isVoid() && ds["limits"].toString().contains ("30 seconds"),
+                   "describe_track shows every pad: note, drum name, sample, length and controls");
+
+            r = call (R"({"track":"Drums","action":"save_kit","name":"Band Kit"})");
+            const auto kitFile = DrumSampler::kitsFolder().getChildFile ("Band Kit/Band Kit.lathekit");
+            check (! (bool) r["isError"] && kitFile.existsAsFile() && kitFile.getSiblingFile ("Kick.wav").existsAsFile(),
+                   "save_kit saves the pads (and their samples) as a kit in Lathe's Kits folder");
+            r = call (R"({"track":"Drums","action":"load_kit","name":"simple 909"})");
+            check (! (bool) r["isError"] && d.currentKit == "Simple 909" && d.sampleOn (0) != nullptr && d.sampleOn (0)->name == "909 Kick"
+                       && d.fileOn (0).isAChildOf (e.getAudioDir()) && d.fileOn (7) == File() && d.sampleOn (12) != nullptr
+                       && d.sampleOn (0)->seconds() > 0.2 && d.sampleOn (0)->seconds() < 4.0 && near (d.control (1, "tune"), 0.0f),
+                   "load_kit loads a starter kit (rendered from Lathe's own Simple 909): " + text (r));
+            const auto kick909 = renderSampler (d, { { 0, on (36) } }, 4800);
+            float peak = 0.0f;
+            for (auto v : kick909.l) peak = jmax (peak, std::abs (v));
+            check (peak > 0.3f, "its kick sounds (peak " + String (peak, 2) + ")");
+            r = call (R"({"track":"Drums","action":"load_kit","name":"Band Kit"})");
+            check (! (bool) r["isError"] && d.sampleOn (0) != nullptr && d.sampleOn (0)->name == "Kick" && near (d.control (1, "tune"), -3.0f)
+                       && d.fileOn (6) != File() && d.fileOn (5) == File(),
+                   "and loads a saved kit back: samples and controls");
+            r = tools.call ("drum_sampler", JSON::parse (R"({"track":"Drums","action":"list_kits"})"), status);
+            check (text (r).contains ("Simple 909") && text (r).contains ("Simple 808") && text (r).contains ("Band Kit"), "list_kits");
+            r = call (R"({"track":"Drums","action":"load_kit","name":"Nope"})");
+            check ((bool) r["isError"] && text (r).contains ("Simple 808"), "an unknown kit is refused, naming the kits");
+            auto other = e.addTrack (TrackKind::midi, "Keys");
+            r = call (R"({"track":"Keys","action":"load_sample","pad":1,"path":)" + q (kickWav) + "}");
+            check ((bool) r["isError"] && text (r).contains ("add_plugin"), "a track without one says how to add it");
+            e.removeTrack (other->id);
+            Array<int> ids;
+            check (tools.channelsTouched ("drum_sampler", JSON::parse (R"({"track":"Drums","action":"clear_pad","pad":1})"), ids) && ids.size() == 1,
+                   "the tool changes just its track");
+        }
+        hooks = {};
+    }
+    DrumSampler::kitsFolderOverride() = dir.getChildFile ("Kits");
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI juce;
@@ -1398,6 +1891,8 @@ int main (int argc, char** argv)
     auto dir = File::getSpecialLocation (File::tempDirectory).getChildFile ("lathe-tests");
     dir.deleteRecursively();
     dir.createDirectory();
+    // Drum Sampler kits (the starter kits are written the first time one loads): never the real Documents folder.
+    devices::DrumSampler::kitsFolderOverride() = dir.getChildFile ("Kits");
 
     PropertiesFile::Options opts;
     opts.applicationName = "LatheTests";
@@ -2927,7 +3422,7 @@ int main (int argc, char** argv)
         StringArray ids;
         for (auto& info : all())
             ids.add (info.id);
-        check (ids.joinIntoString (",") == "bass,poly,piano,multi,resonator,drums,reverb,delay,grains,compressor,saturator,tuner,mastering,randomnotes", "the built-in devices (" + ids.joinIntoString (",") + ")");
+        check (ids.joinIntoString (",") == "bass,poly,piano,multi,resonator,drums,drumsampler,reverb,delay,grains,compressor,saturator,tuner,mastering,randomnotes", "the built-in devices (" + ids.joinIntoString (",") + ")");
 
         // Noise for half a second, then silence; instruments get a chord (or a drum hit
         // every eighth note) for that half second instead.
@@ -2991,7 +3486,11 @@ int main (int argc, char** argv)
             if (slot->instance == nullptr)
                 continue;
             auto& device = dynamic_cast<Device&> (*slot->instance);
-            check (device.getNumPrograms() >= 5, info.name + ": has presets (" + String (device.getNumPrograms()) + ")");
+            // The Drum Sampler's presets are kits: its two starter kits, and any saved. It plays with one loaded.
+            const bool sampler = info.id == "drumsampler";
+            check (device.getNumPrograms() >= (sampler ? 2 : 5), info.name + ": has presets (" + String (device.getNumPrograms()) + ")");
+            if (sampler)
+                device.setCurrentProgram (0);
 
             std::vector<float> out;
             runDevice (device, 2, out);
@@ -7158,7 +7657,7 @@ int main (int argc, char** argv)
             check (listed["plugins"].size() == 5 + (int) devices::all().size() && diceyKind == "note generator"
                    && listed["plugins"][0]["format"].toString() == "built into Lathe",
                    "list_plugins lists Lathe's own first, then these, Arpeggiator as a note generator");
-            check (JSON::parse (text (tx.call ("list_plugins", args2 ({ { "kind", "instrument" } }), status)))["plugins"].size() == 2 + 6,   // + Lathe's own six
+            check (JSON::parse (text (tx.call ("list_plugins", args2 ({ { "kind", "instrument" } }), status)))["plugins"].size() == 2 + 7,   // + Lathe's own seven
                    "list_plugins filters by kind");
             {
                 const auto gens = JSON::parse (text (tx.call ("list_plugins", args2 ({ { "kind", "note generator" } }), status)));
@@ -7374,7 +7873,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 23 && listed["id"].toString() == "a", "tools/list has the twenty-three tools");
+        check (listed["result"]["tools"].size() == 24 && listed["id"].toString() == "a", "tools/list has the twenty-four tools");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);
@@ -8154,6 +8653,7 @@ int main (int argc, char** argv)
     }
 
     automationTests (host, pool, props, dir);
+    drumSamplerTests (host, pool, props, dir);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

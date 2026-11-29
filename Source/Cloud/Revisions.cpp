@@ -20,15 +20,29 @@ bool report (const Progress& progress, const String& what, double p)
 }
 
 /** Calls fn (clipVar) for every audio clip in a project JSON. */
+/** Every piece of audio a song plays from a file: its audio clips, and the samples its plug-ins
+    play (a Drum Sampler's pads: "samples" on the plug-in, with "file" and "hash" like a clip). */
 void forEachAudioClip (const var& project, const std::function<void (const var&)>& fn)
 {
+    auto samplesOf = [&fn] (const var& t)
+    {
+        if (auto* plugins = t["plugins"].getArray())
+            for (auto& p : *plugins)
+                if (auto* samples = p["samples"].getArray())
+                    for (auto& s : *samples)
+                        fn (s);
+    };
     for (auto* list : { "tracks", "returns" })
         if (auto* tracks = project[list].getArray())
             for (auto& t : *tracks)
+            {
                 if (auto* clips = t["clips"].getArray())
                     for (auto& c : *clips)
                         if (c["kind"].toString() == "audio")
                             fn (c);
+                samplesOf (t);
+            }
+    samplesOf (project["master"]);
 }
 } // namespace
 
@@ -288,8 +302,20 @@ Snapshot Snapshot::capture (const Edit& edit)
         o->removeProperty ("notes");          // notes live on the server for cloud songs
     }
 
-    auto describe = [&s] (const var& trackVar, const Track& t, bool isTrack)
+    auto describe = [&s, &edit] (const var& trackVar, const Track& t, bool isTrack)
     {
+        // Samples the plug-ins play (a Drum Sampler's pads) go with the clips' audio.
+        if (auto* plugins = trackVar["plugins"].getArray())
+            for (auto& p : *plugins)
+                if (auto* samples = p["samples"].getArray())
+                    for (auto& sv : *samples)
+                    {
+                        const auto path = sv["file"].toString();
+                        if (path.isNotEmpty())
+                            s.audio.push_back ({ sv, File::isAbsolutePath (path) ? File (path) : edit.workDir.getChildFile (path),
+                                                 isTrack ? t.id : -1 });
+                    }
+
         // Readable plug-in settings, so a change can say "Decay 2.1 s -> 3.4 s".
         if (auto* plugins = trackVar["plugins"].getArray())
         {
@@ -444,6 +470,12 @@ String requiredAppVersion (const var& project)
                 else if (l["points"].size() > 0 || ! StringArray { "volume", "pan", "mute", "send" }.contains (kind))
                     n = jmax (n, 1);
             }
+        // 3: samples on a plug-in (a Drum Sampler's pads, 0.18.0): older Lathes don't know the
+        // device, so they'd save it without its samples.
+        if (auto* plugins = ch["plugins"].getArray())
+            for (auto& p : *plugins)
+                if (p["samples"].size() > 0)
+                    n = jmax (n, 3);
         return n;
     };
     int n = need (project["master"]);
@@ -451,7 +483,8 @@ String requiredAppVersion (const var& project)
         if (auto* list = project[key].getArray())
             for (auto& ch : *list)
                 n = jmax (n, need (ch));
-    return n == 2 ? String (Edit::kParamAutomationAppVersion) : n == 1 ? String (Edit::kAutomationAppVersion) : String();
+    return n == 3 ? String (Edit::kSamplerAppVersion) : n == 2 ? String (Edit::kParamAutomationAppVersion)
+         : n == 1 ? String (Edit::kAutomationAppVersion) : String();
 }
 
 PushOutcome push (Client& client, LocalStore& store, Snapshot& snap, const String& parent,

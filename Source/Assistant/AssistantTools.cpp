@@ -6,6 +6,7 @@
 #include "../Engine/Mp3Writer.h"
 #include "AssistantShared.h"
 #include "../Devices/Device.h"
+#include "../Devices/Sampler.h"
 #include "../Devices/Master/Loudness.h"
 #include "MixAnalysis.h"
 #include "../Compare/Compare.h"
@@ -121,6 +122,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return getPluginParams (args);
     if (name == "set_plugin_params")
         return setPluginParams (args, status);
+    if (name == "drum_sampler")
+        return drumSampler (args, status);
 
     return toolText ("Unknown tool: " + name, true);
 }
@@ -425,6 +428,14 @@ var Tools::automationOf (const Track& t, bool full) const
 var Tools::describeTrack (const Track& t) const
 {
     auto o = trackSummary (t);
+    // A Drum Sampler's pads: what's on each, and how it's set.
+    if (auto* list = o["plugins"].getArray())
+        for (size_t i = 0; i < t.plugins.size() && (int) i < list->size(); ++i)
+            if (auto* d = dynamic_cast<devices::DrumSampler*> (t.plugins[i]->instance.get()))
+            {
+                var entry = list->getReference ((int) i);
+                set (entry, "drum_sampler", describeDrumSampler (*d));
+            }
     if (auto a = automationOf (t, true); ! a.isVoid())
         set (o, "automation", a);
 
@@ -1091,7 +1102,7 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         return true;
     };
 
-    if (tool == "write_notes" || tool == "set_plugin_params")
+    if (tool == "write_notes" || tool == "set_plugin_params" || tool == "drum_sampler")
         return add (args.getProperty ("track", {}));
     if (tool == "import_midi")
         return args.hasProperty ("track") && ! args["track"].isVoid() && add (args["track"]);   // new tracks: song-wide
@@ -2652,8 +2663,10 @@ var Tools::setPluginParams (const var& args, String& status)
 
     status = "AI assistant: " + slot->getName() + " on " + t->name + ": "
              + (done.size() == 1 ? done[0] : String (done.size()) + " settings changed");
+    const bool undoable = dynamic_cast<UndoableSettings*> (slot->instance.get()) != nullptr;   // the Drum Sampler's are
     String text = "Changed " + slot->getName() + " on " + quoted (t->name)
-                  + ". Like turning a knob in Lathe, this isn't an undo step; the old values are on the left.\n";
+                  + (undoable ? String (". Each change is an undo step in Lathe; the old values are on the left.\n")
+                              : String (". Like turning a knob in Lathe, this isn't an undo step; the old values are on the left.\n"));
     for (auto& d : done)
         text << "- " << d << "\n";
     return toolText (text);
@@ -3702,6 +3715,337 @@ void Tools::measurerFinished (const Measurer* m)
         if (flag->load() && measurer != nullptr && measurer.get() == m && measurer->isFinished())
             measurer.reset();
     });
+}
+
+//==============================================================================
+// The Drum Sampler: pads, samples, controls and kits.
+
+namespace
+{
+using devices::DrumSampler;
+namespace smp = devices::sampler;
+
+/** A pad by number (1-16), drum name ("kick", "hat", "ohat"), label ("Closed hat") or note
+    (36, "C1"). -1 with `error` set otherwise. */
+int padFrom (const var& key, String& error)
+{
+    const auto text = key.toString().trim();
+    auto list = [] ()
+    {
+        StringArray out;
+        for (int i = 0; i < smp::kNumPads; ++i)
+            out.add (String (i + 1) + " " + smp::pads()[(size_t) i].label + " (" + smp::noteName (smp::pads()[(size_t) i].note) + ")");
+        return out.joinIntoString (", ");
+    };
+    if (key.isInt() || key.isInt64() || key.isDouble() || (text.isNotEmpty() && text.containsOnly ("0123456789")))
+    {
+        const int n = key.isString() ? text.getIntValue() : (int) key;
+        if (n >= 1 && n <= smp::kNumPads)
+            return n - 1;
+        if (const int pad = smp::padForNote (n); pad >= 0)
+            return pad;
+        error = "No pad " + String (n) + ": pads are 1 to 16 (or a note: " + list() + ").";
+        return -1;
+    }
+    for (int i = 0; i < smp::kNumPads; ++i)
+    {
+        const auto& p = smp::pads()[(size_t) i];
+        if (text.equalsIgnoreCase (p.label) || (String (p.drum).isNotEmpty() && text.equalsIgnoreCase (p.drum))
+            || text.equalsIgnoreCase (smp::noteName (p.note)))
+            return i;
+    }
+    static const std::map<String, String> aliases { { "bd", "kick" }, { "sd", "snare" }, { "rs", "rim" }, { "cp", "clap" },
+        { "hh", "hat" }, { "chh", "hat" }, { "closed hat", "hat" }, { "ph", "phat" }, { "oh", "ohat" }, { "ohh", "ohat" },
+        { "lt", "ltom" }, { "mt", "mtom" }, { "ht", "htom" }, { "cr", "crash" }, { "rd", "ride" }, { "cb", "cowbell" },
+        { "tambourine", "tamb" }, { "kick2", "Kick 2" }, { "snare2", "Snare 2" } };
+    if (auto it = aliases.find (text.toLowerCase()); it != aliases.end())
+        return padFrom (it->second, error);
+    error = "No pad called " + quoted (text) + ". The pads: " + list() + ".";
+    return -1;
+}
+
+/** A control's name as the tool takes it ("tune", "fine", "vel_filter"...), or empty. */
+String controlFrom (const String& raw)
+{
+    const auto c = raw.trim().toLowerCase().removeCharacters (" _-");
+    static const std::map<String, String> aliases { { "fine", "cents" }, { "cent", "cents" }, { "pitch", "tune" },
+        { "velocitytofilter", "velfilter" }, { "veltofilter", "velfilter" }, { "res", "resonance" }, { "q", "resonance" },
+        { "volume", "level" }, { "gain", "level" }, { "chokegroup", "choke" }, { "filter", "cutoff" }, { "release", "decay" } };
+    if (smp::controlNames().contains (c))
+        return c;
+    if (auto it = aliases.find (c); it != aliases.end())
+        return it->second;
+    return {};
+}
+
+DrumSampler* drumSamplerOn (Track& t, const var& key, std::shared_ptr<PluginSlot>& slot, String& error)
+{
+    if (! key.isVoid() && key.toString().isNotEmpty())
+    {
+        slot = findPluginOn (t, key, error);
+        if (slot == nullptr)
+            return nullptr;
+        if (auto* d = dynamic_cast<DrumSampler*> (slot->instance.get()))
+            return d;
+        error = slot->getName() + " on " + quoted (t.name) + " isn't a Drum Sampler.";
+        return nullptr;
+    }
+    for (auto& p : t.plugins)
+        if (auto* d = dynamic_cast<DrumSampler*> (p->instance.get()))
+        {
+            slot = p;
+            return d;
+        }
+    error = quoted (t.name) + " has no Drum Sampler. Add one first: edit_session, add_plugin \"Drum Sampler\" (on a MIDI track).";
+    return nullptr;
+}
+} // namespace
+
+var Tools::describeDrumSampler (const DrumSampler& dconst) const
+{
+    auto& d = const_cast<DrumSampler&> (dconst);
+    var o = obj();
+    set (o, "kit", d.currentKit.isNotEmpty() ? var (d.currentKit) : var ("(its own: no saved kit loaded since)"));
+    if (auto* level = d.state.getParameter ("level"))
+        set (o, "output_level", currentText (*level));
+    Array<var> list;
+    for (int i = 0; i < smp::kNumPads; ++i)
+    {
+        const auto& p = smp::pads()[(size_t) i];
+        var po = obj();
+        set (po, "pad", i + 1);
+        set (po, "label", p.label);
+        set (po, "note", p.note);
+        set (po, "note_name", smp::noteName (p.note));
+        if (String (p.drum).isNotEmpty())
+            set (po, "drum", p.drum);   // its name in the note notation's drum grids
+        const auto sample = d.sampleOn (i);
+        const auto file = d.fileOn (i);
+        if (file == File())
+        {
+            set (po, "sample", var());
+            list.add (po);
+            continue;
+        }
+        set (po, "sample", file.getFileName());
+        if (sample != nullptr)
+        {
+            set (po, "seconds", rounded (sample->seconds(), 0.001));
+            set (po, "channels", sample->audio.getNumChannels());
+        }
+        else
+            set (po, "missing", "the file isn't there (not pulled yet, or moved): the pad is silent");
+        var controls = obj();
+        for (auto& c : smp::controlNames())
+            if (auto* param = d.state.getParameter (smp::paramId (i, c)))
+                set (controls, c.toRawUTF8(), currentText (*param));
+        set (po, "controls", controls);
+        list.add (po);
+    }
+    set (o, "pads", list);
+    set (o, "limits", "a pad takes a sample up to " + String (roundToInt (smp::kPadLimits.maxSeconds)) + " seconds or "
+                      + String (smp::kPadLimits.maxBytes / 1000000) + " MB");
+    return o;
+}
+
+var Tools::drumSampler (const var& args, String& status)
+{
+    auto t = findTrack (args.getProperty ("track", {}));
+    if (t == nullptr)
+        return toolText ("No track called \"" + args.getProperty ("track", {}).toString() + "\". describe_session lists them.", true);
+    const auto action = args.getProperty ("action", {}).toString().trim().toLowerCase();
+
+    if (action == "list_kits")
+    {
+        Array<var> list;
+        for (auto& k : DrumSampler::kits())
+        {
+            var ko = obj();
+            set (ko, "name", k.name);
+            set (ko, "kind", k.starter ? "starter (Lathe's own Drums, rendered)" : "saved");
+            list.add (ko);
+        }
+        var o = obj();
+        set (o, "kits", list);
+        return toolText (JSON::toString (o, true, 4));
+    }
+
+    String error;
+    std::shared_ptr<PluginSlot> slot;
+    auto* d = drumSamplerOn (*t, args.getProperty ("plugin", {}), slot, error);
+    if (d == nullptr)
+        return toolText (error, true);
+
+    auto needPad = [&] (const char* key, int& pad)
+    {
+        if (! args.hasProperty (key))
+        {
+            error = String ("Say which pad (\"") + key + "\": 1 to 16, a drum name like \"kick\" or a note like \"C1\").";
+            return false;
+        }
+        pad = padFrom (args[key], error);
+        return pad >= 0;
+    };
+    auto padName = [] (int pad) { return String (smp::pads()[(size_t) pad].label) + " (pad " + String (pad + 1) + ", " + smp::noteName (smp::pads()[(size_t) pad].note) + ")"; };
+    // Every change is one undo step, labelled as the assistant's.
+    auto finish = [&] (const String& label)
+    {
+        d->edited (label);
+        edit.touched();
+        edit.labelNextStep (label, true);
+        edit.commitUndoStep();
+        status = "AI assistant: " + label;
+    };
+
+    if (action == "load_sample")
+    {
+        int pad = -1;
+        if (! needPad ("pad", pad))
+            return toolText (error, true);
+        const auto path = args.getProperty ("path", {}).toString().trim();
+        if (path.isEmpty() || ! File::isAbsolutePath (path))
+            return toolText ("Give \"path\": the sample's full path (WAV, AIFF, FLAC, MP3 or Ogg, up to "
+                             + String (roundToInt (smp::kPadLimits.maxSeconds)) + " seconds).", true);
+        const File file (path);
+        edit.commitUndoStep();   // what was done before this call stays a step of its own
+        if (auto why = d->loadPad (pad, file); why.isNotEmpty())
+            return toolText ("Nothing was changed. " + why, true);
+        finish ("Drum Sampler: " + file.getFileName() + " on " + String (smp::pads()[(size_t) pad].label));
+        const auto s = d->sampleOn (pad);
+        return toolText (file.getFileName() + " is on " + padName (pad) + ": " + smp::lengthText (s != nullptr ? s->seconds() : 0.0)
+                         + ". It was copied into the project's Audio folder, so it saves and shares with the song. "
+                           "Notes " + String (smp::pads()[(size_t) pad].note) + " play it. One undo step in Lathe.");
+    }
+
+    if (action == "clear_pad")
+    {
+        int pad = -1;
+        if (! needPad ("pad", pad))
+            return toolText (error, true);
+        if (d->fileOn (pad) == File())
+            return toolText (padName (pad) + " is already empty.");
+        edit.commitUndoStep();
+        d->clearPad (pad);
+        finish ("Drum Sampler: cleared " + String (smp::pads()[(size_t) pad].label));
+        return toolText ("Cleared " + padName (pad) + ". One undo step in Lathe.");
+    }
+
+    if (action == "copy_pad")
+    {
+        int from = -1, to = -1;
+        if (! needPad ("pad", from) || ! needPad ("to", to))
+            return toolText (error, true);
+        if (from == to)
+            return toolText ("\"pad\" and \"to\" are the same pad.", true);
+        edit.commitUndoStep();
+        d->copyPad (from, to);
+        finish ("Drum Sampler: copied " + String (smp::pads()[(size_t) from].label) + " to " + smp::pads()[(size_t) to].label);
+        return toolText ("Copied " + padName (from) + " (sample and controls) onto " + padName (to) + ". One undo step in Lathe.");
+    }
+
+    if (action == "set_pad")
+    {
+        int pad = -1;
+        if (! needPad ("pad", pad))
+            return toolText (error, true);
+        auto* controls = args.getProperty ("controls", {}).getDynamicObject();
+        if (controls == nullptr || controls->getProperties().isEmpty())
+            return toolText ("Give \"controls\": an object of control -> value, e.g. {\"tune\": -2, \"decay\": \"300 ms\", \"choke\": 1}. "
+                             "Controls: " + smp::controlNames().joinIntoString (", ") + ".", true);
+        // Work out every value first, so a mistake in one changes nothing.
+        struct Planned { AudioProcessorParameter* param; float value; String note; };
+        std::vector<Planned> plan;
+        for (auto& prop : controls->getProperties())
+        {
+            const auto name = controlFrom (prop.name.toString());
+            auto* param = name.isNotEmpty() ? d->state.getParameter (smp::paramId (pad, name)) : nullptr;
+            if (param == nullptr)
+                return toolText ("Nothing was changed. " + quoted (prop.name.toString()) + " isn't a pad control. They are: "
+                                 + smp::controlNames().joinIntoString (", ") + ".", true);
+            const auto& v = prop.value;
+            const auto text = v.toString().trim().toLowerCase();
+            std::optional<float> value;
+            String why, note;
+            if (name == "decay" && (text == "full" || text == "off"))
+                value = 1.0f;
+            else if (name == "cutoff" && (text == "open" || text == "off"))
+                value = 1.0f;
+            else if (name == "choke" && (v.isInt() || v.isInt64() || v.isDouble() || text.containsOnly ("0123456789") || text == "off" || text == "none"))
+            {
+                const int g = text == "off" || text == "none" ? 0 : (v.isString() ? text.getIntValue() : (int) v);
+                if (g < 0 || g > 8)
+                    return toolText ("Nothing was changed. Choke groups are 1 to 8, or 0 / \"off\" for none.", true);
+                value = param->convertTo0to1 ((float) g);
+            }
+            else if (name == "mode" && (text == "oneshot" || text == "one shot" || text == "trigger"))
+                value = 0.0f;
+            else
+                value = parseValue (*param, v, why, note);
+            if (! value.has_value())
+                return toolText ("Nothing was changed. " + name + ": " + why, true);
+            plan.push_back ({ param, *value, note });
+        }
+        edit.commitUndoStep();
+        StringArray done;
+        for (auto& step : plan)
+        {
+            auto& p = *step.param;
+            const auto before = currentText (p);
+            const auto target = Edit::parameterTarget (*slot, p);
+            const bool wasAutomated = edit.isAutomated (*t, target);
+            p.setValueNotifyingHost (step.value);   // no gesture: the whole call is one undo step
+            if (wasAutomated)
+                edit.overrideAutomation (*t, target);
+            String line = p.getName (64).trim() + ": " + before + " -> " + currentText (p);
+            if (step.note.isNotEmpty())
+                line << " (" << step.note << ")";
+            if (wasAutomated)
+                line << " (it has an automation lane: that's overridden now, so this value plays)";
+            done.add (line);
+        }
+        finish ("Drum Sampler: " + String (smp::pads()[(size_t) pad].label) + " " + (done.size() == 1 ? done[0].upToFirstOccurrenceOf (":", false, false).fromFirstOccurrenceOf (" ", false, false) : String ("controls")));
+        String text = "Changed " + padName (pad) + ". One undo step in Lathe.\n";
+        for (auto& line : done)
+            text << "- " << line << "\n";
+        return toolText (text);
+    }
+
+    if (action == "save_kit")
+    {
+        const auto name = args.getProperty ("name", {}).toString().trim();
+        if (name.isEmpty())
+            return toolText ("Give the kit a \"name\".", true);
+        File saved;
+        if (auto why = d->saveKit (name, saved); why.isNotEmpty())
+            return toolText (why, true);
+        status = "AI assistant: saved the Drum Sampler kit " + saved.getFileNameWithoutExtension();
+        return toolText ("Saved every pad (samples and controls) as the kit " + quoted (saved.getFileNameWithoutExtension())
+                         + " in Lathe's Kits folder. load_kit with that name puts it on any Drum Sampler.");
+    }
+
+    if (action == "load_kit")
+    {
+        const auto name = args.getProperty ("name", {}).toString().trim();
+        if (name.isEmpty())
+            return toolText ("Give the kit's \"name\" (list_kits lists them).", true);
+        edit.commitUndoStep();
+        const auto why = d->loadKit (name);
+        if (why.isNotEmpty() && ! why.startsWith ("Loaded"))
+        {
+            edit.discardUncommitted();
+            return toolText (why, true);
+        }
+        finish ("Drum Sampler: " + d->currentKit + " kit");
+        StringArray filled;
+        for (int i = 0; i < smp::kNumPads; ++i)
+            if (d->fileOn (i) != File())
+                filled.add (smp::pads()[(size_t) i].label);
+        return toolText ("Loaded the kit " + quoted (d->currentKit) + " on " + quoted (t->name) + ": " + filled.joinIntoString (", ")
+                         + ". Its samples were copied into the project's Audio folder. One undo step in Lathe."
+                         + (why.isNotEmpty() ? "\n" + why : String()));
+    }
+
+    return toolText ("\"action\" is one of load_sample, clear_pad, set_pad, copy_pad, load_kit, save_kit or list_kits.", true);
 }
 
 } // namespace lathe::assistant

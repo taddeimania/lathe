@@ -651,6 +651,41 @@ var toolDefinitions()
                          false));
     }
 
+    {
+        auto any = [] (const char* description)
+        {
+            return object ({ { "type", var (Array<var> { "string", "integer" }) }, { "description", description } });
+        };
+        tools.add (tool ("drum_sampler", "Load samples and kits on a Drum Sampler",
+                         "Lathe's Drum Sampler (a built-in instrument; add it with edit_session add_plugin \"Drum Sampler\" on a MIDI "
+                         "track) has 16 pads, one sample each, on Lathe's drum notes: Kick C1 (36), Snare D1 (38), Rim 37, Clap 39, "
+                         "Closed hat 42, Pedal hat 44, Open hat 46, Tambourine 54, Low/Mid/High tom 41/45/48, Cowbell 56, Crash 49, "
+                         "Ride 51, Kick 2 35 and Snare 2 40, so write_notes' drum grids (kick, snare, hat...) play it as they play Drums. "
+                         "Actions: load_sample (pad, path: a WAV, AIFF, FLAC, MP3 or Ogg file up to 30 seconds or 25 MB; Lathe copies it "
+                         "into the project so it saves and shares with the song), clear_pad (pad), set_pad (pad, controls), copy_pad "
+                         "(pad, to: its sample and controls), load_kit (name: replaces every pad), save_kit (name: every pad's sample "
+                         "and controls, into Lathe's Kits folder) and list_kits (the starter kits Simple 909 and Simple 808, rendered "
+                         "from Lathe's own Drums, and saved ones). Each change is one undo step. describe_track shows every pad: its "
+                         "note, sample, length and controls.",
+                         schema ({ { "track", prop ("string", "The MIDI track with the Drum Sampler: name or id") },
+                                   { "action", prop ("string", "load_sample, clear_pad, set_pad, copy_pad, load_kit, save_kit or list_kits") },
+                                   { "plugin", any ("Which Drum Sampler, if the track has more than one: its name or 1-based position. Default: the first") },
+                                   { "pad", any ("The pad: 1 to 16, a drum name (kick, snare, rim, clap, hat, phat, ohat, tamb, ltom, mtom, "
+                                                 "htom, cowbell, crash, ride, \"Kick 2\", \"Snare 2\") or its note (36, \"C1\")") },
+                                   { "to", any ("copy_pad: the pad to copy onto") },
+                                   { "path", prop ("string", "load_sample: the sample's full path") },
+                                   { "name", prop ("string", "load_kit, save_kit: the kit's name") },
+                                   { "controls", object ({ { "type", "object" }, { "description",
+                                       "set_pad: control -> value. tune (semitones, -24 to 24), cents (-100 to 100), start and end (where "
+                                       "in the sample, 0 to 1 or \"25%\"), attack (ms), decay (ms or \"full\": the whole sample), mode "
+                                       "(\"one-shot\" or \"gate\": stops when the note ends), cutoff (Hz, \"2 kHz\" or \"open\"), "
+                                       "resonance and velfilter (0 to 1 or \"40%\": softer notes darker), level (dB, -36 to +12), pan "
+                                       "(-1 left to 1 right), reverse (true/false), choke (a group 1 to 8 whose pads cut each other "
+                                       "off, or 0 for none: the hats are in group 1)" } }) } },
+                                 { "track", "action" }),
+                         false));
+    }
+
     tools.add (tool ("measure_performance", "Measure CPU use",
                      "Plays part of the project for real and times every audio block, the way a CPU meter does: mean, "
                      "99th-percentile and peak load (share of each block's deadline; over 100% is a dropout), blocks that "
