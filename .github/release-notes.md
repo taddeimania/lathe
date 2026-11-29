@@ -3,6 +3,13 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.18.4
+
+- **A new invite password when the first one expired.** The temporary password in a Lathe Cloud invite
+  only lasts a few days. If yours has run out, the sign-in window now says so and shows **Send Me a New
+  One**, which emails a fresh temporary password to that address. Type it in, sign in, and choose your own
+  password as usual. It only works for an account that hasn't signed in yet, and only a few times a day.
+
 ## New in 0.18.3
 
 - **Pick a MIDI input channel.** A MIDI track used to hear all 16 channels of its MIDI input. Beside its
