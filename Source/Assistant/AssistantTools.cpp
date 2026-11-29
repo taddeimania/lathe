@@ -7,6 +7,7 @@
 #include "AssistantShared.h"
 #include "../Devices/Device.h"
 #include "../Devices/Sampler.h"
+#include "../Model/DrumGrid.h"
 #include "../Devices/Master/Loudness.h"
 #include "MixAnalysis.h"
 #include "../Compare/Compare.h"
@@ -124,6 +125,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return setPluginParams (args, status);
     if (name == "drum_sampler")
         return drumSampler (args, status);
+    if (name == "drum_pattern")
+        return drumPattern (args, status);
 
     return toolText ("Unknown tool: " + name, true);
 }
@@ -449,6 +452,10 @@ var Tools::describeTrack (const Track& t) const
         set (o, "midi_channel", t.midiChannel);
         set (o, "midi_input_channel", t.midiInputChannel > 0 ? var (t.midiInputChannel) : var ("all"));
         set (o, "midi_output", t.midiOutput.isNotEmpty() ? t.midiOutput : String ("none"));
+        // Which editor its clips open in (drum_pattern set_view changes it).
+        set (o, "note_editor", t.effectiveNoteView() == NoteView::drums ? "drum_sequencer" : "piano_roll");
+        if (! t.mutedPitches.empty() || ! t.soloPitches.empty())
+            set (o, "lanes_muted_while_editing", true);
     }
 
     Array<var> sends;
@@ -682,6 +689,12 @@ var Tools::getNotes (const var& args) const
              << " BPM), " << (int) list.size() << (list.size() == 1 ? " note" : " notes")
              << ". Lines loop to fill the bars. write_notes from_bar " << barText (rangeFrom) << ", to_bar "
              << barText (rangeTo) << " with this pattern gives the same notes.\n";
+        int byChance = 0;
+        for (auto& r : rows)
+            byChance += r.beat >= rangeFrom - 1.0e-9 && r.beat < rangeTo - 1.0e-9 && r.n->chance < 1.0f ? 1 : 0;
+        if (byChance > 0)
+            text << "# " << byChance << (byChance == 1 ? " note plays" : " notes play") << " by chance, which this notation doesn't show: "
+                 "drum_pattern (or format list) shows them. Written back as a pattern, they'd play every time.\n";
         if (list.empty())
             text << "# No notes in these bars.";
         else
@@ -701,6 +714,8 @@ var Tools::getNotes (const var& args) const
         set (n, "start_beat", rounded (r.beat));
         set (n, "length_beats", rounded (r.n->length));
         set (n, "velocity", jlimit (1, 127, roundToInt (r.n->velocity * 127.0f)));
+        if (r.n->chance < 1.0f)
+            set (n, "chance", roundToInt (r.n->chance * 100.0f));   // % of the times it comes round
         set (n, "clip", r.clip);
         notes.add (n);
     }
@@ -814,7 +829,10 @@ var Tools::writeNotes (const var& args, String& status)
             const int velocity = (int) v.getProperty ("velocity", 100);
             if (velocity < 1 || velocity > 127)
                 return toolText (where + "velocity must be 1-127.", true);
-            notes.push_back ({ pitch, start - from, length, (float) velocity / 127.0f });
+            const double chance = (double) v.getProperty ("chance", 100.0);
+            if (! (chance >= 1.0 && chance <= 100.0))
+                return toolText (where + "chance must be 1-100 (% of the times it plays).", true);
+            notes.push_back ({ pitch, start - from, length, (float) velocity / 127.0f, (float) (chance / 100.0) });
         }
     }
 
@@ -1108,7 +1126,7 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         return true;
     };
 
-    if (tool == "write_notes" || tool == "set_plugin_params" || tool == "drum_sampler")
+    if (tool == "write_notes" || tool == "set_plugin_params" || tool == "drum_sampler" || tool == "drum_pattern")
         return add (args.getProperty ("track", {}));
     if (tool == "import_midi")
         return args.hasProperty ("track") && ! args["track"].isVoid() && add (args["track"]);   // new tracks: song-wide
@@ -4075,6 +4093,369 @@ var Tools::drumSampler (const var& args, String& status)
     }
 
     return toolText ("\"action\" is one of load_sample, clear_pad, set_pad, copy_pad, load_kit, save_kit or list_kits.", true);
+}
+
+
+//==============================================================================
+// The Drum Sequencer: a MIDI clip's drum part as a step grid, one lane per drum (a Drum
+// Sampler's pads when the track has one), and which editor the track's clips open in.
+
+var Tools::drumPattern (const var& args, String& status)
+{
+    auto t = findTrack (args.getProperty ("track", {}));
+    if (t == nullptr)
+        return toolText ("No track called \"" + args.getProperty ("track", {}).toString() + "\". describe_session lists them.", true);
+    if (! t->isMidi())
+        return toolText (quoted (t->name) + " is " + Edit::trackKindToString (t->kind) + " track; only MIDI tracks have drum parts.", true);
+    const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
+
+    auto viewName = [] (NoteView v) { return String (v == NoteView::drums ? "drum_sequencer" : "piano_roll"); };
+
+    if (action == "set_view")
+    {
+        const auto v = args.getProperty ("view", {}).toString().trim().toLowerCase().replaceCharacter (' ', '_');
+        NoteView view;
+        if (v == "drum_sequencer" || v == "drums")      view = NoteView::drums;
+        else if (v == "piano_roll" || v == "piano")     view = NoteView::pianoRoll;
+        else if (v == "auto" || v == "automatic")       view = NoteView::automatic;
+        else
+            return toolText ("\"view\" is drum_sequencer, piano_roll or auto (the Drum Sequencer on a Drum Sampler's track, else the piano roll).", true);
+        t->noteView = view;
+        edit.markDirty();
+        edit.sendChangeMessage();   // an editor open on the track switches over
+        status = "AI assistant: " + quoted (t->name) + " opens in the " + (t->effectiveNoteView() == NoteView::drums ? "Drum Sequencer" : "piano roll");
+        return toolText (quoted (t->name) + "'s clips now open in the " + (t->effectiveNoteView() == NoteView::drums ? "Drum Sequencer" : "piano roll")
+                         + ". It's saved with the song (a view, so not an undo step).");
+    }
+
+    // The lanes: a Drum Sampler's pads (named after their samples), else Lathe's drum notes.
+    devices::DrumSampler* sampler = nullptr;
+    if (auto* slot = t->drumSamplerSlot())
+        sampler = dynamic_cast<devices::DrumSampler*> (slot->instance.get());
+    std::array<String, 16> sampleNames;
+    if (sampler != nullptr)
+        for (int i = 0; i < smp::kNumPads; ++i)
+            if (sampler->fileOn (i) != File())
+                sampleNames[(size_t) i] = sampler->fileOn (i).getFileNameWithoutExtension();
+
+    // The clip: by id, or the one a bar is in, or the track's only MIDI clip.
+    Clip* clip = nullptr;
+    StringArray clipList;
+    int midiClips = 0;
+    for (auto& c : t->clips)
+        if (c.kind == ClipKind::midi)
+        {
+            ++midiClips;
+            clipList.add (String (c.id) + " (bars " + barText (c.start) + " to " + barText (c.end()) + ")");
+        }
+    if (args.hasProperty ("clip") && ! args["clip"].isVoid())
+    {
+        clip = t->findClip ((int) args["clip"]);
+        if (clip == nullptr || clip->kind != ClipKind::midi)
+            return toolText (quoted (t->name) + " has no MIDI clip " + args["clip"].toString() + ". Its clips: " + clipList.joinIntoString (", ") + ".", true);
+    }
+    else if (args.hasProperty ("bar"))
+    {
+        const double beat = toBeats ((double) args["bar"]);
+        for (auto& c : t->clips)
+            if (c.kind == ClipKind::midi && beat >= c.start - 1.0e-9 && beat < c.end() - 1.0e-9)
+                clip = &c;
+        if (clip == nullptr)
+            return toolText ("No MIDI clip on " + quoted (t->name) + " at bar " + args["bar"].toString() + ". Its clips: "
+                             + (clipList.isEmpty() ? String ("none") : clipList.joinIntoString (", ")) + ".", true);
+    }
+    else if (midiClips == 1)
+    {
+        for (auto& c : t->clips)
+            if (c.kind == ClipKind::midi)
+                clip = &c;
+    }
+    else
+        return toolText (midiClips == 0 ? quoted (t->name) + " has no MIDI clips. write_notes makes one (its drum grids are the same notes)."
+                                        : "Say which clip (\"clip\": its id, or \"bar\": a bar it's in). " + quoted (t->name) + "'s MIDI clips: "
+                                              + clipList.joinIntoString (", ") + ".", true);
+
+    const auto resolutionName = args.getProperty ("resolution", "1/16").toString();
+    const double step = drumgrid::stepFromName (resolutionName);
+    if (step <= 0.0)
+        return toolText ("\"resolution\" is 1/4, 1/8, 1/16 (the default), 1/32, 1/8T or 1/16T.", true);
+    auto lanes = drumgrid::lanes (clip->notes, sampler != nullptr ? &sampleNames : nullptr);
+    const int steps = drumgrid::numSteps (clip->length, step);
+
+    auto laneKeyHelp = [&]
+    {
+        StringArray names;
+        for (auto& l : lanes)
+            names.add (l.pad >= 0 ? String (l.pad + 1) + " " + l.name + (l.sample.isNotEmpty() ? " (" + l.sample + ")" : String())
+                                  : l.drum.isNotEmpty() ? l.drum : l.name);
+        return "The lanes: " + names.joinIntoString (", ") + ". A lane is also its note (\"C1\", 36).";
+    };
+    auto findLanes = [&] (const var& list, std::vector<int>& out, String& error)
+    {
+        if (list.isVoid())
+            return true;
+        auto* arr = list.getArray();
+        if (arr == nullptr)
+        {
+            error = "Give the lanes as a list, e.g. [\"hat\", \"ohat\"].";
+            return false;
+        }
+        for (auto& key : *arr)
+        {
+            const int i = drumgrid::findLane (lanes, key);
+            if (i < 0)
+            {
+                error = "No lane " + quoted (key.toString()) + ". " + laneKeyHelp();
+                return false;
+            }
+            out.push_back (i);
+        }
+        return true;
+    };
+
+    // A lane's steps, a space between beats and | between bars (as the notation reads them).
+    const double perBar = edit.beatsPerBar();
+    auto spaced = [&] (const String& text)
+    {
+        String out;
+        for (int k = 0; k < text.length(); ++k)
+        {
+            const double beat = k * step;
+            if (k > 0 && std::abs (std::remainder (clip->start + beat, perBar)) < 1.0e-6)
+                out << " | ";
+            else if (k > 0 && std::abs (std::remainder (beat, 1.0)) < 1.0e-6)
+                out << " ";
+            out << text[k];
+        }
+        return out;
+    };
+    auto laneSteps = [&] (int pitch) { return spaced (drumgrid::laneText (clip->notes, pitch, steps, step)); };
+    auto describe = [&]
+    {
+        var o = obj();
+        set (o, "track", t->name);
+        set (o, "clip", clip->id);
+        set (o, "bars", barText (clip->start) + " to " + barText (clip->end()));
+        set (o, "resolution", drumgrid::stepName (step));
+        set (o, "steps", steps);
+        set (o, "note_editor", viewName (t->effectiveNoteView()));
+        set (o, "lanes_from", sampler != nullptr ? "the Drum Sampler's pads" : "Lathe's drum notes (no Drum Sampler on the track)");
+        Array<var> list;
+        StringArray quiet;
+        for (auto& l : lanes)
+        {
+            bool hits = false;
+            for (auto& n : clip->notes)
+                hits = hits || (n.pitch == l.pitch && n.start < clip->length);
+            if (! hits && (l.pad < 0 || l.empty))
+            {
+                quiet.add (l.pad >= 0 ? String (l.pad + 1) + " " + l.name : l.drum.isNotEmpty() ? l.drum : l.name);
+                continue;
+            }
+            var lo = obj();
+            set (lo, "lane", l.name);
+            if (l.pad >= 0)
+                set (lo, "pad", l.pad + 1);
+            if (l.drum.isNotEmpty())
+                set (lo, "drum", l.drum);
+            set (lo, "note", smp::noteName (l.pitch) + " (" + String (l.pitch) + ")");
+            if (l.sample.isNotEmpty())
+                set (lo, "sample", l.sample);
+            if (! t->pitchPlays (l.pitch))
+                set (lo, "silent", t->mutedPitches.count (l.pitch) ? "muted while editing" : "another lane is soloed");
+            set (lo, "steps", laneSteps (l.pitch));
+            if (auto loop = clip->laneLoops.find (l.pitch); loop != clip->laneLoops.end())
+                set (lo, "length", roundToInt (loop->second / step));   // its own: the first steps repeat
+            bool chancy = false;
+            for (auto& n : clip->notes)
+                chancy = chancy || (n.pitch == l.pitch && n.start < clip->length && n.chance < 1.0f);
+            if (chancy)
+                set (lo, "chance", spaced (drumgrid::chanceText (clip->notes, l.pitch, steps, step)));
+            list.add (lo);
+        }
+        set (o, "lanes", list);
+        if (! quiet.isEmpty())
+            set (o, (sampler != nullptr ? "empty_pads" : "unused_lanes"), quiet.joinIntoString (", "));
+        Array<var> off;
+        for (auto& n : clip->notes)
+            if (n.start < clip->length && ! drumgrid::onGrid (n, step))
+            {
+                var no = obj();
+                set (no, "note", smp::noteName (n.pitch) + " (" + String (n.pitch) + ")");
+                set (no, "start_bar", rounded (toBar (clip->start + n.start)));
+                set (no, "length_beats", rounded (n.length));
+                set (no, "velocity", jlimit (1, 127, roundToInt (n.velocity * 127.0f)));
+                off.add (no);
+            }
+        if (! off.isEmpty())
+            set (o, "off_grid", off);   // shown in the steps where they start; set keeps them unless their lane is written
+        set (o, "key", ". rest, x hit (100), X accent (120), o ghost (45), 1-9 velocity 14 to 127; a space between beats, | between bars. "
+                       "chance (only on lanes with hits that play by chance): x always, 1-9 10% to 90% of the times round");
+        return o;
+    };
+
+    if (action == "get")
+        return toolText (JSON::toString (describe(), true, 4));
+
+    if (action == "randomize")
+    {
+        std::vector<int> which;
+        String error;
+        if (! findLanes (args.getProperty ("lanes", {}), which, error))
+            return toolText (error, true);
+        if (which.empty())
+            return toolText ("Give \"lanes\": the lanes to roll, e.g. [\"hat\", \"kick\"]. " + laneKeyHelp(), true);
+        const auto d = args.getProperty ("density", "medium").toString().trim().toLowerCase();
+        if (d != "sparse" && d != "medium" && d != "busy")
+            return toolText ("\"density\" is sparse, medium (the default) or busy.", true);
+        const auto density = d == "sparse" ? drumgrid::Density::sparse : d == "busy" ? drumgrid::Density::busy : drumgrid::Density::medium;
+        Random dice;
+        if (args.hasProperty ("seed"))
+            dice.setSeed ((int64) args["seed"]);
+        else
+            dice.setSeedRandomly();
+        auto notes = clip->notes;
+        StringArray rolled;
+        for (int i : which)
+        {
+            const auto& l = lanes[(size_t) i];
+            int n = drumgrid::randomize (notes, l.pitch, l.drum, step, clip->length, perBar, density, dice);
+            if (auto loop = clip->laneLoops.find (l.pitch); loop != clip->laneLoops.end())
+            {
+                drumgrid::applyLoop (notes, l.pitch, loop->second, clip->length);   // its own length: the first pass repeats
+                n = 0;
+                for (auto& note : notes)
+                    n += note.pitch == l.pitch && note.start < clip->length ? 1 : 0;
+            }
+            rolled.add (l.name + " (" + String (n) + (n == 1 ? " hit)" : " hits)"));
+        }
+        edit.commitUndoStep();
+        edit.beginClipEdit();
+        clip->notes = notes;
+        edit.changed();
+        const auto label = "Drum pattern: rolled " + rolled.joinIntoString (", ") + " on " + quoted (t->name);
+        edit.labelNextStep (label, true);
+        edit.commitUndoStep();
+        status = "AI assistant: " + label;
+        return toolText ("Rolled new parts (" + d + "): " + rolled.joinIntoString (", ") + ". One undo step in Lathe. The part now:\n"
+                         + JSON::toString (describe(), true, 4));
+    }
+
+    if (action == "mute")
+    {
+        std::vector<int> muted, soloed;
+        String error;
+        if (! findLanes (args.getProperty ("mute", {}), muted, error) || ! findLanes (args.getProperty ("solo", {}), soloed, error))
+            return toolText (error, true);
+        t->mutedPitches.clear();
+        t->soloPitches.clear();
+        for (int i : muted)  t->mutedPitches.insert (lanes[(size_t) i].pitch);
+        for (int i : soloed) t->soloPitches.insert (lanes[(size_t) i].pitch);
+        edit.needsRebuild = true;
+        edit.sendChangeMessage();
+        status = "AI assistant: lanes muted on " + quoted (t->name);
+        return toolText (muted.empty() && soloed.empty()
+                             ? "Every lane on " + quoted (t->name) + " plays again."
+                             : "Done: " + String ((int) muted.size()) + " lane(s) muted and " + String ((int) soloed.size()) + " soloed on "
+                                   + quoted (t->name) + ". It's for listening while editing: not saved, not an undo step, and it ends when the "
+                                     "person closes the clip editor (or call mute with empty lists).");
+    }
+
+    if (action == "set")
+    {
+        auto* given = args.getProperty ("lanes", {}).getDynamicObject();
+        auto* chances = args.getProperty ("chance", {}).getDynamicObject();
+        auto* lengths = args.getProperty ("lengths", {}).getDynamicObject();
+        auto none_ = [] (DynamicObject* o) { return o == nullptr || o->getProperties().isEmpty(); };
+        if (none_ (given) && none_ (chances) && none_ (lengths))
+            return toolText ("Give \"lanes\": lane -> steps, e.g. {\"kick\": \"x... x... x... x...\", \"snare\": \"....x.......x...\"} "
+                             "(and/or \"chance\" or \"lengths\"). Steps loop to fill the clip; \"....\" clears a lane. " + laneKeyHelp(), true);
+        if (none_ (given))
+            given = nullptr;
+        // Check everything first, so a mistake changes nothing.
+        Clip work = *clip;
+        auto& notes = work.notes;
+        // A lane's own length (steps at this resolution; "clip" or 0: the whole clip). Its first
+        // steps then repeat through the clip.
+        StringArray lengthNotes;
+        if (lengths != nullptr)
+            for (auto& p : lengths->getProperties())
+            {
+                const int i = drumgrid::findLane (lanes, p.name.toString());
+                if (i < 0)
+                    return toolText ("No lane " + quoted (p.name.toString()) + ". " + laneKeyHelp() + " Nothing was changed.", true);
+                const auto& l = lanes[(size_t) i];
+                const auto v = p.value.toString().trim().toLowerCase();
+                const int n = v == "clip" || v == "whole" ? 0 : v.getIntValue();
+                if (! (v == "clip" || v == "whole" || v.containsOnly ("0123456789")) || n < 0 || n > 256)
+                    return toolText (l.name + ": a length is a number of steps (1 to 256) or \"clip\". Nothing was changed.", true);
+                if (n == 0 || n >= steps)
+                    work.laneLoops.erase (l.pitch);
+                else
+                    work.laneLoops[l.pitch] = n * step;
+                lengthNotes.add (l.name + (n == 0 || n >= steps ? String (" runs the whole clip") : " repeats every " + String (n) + " steps"));
+            }
+        StringArray written;
+        static const NamedValueSet none;
+        for (auto& p : given != nullptr ? given->getProperties() : none)
+        {
+            const int i = drumgrid::findLane (lanes, p.name.toString());
+            if (i < 0)
+                return toolText ("No lane " + quoted (p.name.toString()) + ". " + laneKeyHelp() + " Nothing was changed.", true);
+            const auto r = drumgrid::writeLane (notes, lanes[(size_t) i].pitch, p.value.toString(), step, clip->length);
+            if (r.failed())
+                return toolText (lanes[(size_t) i].name + ": " + r.getErrorMessage() + " Nothing was changed.", true);
+            written.add (lanes[(size_t) i].name);
+        }
+        // Chances: lane -> a percentage for all its hits, or per step (x always, 1-9 10% to 90%).
+        if (chances != nullptr)
+            for (auto& p : chances->getProperties())
+            {
+                const int i = drumgrid::findLane (lanes, p.name.toString());
+                if (i < 0)
+                    return toolText ("No lane " + quoted (p.name.toString()) + ". " + laneKeyHelp() + " Nothing was changed.", true);
+                const auto& l = lanes[(size_t) i];
+                const auto text = p.value.toString().trim();
+                if (p.value.isInt() || p.value.isInt64() || p.value.isDouble() || text.trimCharactersAtEnd ("%").containsOnly ("0123456789."))
+                {
+                    const double pc = text.trimCharactersAtEnd ("%").getDoubleValue();
+                    if (! (pc >= 1.0 && pc <= 100.0))
+                        return toolText (l.name + ": a chance is 1 to 100 (%). Nothing was changed.", true);
+                    drumgrid::setLaneChance (notes, l.pitch, clip->length, (float) (pc / 100.0));
+                }
+                else if (const auto r = drumgrid::writeChance (notes, l.pitch, text, step, clip->length); r.failed())
+                    return toolText (l.name + ": " + r.getErrorMessage() + " Nothing was changed.", true);
+                written.addIfNotAlreadyThere (l.name + " (chance)");
+            }
+        for (auto& [pitch, beats] : work.laneLoops)
+            drumgrid::applyLoop (notes, pitch, beats, work.length);
+        if (! lengthNotes.isEmpty())
+            written.add (lengthNotes.joinIntoString (", "));
+        if ((bool) args.getProperty ("clear_others", false) && given != nullptr)
+        {
+            std::set<int> keep;
+            for (auto& p : given->getProperties())
+                keep.insert (lanes[(size_t) drumgrid::findLane (lanes, p.name.toString())].pitch);
+            notes.erase (std::remove_if (notes.begin(), notes.end(),
+                                         [&] (const Note& n) { return keep.count (n.pitch) == 0 && n.start < clip->length; }),
+                         notes.end());
+        }
+        const int clipId = clip->id;
+        edit.commitUndoStep();   // what was done before this call stays a step of its own
+        edit.beginClipEdit();
+        clip->notes = work.notes;
+        clip->laneLoops = work.laneLoops;
+        edit.changed();
+        const auto label = "Drum pattern: " + written.joinIntoString (", ") + " on " + quoted (t->name);
+        edit.labelNextStep (label, true);
+        edit.commitUndoStep();
+        status = "AI assistant: " + label;
+        lanes = drumgrid::lanes (clip->notes, sampler != nullptr ? &sampleNames : nullptr);
+        return toolText ("Wrote " + written.joinIntoString (", ") + " in clip " + String (clipId) + " (" + drumgrid::stepName (step)
+                         + " steps). One undo step in Lathe. The part now:\n" + JSON::toString (describe(), true, 4));
+    }
+
+    return toolText ("\"action\" is get, set, randomize, mute or set_view.", true);
 }
 
 } // namespace lathe::assistant

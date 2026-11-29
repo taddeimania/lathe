@@ -17,7 +17,7 @@ Everything Lathe does, one task at a time: setting it up, recording, arranging, 
 |---|---|
 | [Arranging](arranging.md) | Tracks and clips: selecting, moving, copying, splitting and joining, the loop, track groups |
 | [Recording](recording.md) | Arming, count-in, latency, recording one track into another, recording a note generator |
-| [MIDI and the piano roll](midi.md) | Writing and editing notes, importing and exporting MIDI files |
+| [MIDI and the piano roll](midi.md) | Writing and editing notes in the piano roll and the Drum Sequencer, importing and exporting MIDI files |
 | [Instruments and effects](devices.md) | Lathe's own synths, drums and effects, your VST3 plug-ins, and the plug-in browser |
 | [Mixing](mixing.md) | The mixer, routing, sends and returns, group buses, monitor mixes and the channel EQ |
 | [Automation](automation.md) | Fades and rides: lanes that move volume, pan, mute and sends over the song |

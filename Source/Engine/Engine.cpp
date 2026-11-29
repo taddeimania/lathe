@@ -70,6 +70,10 @@ struct RenderMidi
     int64 sample = 0;
     uint8 data[3] {};
     uint8 size = 0;
+    /** A note that plays by chance: its on and off share a number (an index into
+        RenderTrack::skipped), and the on rolls whether both happen. -1: always. */
+    int32 pair = -1;
+    float chance = 1.0f;
 };
 
 struct RenderPlugin
@@ -93,6 +97,8 @@ struct RenderTrack
     TrackKind kind = TrackKind::audio;
     std::vector<RenderClip> clips;
     std::vector<RenderMidi> midiEvents;
+    std::vector<uint8> skipped;    // per chance note: this time round its on didn't play (audio thread)
+    Random chanceDice;             // rolls them (audio thread)
     std::vector<RenderPlugin> plugins;
     std::vector<RenderSend> sends;
     size_t eqAfter = 0;            // the channel EQ runs after this many of plugins (Track::eqIndex)
@@ -943,6 +949,9 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
         }
         std::sort (rt.clips.begin(), rt.clips.end(), [] (auto& a, auto& b) { return a.start < b.start; });
 
+        // Notes that play by chance roll their own dice (a fixed seed in tests).
+        rt.chanceDice.setSeed (chanceSeed.load() != 0 ? chanceSeed.load() + t->id : Random::getSystemRandom().nextInt64());
+
         // MIDI clips flattened to timestamped events
         const auto chan = (uint8) (rt.midiChannel - 1);
         for (auto& c : t->clips)
@@ -952,7 +961,7 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
 
             for (auto& n : c.notes)
             {
-                if (n.start >= c.length || n.start < 0.0)
+                if (n.start >= c.length || n.start < 0.0 || ! t->pitchPlays (n.pitch))   // a lane muted in the Drum Sequencer
                     continue;
 
                 const double endBeat = jmin (n.start + n.length, c.length);
@@ -961,6 +970,12 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
                 RenderMidi off { (int64) std::llround ((c.start + endBeat) * g->samplesPerBeat), { (uint8) (0x80 | chan), (uint8) n.pitch, 0 }, 3 };
                 if (off.sample <= on.sample)
                     off.sample = on.sample + 1;
+                if (n.chance < 1.0f)
+                {
+                    on.pair = off.pair = (int32) rt.skipped.size();
+                    on.chance = n.chance;
+                    rt.skipped.push_back (0);
+                }
                 rt.midiEvents.push_back (on);
                 rt.midiEvents.push_back (off);
             }
@@ -2671,7 +2686,18 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
             auto& ev = rt.midiEvents;
             auto it = std::lower_bound (ev.begin(), ev.end(), pos, [] (const RenderMidi& e, int64 p) { return e.sample < p; });
             for (; it != ev.end() && it->sample < pos + len; ++it)
+            {
+                if (it->pair >= 0)
+                {
+                    // A hit that plays by chance: roll on its note-on; its note-off follows suit.
+                    auto& skip = rt.skipped[(size_t) it->pair];
+                    if ((it->data[0] & 0xf0) == 0x90)
+                        skip = rt.chanceDice.nextFloat() >= it->chance ? 1 : 0;
+                    if (skip != 0)
+                        continue;
+                }
                 rt.midi.addEvent (it->data, it->size, (int) (it->sample - pos));
+            }
         }
 
         auto* take = recordingHere ? rt.midiTake : nullptr;

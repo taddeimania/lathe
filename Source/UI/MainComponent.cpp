@@ -17,6 +17,7 @@
 #include "../Cloud/Contact.h"
 #include "../Model/MidiImport.h"
 #include "../Model/StemFolder.h"
+#include "../Model/DrumGrid.h"
 
 #include <iostream>
 
@@ -235,7 +236,8 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
       arrangement (ctx),
       mixer (ctx),
       devices (ctx),
-      pianoRoll (ctx)
+      pianoRoll (ctx),
+      drumSequencer (ctx)
 {
     setWantsKeyboardFocus (true);
     divider = std::make_unique<Divider> (*this);
@@ -252,8 +254,8 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     };
     ctx.openClipEditor = [this] (int trackId, int clipId)
     {
-        pianoRoll.setClip (trackId, clipId);
-        showDetail (true);
+        auto t = edit.findTrack (trackId);
+        openNoteEditor (trackId, clipId, t != nullptr ? t->effectiveNoteView() : NoteView::pianoRoll);
     };
     ctx.showStatus = [this] (const String& m) { setStatus (m); };
     autoui::installDeviceHooks (ctx);   // automation dots and menus on Lathe's device panels
@@ -275,11 +277,25 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
             edit.touched();
         };
         sh.showStatus = [this] (const String& m) { setStatus (m); };
+        sh.showInSequencer = [this] (devices::DrumSampler& d, int pad) { showPadInSequencer (d, pad); };
     }
     ctx.openPluginBrowser = [this] { openPluginBrowser(); };
     ctx.showDevices = [this] { if (! detailShown || pianoRollShown) showDetail (false); };
 
     pianoRoll.onClose = [this] { showDetail (false); };
+    drumSequencer.onClose = [this] { showDetail (false); };
+    // The view menu in either editor: remembered for the track (saved with the song, not undone).
+    auto switchView = [this] (int trackId, int clipId, NoteView view)
+    {
+        if (auto t = edit.findTrack (trackId))
+        {
+            t->noteView = view;
+            edit.markDirty();
+            openNoteEditor (trackId, clipId, view);
+        }
+    };
+    pianoRoll.onViewChange = [this, switchView] (NoteView v)        { switchView (pianoRoll.getTrackId(), pianoRoll.getClipId(), v); };
+    drumSequencer.onViewChange = [this, switchView] (NoteView v)    { switchView (drumSequencer.getTrackId(), drumSequencer.getClipId(), v); };
     transport.onViewChange = [this] (bool m) { setMixerShown (m); };
     transport.onOpenSettings = [this] { showSettingsDialog (ctx); };
 
@@ -329,6 +345,7 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     addChildComponent (mixer);
     addAndMakeVisible (devices);
     addChildComponent (pianoRoll);
+    addChildComponent (drumSequencer);
     addAndMakeVisible (*divider);
 
     for (auto* l : { &statusLeft, &statusRight })
@@ -1474,8 +1491,18 @@ void MainComponent::refreshAll()
     devices.refresh();
     if (pianoRollShown)
     {
-        if (pianoRoll.hasClip())
-            pianoRoll.refresh();
+        // The track's editor changed (the assistant's set_view, a Drum Sampler added or taken
+        // away): open the clip in the other one.
+        const int shownTrack = drumsShown ? drumSequencer.getTrackId() : pianoRoll.getTrackId();
+        const int shownClip = drumsShown ? drumSequencer.getClipId() : pianoRoll.getClipId();
+        if (auto t = edit.findTrack (shownTrack); t != nullptr && t->findClip (shownClip) != nullptr
+                                                   && (t->effectiveNoteView() == NoteView::drums) != drumsShown)
+            openNoteEditor (shownTrack, shownClip, t->effectiveNoteView());
+        if (drumsShown ? drumSequencer.hasClip() : pianoRoll.hasClip())
+        {
+            if (drumsShown) drumSequencer.refresh();
+            else            pianoRoll.refresh();
+        }
         else
             showDetail (false);
     }
@@ -1500,7 +1527,10 @@ void MainComponent::timerCallback()
     if (mixerShown) mixer.tick();
     else            arrangement.tick();
     if (pianoRollShown)
-        pianoRoll.tick();
+    {
+        if (drumsShown) drumSequencer.tick();
+        else            pianoRoll.tick();
+    }
 
     if (++ticks % 30 == 0)
     {
@@ -1550,13 +1580,64 @@ void MainComponent::showDetail (bool roll)
 {
     pianoRollShown = roll;
     detailShown = true;
-    pianoRoll.setVisible (roll);
+    pianoRoll.setVisible (roll && ! drumsShown);
+    drumSequencer.setVisible (roll && drumsShown);
+    if (! roll || ! drumsShown)
+        drumSequencer.releaseLanes();   // lanes are muted only while you edit
     devices.setVisible (! roll);
     if (roll && detailHeight < 240)
         detailHeight = 280;
     resized();
     if (roll)
-        pianoRoll.grabKeyboardFocus();
+    {
+        if (drumsShown) drumSequencer.grabKeyboardFocus();
+        else            pianoRoll.grabKeyboardFocus();
+    }
+}
+
+void MainComponent::openNoteEditor (int trackId, int clipId, NoteView view)
+{
+    drumsShown = view == NoteView::drums;
+    if (drumsShown)
+        drumSequencer.setClip (trackId, clipId);
+    else
+        pianoRoll.setClip (trackId, clipId);
+    showDetail (true);
+}
+
+void MainComponent::showPadInSequencer (devices::DrumSampler& d, int pad)
+{
+    // The track the Drum Sampler is on, and a clip of its: the one open, else the one picked,
+    // else the one at the start marker (or the next after it), else its first.
+    std::shared_ptr<Track> track;
+    for (auto& t : edit.tracks)
+        for (auto& p : t->plugins)
+            if (p->instance.get() == &d)
+                track = t;
+    if (track == nullptr || ! isPositiveAndBelow (pad, devices::sampler::kNumPads))
+        return;
+    const Clip* clip = nullptr;
+    auto midi = [] (const Clip* c) { return c != nullptr && c->kind == ClipKind::midi ? c : nullptr; };
+    if (pianoRollShown && (drumsShown ? drumSequencer.getTrackId() : pianoRoll.getTrackId()) == track->id)
+        clip = midi (track->findClip (drumsShown ? drumSequencer.getClipId() : pianoRoll.getClipId()));
+    if (clip == nullptr && ctx.selection.clipTrackId == track->id)
+        clip = midi (track->findClip (ctx.selection.clipId));
+    for (auto& c : track->clips)
+        if (clip == nullptr && c.kind == ClipKind::midi && c.end() > edit.insertMarker + 1.0e-9)
+            clip = &c;
+    for (auto& c : track->clips)
+        if (clip == nullptr && c.kind == ClipKind::midi)
+            clip = &c;
+    if (clip == nullptr)
+    {
+        setStatus ("\"" + track->name + "\" has no MIDI clips yet: double-click its lane to make one, then its notes open in the Drum Sequencer.");
+        return;
+    }
+    if (! (pianoRollShown && drumsShown && drumSequencer.getTrackId() == track->id && drumSequencer.getClipId() == clip->id))
+        openNoteEditor (track->id, clip->id, NoteView::drums);
+    drumSequencer.focusPitch (devices::sampler::pads()[(size_t) pad].note);
+    if (auto* w = getTopLevelComponent())
+        w->toFront (true);
 }
 
 //==============================================================================
@@ -1714,12 +1795,14 @@ void MainComponent::resized()
         auto detail = r.removeFromBottom (jmin (detailHeight, jmax (90, r.getHeight() - 200)));
         devices.setBounds (detail);
         pianoRoll.setBounds (detail);
+        drumSequencer.setBounds (detail);
         divider->setBounds (r.removeFromBottom (5));
     }
     else
     {
         devices.setBounds ({});
         pianoRoll.setBounds ({});
+        drumSequencer.setBounds ({});
         divider->setBounds (r.removeFromBottom (5));
     }
 
@@ -2884,12 +2967,67 @@ void MainComponent::runDocShots (const File& outDir, const File& song, std::func
                             w->exitModalState (0);
                         }
                 me.setMixerShown (false);
-                me.detailShown = false;
-                me.detailHeight = 190;
-                me.edit.clearUndo();
-                me.edit.dirty = false;
-                me.resized();
-                done (run->ok, run->written);
+
+                // The Drum Sequencer: a beat on a Drum Sampler (the Simple 909 kit) under the song.
+                auto beat = me.edit.addTrack (TrackKind::midi, "Beat");
+                int beatClip = -1;
+                for (auto& info : devices::all())
+                    if (info.id == "drumsampler")
+                    {
+                        String error;
+                        auto slot = me.engine.makeSlot (devices::describe (info), {}, error);
+                        if (auto* ds = dynamic_cast<devices::DrumSampler*> (slot->instance.get()))
+                        {
+                            devices::loadShowcaseKit (*ds);
+                            beat->plugins.push_back (slot);
+                        }
+                    }
+                {
+                    Clip c;
+                    c.id = beatClip = me.edit.newId();
+                    c.kind = ClipKind::midi;
+                    c.name = "Beat";
+                    c.start = 0.0;
+                    c.length = 2.0 * me.edit.beatsPerBar();
+                    const std::pair<int, const char*> beatLanes[] {
+                        { 36, "x... .... x.x. .... | x... .... x... ..x." },
+                        { 38, ".... X... .... X... | .... X... .... X..o" },
+                        { 39, ".... .... .... .... | .... .... .... X..." },
+                        { 42, "x.6. x.6. x.6. x.6. | x.6. x.6. x.6. x..." },
+                        { 46, ".... .... .... .... | .... .... .... ..x." },
+                        { 49, "X... .... .... .... | .... .... .... ...." } };
+                    for (auto& [pitch, steps] : beatLanes)
+                        drumgrid::writeLane (c.notes, pitch, steps, 0.25, c.length);
+                    c.notes.push_back ({ 41, 7.37, 0.3, 0.7f });   // a tom played by hand, off the grid
+                    drumgrid::writeChance (c.notes, 42, "x.5.", 0.25, c.length);   // the hat's off-beats half the time
+                    drumgrid::writeLane (c.notes, 37, "x..", 0.25, c.length);      // a 3-step rim against the bar
+                    drumgrid::setLoop (c, 37, 0.75);
+                    beat->clips.push_back (c);
+                }
+                me.edit.changed();
+                me.ctx.selection = {};
+                me.ctx.selection.trackId = beat->id;
+                if (me.ctx.selectionChanged)
+                    me.ctx.selectionChanged();
+                me.detailHeight = 420;
+                me.arrangement.refresh();
+                me.ctx.openClipEditor (beat->id, beatClip);
+                me.drumSequencer.focusPitch (42);
+
+                Timer::callAfterDelay (800, [self, run, shot, done]
+                {
+                    if (self == nullptr) return;
+                    auto& me = *self;
+                    shot (me, "docs-drum-sequencer.jpg", me.drumSequencer.getBounds());
+                    shot (me, "daw-drumsequencer.jpg");
+                    me.showDetail (false);
+                    me.detailShown = false;
+                    me.detailHeight = 190;
+                    me.edit.clearUndo();
+                    me.edit.dirty = false;
+                    me.resized();
+                    done (run->ok, run->written);
+                });
             });
         });
     });

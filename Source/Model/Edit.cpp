@@ -142,6 +142,21 @@ int Track::indexOfClip (int clipId) const
     return -1;
 }
 
+PluginSlot* Track::drumSamplerSlot() const
+{
+    for (auto& p : plugins)
+        if (p->isInstrument())
+            return isDrumSamplerSlot (*p) ? p.get() : nullptr;
+    return nullptr;
+}
+
+NoteView Track::effectiveNoteView() const
+{
+    if (noteView != NoteView::automatic)
+        return noteView;
+    return drumSamplerSlot() != nullptr ? NoteView::drums : NoteView::pianoRoll;
+}
+
 //==============================================================================
 Edit::Edit()
 {
@@ -944,7 +959,8 @@ static bool sameNotes (const std::vector<Note>& a, const std::vector<Note>& b)
         return false;
     for (size_t i = 0; i < a.size(); ++i)
         if (a[i].pitch != b[i].pitch || ! exactlyEqual (a[i].start, b[i].start)
-            || ! exactlyEqual (a[i].length, b[i].length) || ! exactlyEqual (a[i].velocity, b[i].velocity))
+            || ! exactlyEqual (a[i].length, b[i].length) || ! exactlyEqual (a[i].velocity, b[i].velocity)
+            || ! exactlyEqual (a[i].chance, b[i].chance))
             return false;
     return true;
 }
@@ -970,7 +986,8 @@ static bool sameClips (const std::vector<Clip>& a, const std::vector<Clip>& b)
         auto& y = b[i];
         if (x.id != y.id || x.kind != y.kind || x.name != y.name || ! exactlyEqual (x.start, y.start)
             || ! exactlyEqual (x.length, y.length) || x.file != y.file || x.sourceOffset != y.sourceOffset
-            || ! exactlyEqual (x.gainDb, y.gainDb) || ! sameNotes (x.notes, y.notes) || ! sameEvents (x.events, y.events))
+            || ! exactlyEqual (x.gainDb, y.gainDb) || ! sameNotes (x.notes, y.notes) || ! sameEvents (x.events, y.events)
+            || x.laneLoops != y.laneLoops)
             return false;
     }
     return true;
@@ -1543,8 +1560,22 @@ var Edit::clipToVar (const Clip& c) const
     {
         Array<var> notes;
         for (auto& n : c.notes)
-            notes.add (Array<var> { n.pitch, n.start, n.length, n.velocity });
+        {
+            // A chance is a fifth number, only when it's less than always: older Lathes read the
+            // first four and play the note every time.
+            Array<var> note { n.pitch, n.start, n.length, n.velocity };
+            if (n.chance < 1.0f)
+                note.add (n.chance);
+            notes.add (note);
+        }
         o->setProperty ("notes", notes);
+        if (! c.laneLoops.empty())
+        {
+            Array<var> loops;   // [pitch, beats]: Drum Sequencer lanes with their own length
+            for (auto& [pitch, beats] : c.laneLoops)
+                loops.add (Array<var> { pitch, beats });
+            o->setProperty ("laneLoops", loops);
+        }
 
         Array<var> events;
         for (auto& e : c.events)
@@ -1589,9 +1620,15 @@ Clip Edit::clipFromVar (const var& v, const File& baseDir) const
                 note.start = (double) n[1];
                 note.length = jmax (0.001, (double) n[2]);
                 note.velocity = jlimit (0.0f, 1.0f, (float) (double) n[3]);
+                if (n.size() > 4)
+                    note.chance = jlimit (0.0f, 1.0f, (float) (double) n[4]);
                 c.notes.push_back (note);
             }
         }
+        if (auto* loops = v["laneLoops"].getArray())
+            for (auto& l : *loops)
+                if (l.size() >= 2 && (double) l[1] > 0.0)
+                    c.laneLoops[jlimit (0, 127, (int) l[0])] = (double) l[1];
 
         if (auto* events = v["events"].getArray())
         {
@@ -1661,6 +1698,9 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
             o->setProperty ("midiInputChannel", t.midiInputChannel);
         o->setProperty ("midiOutput", t.midiOutput);
         o->setProperty ("midiChannel", t.midiChannel);
+        // Left out when it follows the instrument, so older songs save as they were.
+        if (t.noteView != NoteView::automatic)
+            o->setProperty ("noteEditor", t.noteView == NoteView::drums ? "drums" : "pianoRoll");
     }
 
     DynamicObject::Ptr out = new DynamicObject();
@@ -1772,7 +1812,7 @@ namespace
     {
         static const std::set<String> keys { "id", "uid", "kind", "name", "colour", "volume", "pan", "mute", "solo", "arm",
                                              "monitor", "input", "group", "keys", "midiInput", "midiInputChannel", "midiOutput", "midiChannel",
-                                             "output", "sends", "plugins", "eq", "clips", "automation", "showAutomation" };
+                                             "output", "sends", "plugins", "eq", "clips", "automation", "showAutomation", "noteEditor" };
         return keys;
     }
     const std::set<String>& knownProjectKeys()
@@ -1821,6 +1861,10 @@ std::shared_ptr<Track> Edit::trackFromVar (const var& v, const File& baseDir, co
         t->midiOutput = v["midiOutput"].toString();
         t->midiChannel = jlimit (1, 16, (int) v["midiChannel"]);
         t->midiInputChannel = jlimit (0, 16, (int) v.getProperty ("midiInputChannel", 0));
+    }
+    {
+        const auto view = v.getProperty ("noteEditor", {}).toString();
+        t->noteView = view == "drums" ? NoteView::drums : view == "pianoRoll" ? NoteView::pianoRoll : NoteView::automatic;
     }
 
     if (auto out = v["output"]; out.isObject())

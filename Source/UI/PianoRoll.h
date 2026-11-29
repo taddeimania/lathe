@@ -14,9 +14,12 @@ public:
 
     void setClip (int trackId, int clipId);
     bool hasClip() const     { return const_cast<PianoRoll*> (this)->getClip() != nullptr; }
+    int getTrackId() const   { return trackId; }
+    int getClipId() const    { return clipId; }
     void refresh();
     void tick();
     std::function<void()> onClose;
+    std::function<void (NoteView)> onViewChange;   // the view menu: Drum Sequencer
 
     // The Edit menu's note commands, while the piano roll has the keyboard focus.
     bool editsNotes() const;
@@ -96,7 +99,7 @@ private:
     int noteHeight = 11, scrollY = 0;
     static constexpr int keyboardWidth = 46, toolbarHeight = 28, rulerHeight = 18, velocityHeight = 64;
 
-    ComboBox gridBox;
+    ComboBox gridBox, viewBox;
     TextButton quantizeButton { "Quantize" }, quantizeMenuButton { "..." }, closeButton { "Close" },
                hearButton { "Hear notes" }, drawButton { "Draw" };
     Label title, info;

@@ -81,6 +81,21 @@ PianoRoll::PianoRoll (AppContext& c) : ctx (c)
     drawButton.setTooltip ("Draw: click or drag on empty space to add notes (B). Without it, double-click (and drag) adds one.");
     drawButton.onClick = [this] { repaint(); };
 
+    viewBox.addItem ("Piano Roll", (int) NoteView::pianoRoll);
+    viewBox.addItem ("Drum Sequencer", (int) NoteView::drums);
+    viewBox.setSelectedId ((int) NoteView::pianoRoll, dontSendNotification);
+    viewBox.setTooltip ("Edit this track's clips in the piano roll or the Drum Sequencer (remembered for the track)");
+    viewBox.onChange = [this]
+    {
+        if (viewBox.getSelectedId() == (int) NoteView::drums && onViewChange)
+        {
+            viewBox.setSelectedId ((int) NoteView::pianoRoll, dontSendNotification);
+            onViewChange (NoteView::drums);
+        }
+    };
+    viewBox.setWantsKeyboardFocus (false);
+    addAndMakeVisible (viewBox);
+
     hbar.addListener (this);
     vbar.addListener (this);
     hbar.setAutoHide (false);
@@ -376,7 +391,8 @@ String PianoRoll::lengthName (double beats)
 String PianoRoll::noteInfo (const Note& n) const
 {
     return MidiMessage::getMidiNoteName (n.pitch, true, true, 3) + "    " + positionName (n.start)
-           + "    " + lengthName (n.length) + "    velocity " + String (jlimit (1, 127, roundToInt (n.velocity * 127.0f)));
+           + "    " + lengthName (n.length) + "    velocity " + String (jlimit (1, 127, roundToInt (n.velocity * 127.0f)))
+           + (n.chance < 1.0f ? "    chance " + String (roundToInt (n.chance * 100.0f)) + "%" : String());
 }
 
 void PianoRoll::showInfo (const String& s)
@@ -641,6 +657,8 @@ void PianoRoll::resized()
     drawButton.setBounds (top.removeFromRight (50));
     top.removeFromRight (6);
     gridBox.setBounds (top.removeFromRight (110));
+    top.removeFromRight (6);
+    viewBox.setBounds (top.removeFromRight (140));
     top.removeFromRight (8);
     title.setBounds (top.removeFromLeft (jmin (240, top.getWidth() / 2)));
     info.setBounds (top);

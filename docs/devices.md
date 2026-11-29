@@ -70,6 +70,7 @@ Sixteen pads, one sample each: put your own kick, snare and hats on a MIDI track
 - **Load a sample:** drop a WAV, AIFF, FLAC, MP3 or Ogg file from the Finder or Explorer onto a pad. Drop several and they fill the pads after it. Dropped on the Drum Sampler's card in the device panel, or on its track in the arrangement, they go onto the next empty pads.
 - **Click a pad** to hear it: harder at the top of the pad, softer at the bottom. Each pad shows its note, its sample's name and a small waveform, and lights up when it plays.
 - **Right-click a pad** for **Load Sample** (or **Replace Sample**), **Clear**, **Show in Finder** (or Explorer), **Copy** and **Paste**. Copy and Paste work between Drum Samplers too.
+- **Drum Sequencer** at the top (or right-click a pad > **Show in Drum Sequencer**) opens the track's drum part as steps, at the picked pad's row. Its rows are the pads, named after their samples: see [The Drum Sequencer](midi.md#the-drum-sequencer).
 - The sample is copied into the song's `Audio` folder, like an imported clip. Save, Save As and [Lathe Cloud](lathe-cloud.md) keep it with the song, and a bandmate who pulls the track gets it.
 - A pad takes samples **up to 30 seconds or 25 MB**. A longer recording belongs on an audio track, and Lathe says so instead of loading it.
 

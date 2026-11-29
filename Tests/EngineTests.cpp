@@ -12,6 +12,7 @@
 #include "Cloud/ProjectDiff.h"
 #include "Cloud/Revisions.h"
 #include "Cloud/Merge.h"
+#include "Model/DrumGrid.h"
 #include "Cloud/Packing.h"
 #include "Cloud/Milestones.h"
 #include "Cloud/CrashReports.h"
@@ -1479,6 +1480,459 @@ void midiInputChannelTests (PluginHost& host, AudioPool& pool, PropertiesFile& p
         check (lead->midiInputChannel == 0, "a refused change leaves the channel alone");
         s.undo();
         check (lead->midiInputChannel == 12, "undo takes the assistant's change back");
+        eng.setEdit (nullptr);
+    }
+}
+
+//==============================================================================
+// The Drum Sequencer: a clip's notes as steps (Model/DrumGrid), the editor a track opens in, and
+// the assistant's drum_pattern tool.
+
+void drumSequencerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    using devices::DrumSampler;
+    namespace dg = drumgrid;
+    std::cout << "Drum Sequencer" << std::endl;
+    const auto noPlugins = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+
+    // Steps: toggling, painting and velocity edit the clip's own notes.
+    {
+        std::vector<Note> n;
+        check (dg::numSteps (4.0, 0.25) == 16 && dg::numSteps (3.5, 0.25) == 14 && dg::numSteps (1.1, 0.25) == 5 && dg::numSteps (4.0, 1.0 / 6.0) == 24,
+               "a bar of 4/4 is 16 sixteenths (7/8: 14), a clip that doesn't divide gets a last partial step, 1/16T: 24");
+        check (dg::toggle (n, 36, 4, 0.25, 100.0f / 127.0f) && n.size() == 1 && n[0].pitch == 36 && std::abs (n[0].start - 1.0) < 1.0e-9
+                   && std::abs (n[0].length - 0.25) < 1.0e-9 && roundToInt (n[0].velocity * 127.0f) == 100,
+               "clicking an empty step adds a hit a step long, at velocity 100");
+        dg::toggle (n, 38, 0, 0.25, 0.8f);
+        check (n.size() == 2 && n[0].pitch == 38 && n[1].pitch == 36, "notes stay in order of start");
+        check (! dg::toggle (n, 36, 4, 0.25, 0.8f) && n.size() == 1 && n[0].pitch == 38, "clicking it again takes it out");
+        check (dg::setHit (n, 42, 2, 0.25, true, 0.5f) && ! dg::setHit (n, 42, 2, 0.25, true, 0.5f) && n.size() == 2,
+               "painting over a step that has a hit leaves it as it is");
+        check (dg::setVelocity (n, 42, 2, 0.25, 0.25f) && std::abs (n[1].velocity - 0.25f) < 1.0e-6 && ! dg::setVelocity (n, 42, 3, 0.25, 0.9f),
+               "a step's velocity changes; an empty step has none to change");
+
+        // Notes off the grid, or long ones, are kept and belong to the step they start in.
+        std::vector<Note> played { { 36, 0.27, 0.2, 0.7f }, { 38, 1.0, 1.5, 0.6f }, { 42, 0.5, 0.25, 0.5f } };
+        check (dg::hitsIn (played, 36, 1, 0.25) == std::vector<int> { 0 } && ! dg::onGrid (played[0], 0.25) && ! dg::onGrid (played[1], 0.25)
+                   && dg::onGrid (played[2], 0.25),
+               "a hit played a little late is in the step it starts in, and shown as off the grid; a long note too");
+        auto copy = played;
+        dg::setHit (copy, 36, 1, 0.25, true, 1.0f);
+        check (copy.size() == 3 && std::abs (copy[0].start - 0.27) < 1.0e-9, "painting over it leaves the played note as it was");
+        check (! dg::toggle (copy, 36, 1, 0.25, 1.0f) && copy.size() == 2, "clicking its step takes it out like any hit");
+        dg::toggle (copy, 36, 2, 0.25, 1.0f);
+        bool longKept = false, hatKept = false;
+        for (auto& note : copy)
+        {
+            longKept = longKept || (note.pitch == 38 && std::abs (note.start - 1.0) < 1.0e-9 && std::abs (note.length - 1.5) < 1.0e-9);
+            hatKept = hatKept || (note.pitch == 42 && std::abs (note.start - 0.5) < 1.0e-9);
+        }
+        check (copy.size() == 3 && longKept && hatKept, "other notes keep their exact starts and lengths");
+
+        // As text, in the notation's characters.
+        std::vector<Note> beat;
+        check (dg::writeLane (beat, 36, "x... x... | X..o 9...", 0.25, 8.0).wasOk() && beat.size() == 10,
+               "a lane's text loops to fill the clip (2 bars from 1)");
+        check (dg::laneText (beat, 36, 32, 0.25) == "x...x...X..o9...x...x...X..o9...",
+               "...and reads back the same: " + dg::laneText (beat, 36, 32, 0.25));
+        check (dg::velocityOf ('x') == 100 && dg::velocityOf ('X') == 120 && dg::velocityOf ('o') == 45 && dg::velocityOf ('9') == 127
+                   && dg::velocityOf ('1') == 14 && dg::velocityOf ('.') == 0 && dg::velocityOf ('-') == 0 && dg::velocityOf ('k') == -1,
+               "x 100, X 120, o 45, 1-9 up to 127, . and - rests");
+        auto before = beat;
+        check (dg::writeLane (beat, 36, "x.?.", 0.25, 8.0).failed() && beat.size() == before.size(), "an unknown character changes nothing");
+        beat.push_back ({ 38, 0.3, 0.1, 0.5f });
+        check (dg::writeLane (beat, 36, "....", 0.25, 8.0).wasOk() && beat.size() == 1 && beat[0].pitch == 38, "dots clear a lane and leave the others");
+        check (dg::stepFromName ("1/16") == 0.25 && dg::stepFromName ("1/8T") == 1.0 / 3.0 && dg::stepFromName ("1/5") == 0.0
+                   && dg::stepName (1.0 / 6.0) == "1/16T",
+               "resolutions by name");
+
+        // Chance: how likely a hit is to play each time round.
+        std::vector<Note> maybe;
+        dg::writeLane (maybe, 42, "xxxx", 0.25, 4.0);
+        check (dg::setChance (maybe, 42, 1, 0.25, 0.5f) && std::abs (maybe[1].chance - 0.5f) < 1.0e-6 && maybe[0].chance == 1.0f,
+               "a step's chance changes, the others stay always");
+        check (dg::chanceText (maybe, 42, 4, 0.25) == "x5xx" && dg::chanceText (maybe, 36, 4, 0.25) == "....", "chances as text: x5xx");
+        check (dg::writeChance (maybe, 42, "x2", 0.25, 1.0).wasOk() && dg::chanceText (maybe, 42, 4, 0.25) == "x2x2", "...and written from text, looping");
+        check (dg::writeChance (maybe, 42, "x?", 0.25, 1.0).failed() && dg::chanceText (maybe, 42, 4, 0.25) == "x2x2", "a wrong character changes nothing");
+        check (dg::setLaneChance (maybe, 42, 1.0, 0.75f) == 4 && dg::chanceText (maybe, 42, 4, 0.25) == "8888", "a whole lane at once (75% reads as 8)");
+        auto split = maybe;
+        noteedit::splitAtGrid (split, { 0 }, 0.125);
+        check (split.size() == maybe.size() + 1 && split.back().chance == 0.75f, "splitting a note keeps its chance");
+
+        // The dice: a new part that suits the drum, the same for the same seed.
+        auto rollOnce = [] (const String& drum, dg::Density density, int64 seed)
+        {
+            std::vector<Note> n { { 38, 1.0, 0.25, 0.8f }, { 42, 0.0, 0.25, 0.8f } };
+            Random dice (seed);
+            dg::randomize (n, 42, drum, 0.25, 16.0, 4.0, density, dice);
+            return n;
+        };
+        auto a = rollOnce ("hat", dg::Density::medium, 7), b = rollOnce ("hat", dg::Density::medium, 7);
+        bool same = a.size() == b.size();
+        for (size_t i = 0; same && i < a.size(); ++i)
+            same = a[i].start == b[i].start && a[i].velocity == b[i].velocity;
+        check (same && a.size() > 2, "the same seed rolls the same part");
+        check (std::count_if (a.begin(), a.end(), [] (const Note& n) { return n.pitch == 38; }) == 1, "rolling a lane leaves the other lanes alone");
+        auto count = [] (const std::vector<Note>& n) { return (int) std::count_if (n.begin(), n.end(), [] (const Note& x) { return x.pitch == 42; }); };
+        int sparse = 0, busy = 0, crash = 0;
+        for (int64 seed = 1; seed <= 20; ++seed)
+        {
+            sparse += count (rollOnce ("hat", dg::Density::sparse, seed));
+            busy += count (rollOnce ("hat", dg::Density::busy, seed));
+            crash += count (rollOnce ("crash", dg::Density::medium, seed));
+        }
+        check (sparse < busy && crash < sparse, "busy rolls more hits than sparse, and a crash fewer than hats: "
+                   + String (sparse) + " / " + String (busy) + " / " + String (crash) + " over 20 rolls");
+        int onBackbeat = 0, snares = 0;
+        for (int64 seed = 1; seed <= 20; ++seed)
+            for (auto& n : rollOnce ("snare", dg::Density::medium, seed))
+                if (n.pitch == 42)
+                {
+                    ++snares;
+                    onBackbeat += std::abs (std::fmod (n.start, 2.0) - 1.0) < 1.0e-6 ? 1 : 0;
+                }
+        // A lane with its own length: its first steps repeat through the clip (polyrhythms).
+        {
+            Clip pc;
+            pc.kind = ClipKind::midi;
+            pc.length = 4.0;   // 16 sixteenths
+            dg::writeLane (pc.notes, 36, "x...", 0.25, 4.0);
+            dg::writeLane (pc.notes, 42, "xx.", 0.25, 0.75);
+            pc.notes.push_back ({ 42, 2.0, 0.25, 0.5f });   // something past its first pass, to be replaced
+            dg::setLoop (pc, 42, 0.75);
+            check (dg::laneText (pc.notes, 42, 16, 0.25) == "xx.xx.xx.xx.xx.x" && dg::laneText (pc.notes, 36, 16, 0.25) == "x...x...x...x...",
+                   "a 3-step hat repeats through a 16-step bar against the kick: " + dg::laneText (pc.notes, 42, 16, 0.25));
+            check (dg::sourceStep (pc, 42, 7, 0.25) == 1 && dg::sourceStep (pc, 42, 15, 0.25) == 0 && dg::sourceStep (pc, 36, 7, 0.25) == 7,
+                   "a click on a repeat edits the step it repeats; other lanes as they are");
+            dg::setChance (pc.notes, 42, dg::sourceStep (pc, 42, 4, 0.25), 0.25, 0.5f);
+            dg::setVelocity (pc.notes, 42, 0, 0.25, 0.3f);
+            dg::keepLoop (pc, 42);
+            check (dg::chanceText (pc.notes, 42, 16, 0.25) == "x5.x5.x5.x5.x5.x" && dg::laneText (pc.notes, 42, 16, 0.25).startsWith ("3x.3x."),
+                   "edits to the first pass follow into every repeat: " + dg::chanceText (pc.notes, 42, 16, 0.25));
+            dg::setLoop (pc, 42, 0.0);
+            check (pc.laneLoops.empty() && dg::laneText (pc.notes, 42, 16, 0.25) == "3x.3x.3x.3x.3x.3", "back to the whole clip, the notes stay");
+        }
+        check (snares > 0 && onBackbeat * 2 > snares, "a rolled snare is mostly on the backbeat: " + String (onBackbeat) + " of " + String (snares));
+    }
+
+    // Lanes: a Drum Sampler's 16 pads named after their samples, else Lathe's drum notes, plus
+    // any other pitch the clip uses.
+    {
+        std::array<String, 16> names;
+        names[0] = "My Kick";
+        names[4] = "Tight Hat";
+        std::vector<Note> notes { { 36, 0.0, 0.25, 0.8f }, { 43, 1.0, 0.25, 0.8f }, { 70, 2.0, 0.25, 0.8f } };
+        auto pads = dg::lanes (notes, &names);
+        check (pads.size() == 18 && pads[0].pitch == 36 && pads[0].pad == 0 && pads[0].sample == "My Kick" && ! pads[0].empty
+                   && pads[1].pitch == 38 && pads[1].empty && pads[14].name == "Kick 2" && pads[14].pitch == 35,
+               "a Drum Sampler's rows are its 16 pads in order, empty ones marked; Kick 2 and Snare 2 too");
+        check (pads[16].extra && pads[16].pitch == 43 && pads[17].pitch == 70, "notes no pad is on still get rows");
+        auto plain = dg::lanes (notes, nullptr);
+        check (plain.size() == 16 && plain[0].name == "Kick" && plain[0].pad < 0 && plain[4].drum == "hat",
+               "without one: Lathe's 14 drum notes, then the clip's others");
+        check (dg::findLane (pads, "kick") == 0 && dg::findLane (pads, "tight hat") == 4 && dg::findLane (pads, "hh") == 4
+                   && dg::findLane (pads, 5) == 4 && dg::findLane (pads, "C1") == 0 && dg::findLane (pads, 36) == 0
+                   && dg::findLane (pads, "Kick 2") == 14 && dg::findLane (pads, 70) == 17 && dg::findLane (pads, "zither") == -1,
+               "a lane by drum name, sample, alias, pad number, note name or number");
+        check (dg::findLane (plain, 5) == -1 && dg::findLane (plain, 42) == 4, "without a Drum Sampler, numbers are notes");
+    }
+
+    // Which editor a track opens in: saved with the song, a view (not an undo step).
+    {
+        Edit e;
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto drums = e.addTrack (TrackKind::midi, "Drums");
+        auto drumSlot = std::make_shared<PluginSlot>();
+        drumSlot->description.fileOrIdentifier = "lathe:drumsampler";
+        drumSlot->description.isInstrument = true;
+        drums->plugins.push_back (drumSlot);
+        check (keys->effectiveNoteView() == NoteView::pianoRoll && drums->effectiveNoteView() == NoteView::drums,
+               "a track opens in the piano roll, a Drum Sampler's in the Drum Sequencer");
+        const auto plain = e.toVar (false);
+        check (! plain["tracks"][0].hasProperty ("noteEditor") && ! plain["tracks"][1].hasProperty ("noteEditor"),
+               "nothing is written until it's chosen, so older songs save as they were");
+        e.commitUndoStep();
+        const int depth = e.getUndoDepth();
+        keys->noteView = NoteView::drums;
+        drums->noteView = NoteView::pianoRoll;
+        e.markDirty();
+        e.commitUndoStep();
+        check (e.getUndoDepth() == depth, "choosing an editor isn't an undo step");
+        const auto saved = e.toVar (false);
+        check (saved["tracks"][0]["noteEditor"].toString() == "drums" && saved["tracks"][1]["noteEditor"].toString() == "pianoRoll", "the choice is saved");
+        Edit back;
+        check (back.loadFrom (JSON::parse (JSON::toString (saved)), File(), noPlugins).wasOk()
+                   && back.tracks[0]->noteView == NoteView::drums && back.tracks[1]->noteView == NoteView::pianoRoll
+                   && ! back.tracks[0]->extras.contains ("noteEditor"),
+               "and read back");
+        Edit old;
+        check (old.loadFrom (plain, File(), noPlugins).wasOk() && old.tracks[0]->noteView == NoteView::automatic
+                   && old.tracks[0]->effectiveNoteView() == NoteView::pianoRoll,
+               "an old song opens in the piano roll");
+        check (cloud::summariseChanges (plain, saved) == "No changes", "it isn't a change to the song in Lathe Cloud's summary");
+        auto merged = cloud::mergeProjects (plain, saved, plain);
+        check (merged.conflicts.empty() && merged.project["tracks"][0]["noteEditor"].toString() == "drums",
+               "merging keeps your choice of editor");
+
+        // Muted lanes leave their notes out of what plays, and aren't saved.
+        drums->mutedPitches.insert (42);
+        drums->soloPitches.insert (36);
+        check (drums->pitchPlays (36) && ! drums->pitchPlays (38) && ! drums->pitchPlays (42), "a soloed lane plays alone; a muted lane doesn't");
+        drums->soloPitches.insert (42);
+        check (! drums->pitchPlays (42), "muting wins over soloing");
+        check (! JSON::toString (e.toVar (false)).containsIgnoreCase ("mute") || ! JSON::toString (e.toVar (false)).contains ("Pitches"),
+               "lane mutes aren't saved");
+
+        // A note's chance is saved as a fifth number, only when it's less than always.
+        Clip cl;
+        cl.id = e.newId();
+        cl.kind = ClipKind::midi;
+        cl.length = 4.0;
+        cl.notes = { { 36, 0.0, 0.25, 0.8f }, { 42, 0.5, 0.25, 0.6f, 0.5f } };
+        drums->clips.push_back (cl);
+        const auto withChance = e.toVar (false);
+        const auto savedNotes = withChance["tracks"][1]["clips"][0]["notes"];
+        check (savedNotes[0].size() == 4 && savedNotes[1].size() == 5 && std::abs ((double) savedNotes[1][4] - 0.5) < 1.0e-6,
+               "only the note that plays by chance gets a fifth number");
+        Edit chancy;
+        check (chancy.loadFrom (JSON::parse (JSON::toString (withChance)), File(), noPlugins).wasOk()
+                   && chancy.tracks[1]->clips[0].notes[1].chance == 0.5f && chancy.tracks[1]->clips[0].notes[0].chance == 1.0f,
+               "and it's read back");
+        drums->clips.back().laneLoops[42] = 0.75;
+        const auto withLoop = e.toVar (false);
+        Edit looped;
+        check (looped.loadFrom (JSON::parse (JSON::toString (withLoop)), File(), noPlugins).wasOk()
+                   && looped.tracks[1]->clips[0].laneLoops.size() == 1 && looped.tracks[1]->clips[0].laneLoops[42] == 0.75
+                   && ! withChance["tracks"][1]["clips"][0].hasProperty ("laneLoops"),
+               "a lane's own length is saved with its clip (only when there is one)");
+        drums->clips.back().laneLoops.clear();
+        check (cloud::requiredAppVersion (withChance) == "0.19.0" && cloud::requiredAppVersion (saved) != "0.19.0",
+               "a song with chances needs Lathe 0.19 to push (older ones would play them every time)");
+        e.commitUndoStep();
+        const int d0 = e.getUndoDepth();
+        e.beginClipEdit();
+        drums->clips[0].notes[1].chance = 0.25f;
+        e.changed();
+        e.commitUndoStep();
+        check (e.getUndoDepth() == d0 + 1, "changing a chance is an undo step");
+        e.undo();
+        check (drums->clips[0].notes[1].chance == 0.5f, "...and undo puts it back");
+    }
+
+    // The engine leaves a muted lane's notes out.
+    {
+        const auto sdir = dir.getChildFile ("sequencer");
+        sdir.createDirectory();
+        auto& hooks = devices::drumSamplerHooks();
+        hooks = {};
+        const auto kickWav = writeSampleWav (sdir.getChildFile ("Kick.wav"), std::vector<float> (2400, 0.25f));
+        const auto snareWav = writeSampleWav (sdir.getChildFile ("Snare.wav"), std::vector<float> (2400, 0.5f));
+        Edit e;
+        e.tempo = 120.0;
+        Engine eng (host, pool, props);
+        const auto* info = [] { for (auto& i : devices::all()) if (i.id == "drumsampler") return &i; return (const devices::Info*) nullptr; }();
+        String err;
+        auto slot = eng.makeSlot (devices::describe (*info), {}, err);
+        auto t = e.addTrack (TrackKind::midi, "Drums");
+        t->plugins.push_back (slot);
+        auto* d = dynamic_cast<DrumSampler*> (slot->instance.get());
+        check (d != nullptr && d->loadPad (0, kickWav).isEmpty() && d->loadPad (1, snareWav).isEmpty(), "a Drum Sampler with a kick and a snare");
+        Clip c;
+        c.id = e.newId();
+        c.kind = ClipKind::midi;
+        c.name = "Beat";
+        c.start = 0.0;
+        c.length = 4.0;
+        c.notes = { { 36, 0.0, 0.25, 100.0f / 127.0f }, { 38, 1.0, 0.25, 100.0f / 127.0f } };
+        t->clips.push_back (c);
+        auto level = [] (const std::vector<float>& v, int from, int to)
+        {
+            float peak = 0.0f;
+            for (int i = from; i < to && i < (int) v.size(); ++i)
+                peak = jmax (peak, std::abs (v[(size_t) i]));
+            return peak;
+        };
+        auto both = renderMix (host, pool, props, e, 256, 0.0, 2.0);   // a beat is 24000 samples at 120 BPM
+        t->mutedPitches.insert (36);
+        auto noKick = renderMix (host, pool, props, e, 256, 0.0, 2.0);
+        check (level (both.l, 0, 2000) > 0.01f && level (both.l, 24000, 26000) > 0.01f, "both hits play");
+        check (level (noKick.l, 0, 2000) < 1.0e-6f && level (noKick.l, 24000, 26000) > 0.01f, "with the kick's lane muted, only the snare plays");
+        t->mutedPitches.clear();
+        t->soloPitches.insert (36);
+        auto onlyKick = renderMix (host, pool, props, e, 256, 0.0, 2.0);
+        check (level (onlyKick.l, 0, 2000) > 0.01f && level (onlyKick.l, 24000, 26000) < 1.0e-6f, "with it soloed, only the kick");
+        t->soloPitches.clear();
+
+        // Chance: a kick on every beat for 16 bars at 50% plays about half of them; the same seed plays the same ones.
+        {
+            Edit ce;
+            ce.tempo = 120.0;
+            auto slot2 = eng.makeSlot (devices::describe (*info), {}, err);
+            auto ct = ce.addTrack (TrackKind::midi, "Chancy");
+            ct->plugins.push_back (slot2);
+            dynamic_cast<DrumSampler*> (slot2->instance.get())->loadPad (0, kickWav);
+            Clip cc;
+            cc.id = ce.newId();
+            cc.kind = ClipKind::midi;
+            cc.length = 64.0;
+            for (int b = 0; b < 64; ++b)
+                cc.notes.push_back ({ 36, (double) b, 0.25, 1.0f, b % 2 == 0 ? 0.5f : 1.0f });
+            ct->clips.push_back (cc);
+            auto heard = [&] (int64 seed)
+            {
+                Engine e2 (host, pool, props);
+                e2.chanceSeed = seed;
+                e2.setEdit (&ce);
+                FakeDevice dev (2, 2, 0, 0, 512);
+                e2.audioDeviceAboutToStart (&dev);
+                e2.rebuild();
+                Engine::ExportSettings es;
+                es.mix = true;
+                es.stems = false;
+                es.startBeat = 0.0;
+                es.endBeat = 64.0;
+                es.tailSeconds = 0.0;
+                std::vector<float> l;
+                e2.renderOffline (es, [] (double) { return true; },
+                                  [&] (const std::vector<Engine::RenderTap>&, int64 length) { l.assign ((size_t) length, 0.0f); return Result::ok(); },
+                                  [&] (int, const AudioBuffer<float>& buf, int start, int n, int64 at)
+                                  {
+                                      for (int i = 0; i < n; ++i)
+                                          l[(size_t) (at + i)] = buf.getSample (0, start + i);
+                                  });
+                e2.audioDeviceStopped();
+                e2.setEdit (nullptr);
+                String pattern;
+                for (int b = 0; b < 64; ++b)
+                    pattern << (level (l, b * 24000, b * 24000 + 1000) > 0.01f ? "x" : ".");
+                return pattern;
+            };
+            const auto first = heard (5), again = heard (5), other = heard (6);
+            int always = 0, sometimes = 0;
+            for (int b = 0; b < 64; ++b)
+                (b % 2 == 0 ? sometimes : always) += first[b] == 'x' ? 1 : 0;
+            check (always == 32, "the beats that always play, play: " + first);
+            check (sometimes >= 6 && sometimes <= 26, "about half the 50% beats play: " + String (sometimes) + " of 32");
+            check (first == again && first != other, "the same seed rolls the same; another rolls differently");
+        }
+
+        // The assistant: drum_pattern reads and writes the part by pad, and sets the editor.
+        assistant::Tools tools (e, eng);
+        String status;
+        auto call = [&] (const String& json) { return tools.call ("drum_pattern", JSON::parse (json), status); };
+        auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        auto r = call (R"({"track":"Drums"})");
+        auto got = JSON::parse (text (r));
+        check (! (bool) r["isError"] && got["lanes_from"].toString().contains ("Drum Sampler") && got["lanes"].size() == 2
+                   && got["lanes"][0]["sample"].toString() == "Kick" && got["lanes"][0]["pad"].toString() == "1"
+                   && got["lanes"][0]["steps"].toString() == "x... .... .... ...." && got["lanes"][1]["steps"].toString() == ".... x... .... ....",
+               "get reads the part by pad, named after the samples: " + text (r));
+        check (got["empty_pads"].toString().contains ("3 Rim") && got["note_editor"].toString() == "drum_sequencer", "...lists the empty pads and the editor");
+
+        e.commitUndoStep();
+        const int depth = e.getUndoDepth();
+        r = call (R"({"track":"Drums","action":"set","lanes":{"Snare":"....X...","hat":"x.x.x.x.x.x.x.x.","2":"....X..."}})");
+        check (! (bool) r["isError"] && e.getUndoDepth() == depth + 1 && e.getDoneSteps().back().byAssistant,
+               "set writes lanes by sample, drum name or pad number in one undo step: " + text (r).upToFirstOccurrenceOf ("\n", false, false));
+        const auto& notes = t->clips[0].notes;
+        int hats = 0, snares = 0, kicks = 0;
+        for (auto& n : notes)
+        {
+            hats += n.pitch == 42 ? 1 : 0;
+            snares += n.pitch == 38 ? 1 : 0;
+            kicks += n.pitch == 36 ? 1 : 0;
+        }
+        check (hats == 8 && snares == 2 && kicks == 1, "the snare's 8 steps loop over the bar, the hats fill it, the kick stays: "
+                   + String (hats) + " hats, " + String (snares) + " snares, " + String (kicks) + " kick");
+        r = call (R"({"track":"Drums","action":"set","lanes":{"kick":"x.?."}})");
+        check ((bool) r["isError"] && e.getUndoDepth() == depth + 1 && kicks == 1, "a mistake changes nothing: " + text (r));
+        r = call (R"({"track":"Drums","action":"set","lanes":{"zither":"x..."}})");
+        check ((bool) r["isError"] && text (r).contains ("Tight") == false && text (r).contains ("1 Kick (Kick)"), "an unknown lane lists the lanes: " + text (r));
+        r = call (R"({"track":"Drums","action":"set","lanes":{"kick":"x..."},"clear_others":true,"resolution":"1/8"})");
+        check (! (bool) r["isError"] && t->clips[0].notes.size() == 2 && std::abs (t->clips[0].notes[1].start - 2.0) < 1.0e-9,
+               "clear_others leaves only the lanes given; 1/8 steps");
+        e.undo();
+        check (t->clips[0].notes.size() == 11, "undo puts the part back");
+
+        r = call (R"({"track":"Drums","action":"set","chance":{"hat":"x.5.","snare":50}})");
+        got = JSON::parse (text (call (R"({"track":"Drums"})")));
+        String hatChance, kickChance;
+        for (auto& l : *got["lanes"].getArray())
+        {
+            if (l["lane"].toString() == "Closed hat") hatChance = l["chance"].toString();
+            if (l["lane"].toString() == "Kick") kickChance = l["chance"].toString();
+        }
+        check (! (bool) r["isError"] && hatChance == "x.5. x.5. x.5. x.5." && kickChance.isEmpty(),
+               "set chance per step or for a whole lane; get shows it only where it's used: " + hatChance);
+        r = call (R"({"track":"Drums","action":"set","lengths":{"hat":3},"lanes":{"hat":"x.x"}})");
+        got = JSON::parse (text (call (R"({"track":"Drums"})")));
+        String hatSteps;
+        int hatLength = 0;
+        for (auto& l : *got["lanes"].getArray())
+            if (l["lane"].toString() == "Closed hat")
+            {
+                hatSteps = l["steps"].toString();
+                hatLength = (int) l.getProperty ("length", 0);
+            }
+        check (! (bool) r["isError"] && hatLength == 3 && hatSteps == "x.xx .xx. xx.x x.xx" && t->clips[0].laneLoops.count (42) == 1,
+               "lengths gives a lane its own length, for polyrhythms: " + hatSteps);
+        r = call (R"({"track":"Drums","action":"set","lengths":{"hat":"clip"}})");
+        check (! (bool) r["isError"] && t->clips[0].laneLoops.empty(), "\"clip\" puts it back to the whole clip");
+        r = call (R"({"track":"Drums","action":"set","lengths":{"hat":"three"}})");
+        check ((bool) r["isError"], "a length that isn't a number is refused");
+        r = call (R"({"track":"Drums","action":"set","chance":{"kick":150}})");
+        check ((bool) r["isError"], "a chance over 100 is refused");
+        const auto beforeRoll = t->clips[0].notes;
+        r = call (R"({"track":"Drums","action":"randomize","lanes":["hat"],"density":"busy","seed":3})");
+        check (! (bool) r["isError"] && text (r).contains ("Closed hat") && e.getDoneSteps().back().byAssistant, "randomize rolls a lane: "
+                   + text (r).upToFirstOccurrenceOf ("\n", false, false));
+        e.undo();
+        check (t->clips[0].notes.size() == beforeRoll.size(), "undo takes the roll back");
+        r = call (R"({"track":"Drums","action":"randomize","lanes":["hat"],"density":"wild"})");
+        check ((bool) r["isError"], "an unknown density is refused");
+        const auto list = JSON::parse (text (tools.call ("get_notes", JSON::parse (R"({"track":"Drums","format":"list"})"), status)));
+        bool listed = false;
+        for (auto& n : *list["notes"].getArray())
+            listed = listed || (int) n.getProperty ("chance", 100) == 50;
+        check (listed, "get_notes lists a note's chance");
+
+        r = call (R"({"track":"Drums","action":"mute","mute":["hat"],"solo":[]})");
+        check (! (bool) r["isError"] && t->mutedPitches == std::set<int> { 42 } && t->soloPitches.empty(), "mute silences a lane while editing");
+        got = JSON::parse (text (call (R"({"track":"Drums"})")));
+        bool shown = false;
+        for (auto& l : *got["lanes"].getArray())
+            shown = shown || (l["lane"].toString() == "Closed hat" && l["silent"].toString().contains ("muted"));
+        check (shown, "get says so");
+        call (R"({"track":"Drums","action":"mute"})");
+        check (t->mutedPitches.empty(), "empty lists unmute");
+
+        e.commitUndoStep();
+        const int viewDepth = e.getUndoDepth();
+        r = call (R"({"track":"Drums","action":"set_view","view":"piano_roll"})");
+        e.commitUndoStep();
+        check (! (bool) r["isError"] && t->noteView == NoteView::pianoRoll && e.getUndoDepth() == viewDepth, "set_view chooses the editor (not an undo step)");
+        auto desc = JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"Drums"})"), status)));
+        check (desc["note_editor"].toString() == "piano_roll", "describe_track reads it back");
+        r = call (R"({"track":"Drums","action":"set_view","view":"auto"})");
+        check (t->noteView == NoteView::automatic && t->effectiveNoteView() == NoteView::drums, "auto: the Drum Sequencer, for a Drum Sampler");
+        r = call (R"({"track":"Drums","action":"set_view","view":"sideways"})");
+        check ((bool) r["isError"], "an unknown view is refused");
+        Array<int> ids;
+        check (tools.channelsTouched ("drum_pattern", JSON::parse (R"({"track":"Drums","action":"set"})"), ids) && ids.size() == 1,
+               "it changes one channel, for the assistant's change summary");
+
+        // Without a Drum Sampler: Lathe's drum notes, and other notes the clip has.
+        auto keys = e.addTrack (TrackKind::midi, "Perc");
+        Clip k = c;
+        k.id = e.newId();
+        k.notes = { { 42, 0.0, 0.25, 0.8f }, { 75, 0.5, 0.25, 0.8f }, { 36, 0.27, 0.1, 0.5f } };
+        keys->clips.push_back (k);
+        got = JSON::parse (text (call (R"({"track":"Perc"})")));
+        check (got["lanes_from"].toString().contains ("drum notes") && got["lanes"].size() == 3 && got["off_grid"].size() == 1
+                   && got["note_editor"].toString() == "piano_roll",
+               "without a Drum Sampler: drum notes, the clip's other notes, and what's off the grid: " + JSON::toString (got["lanes"], true));
+        r = call (R"({"track":"Perc","action":"set","lanes":{"D#4":"x"}})");
+        check (! (bool) r["isError"] && keys->clips[0].notes.size() == 3 + 15, "a lane by note name, on a part with other notes");
         eng.setEdit (nullptr);
     }
 }
@@ -8040,7 +8494,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 24 && listed["id"].toString() == "a", "tools/list has the twenty-four tools");
+        check (listed["result"]["tools"].size() == 25 && listed["id"].toString() == "a", "tools/list has the twenty-five tools");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);
@@ -8822,6 +9276,7 @@ int main (int argc, char** argv)
     automationTests (host, pool, props, dir);
     drumSamplerTests (host, pool, props, dir);
     midiInputChannelTests (host, pool, props);
+    drumSequencerTests (host, pool, props, dir);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

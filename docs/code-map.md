@@ -6,6 +6,7 @@ Source/
   Model/Keys.*          the key lane: scales, key names (read and spelled), the key at a beat; where notes sit on a guitar, bass, ukulele and keyboard
   Model/Chords.*        a key's chords by degree (numerals, 7ths, sus, power; letter spelling) and their voicings on guitar, bass, ukulele and keyboard
   Model/NoteEdit.*      the piano roll's note edits without the UI: copy/paste, duplicate, nudge, velocity ramps, legato, split, glue, reverse, invert, quantize with strength and swing
+  Model/DrumGrid.*      the Drum Sequencer's steps without the UI: hits in a step, toggle and paint, velocity, lanes (a Drum Sampler's pads or the drum notes), lanes as text for drum_pattern
   Model/Automation.*    automation lanes (docs/automation.md): points, shapes, units, range replace, ramps, JSON; AutoCurve, a lane compiled for playback (samples, declicked steps); plug-in parameter targets (slot tag + parameter id, steps for switches)
   Model/ChannelEq.*     the built-in channel EQ: settings, biquads, response curve
   Model/MidiImport.*    reads .mid files into parts and places them as MIDI clips (drag and drop, import_midi)
@@ -49,6 +50,7 @@ ThirdParty/mutable/     the vendored MIT DSP behind those four (see its README f
   UI/AutomationLane.*   automation lanes under a track in the arrangement and their headers, the dot beside an automated control, its right-click menu
   Compare/Compare.*     View > Compare: renders Before/Now, reads a reference, measures them, plays them in step
   UI/CompareWindow.*    its window
+  UI/DrumSequencer.*    the Drum Sequencer: a clip's notes as a step grid, a row per drum or Drum Sampler pad (Track::noteView picks it or the piano roll)
   UI/                   transport, arrangement, mixer (+ mix tabs), device chain, EQ editor, piano roll, dialogs
 Tests/EngineTests.cpp   headless engine checks
 ```

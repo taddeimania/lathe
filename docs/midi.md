@@ -1,6 +1,6 @@
 # MIDI and the piano roll
 
-Write and edit notes in the piano roll, bring in MIDI files from other programs and sample libraries, and send your parts back out.
+Write and edit notes in the piano roll or the Drum Sequencer, bring in MIDI files from other programs and sample libraries, and send your parts back out.
 
 ## A MIDI track
 
@@ -8,11 +8,11 @@ A MIDI track's notes play the instrument in its device panel: one of Lathe's own
 
 To play a hardware synth instead, set **MIDI to** in the track's mixer strip to the MIDI output it's connected to.
 
-To get notes onto a track you can record them ([Recording](recording.md#midi)), draw them in the piano roll, import a MIDI file, or ask the [AI assistant](ai-assistant.md) to write them.
+To get notes onto a track you can record them ([Recording](recording.md#midi)), draw them in the piano roll, click in a beat in the [Drum Sequencer](#the-drum-sequencer), import a MIDI file, or ask the [AI assistant](ai-assistant.md) to write them.
 
 ## The piano roll
 
-Double-click a MIDI clip (or right-click it > **Edit notes...**) to open it. **Escape** closes it.
+Double-click a MIDI clip (or right-click it > **Edit notes...**) to open it. **Escape** closes it. The menu in its toolbar switches between the **Piano Roll** and the [Drum Sequencer](#the-drum-sequencer); Lathe remembers which one for each track, and saves it with the song.
 
 ![The piano roll on the lead line, with the keyboard on the left, the notes in the middle and the velocity lane underneath.](https://getlathe.app/img/daw/daw-pianoroll.jpg)
 
@@ -94,6 +94,43 @@ The lane under the notes shows how hard each note is played. Louder notes are dr
 Click or drag the keyboard on the left to hear a pitch. Notes also sound through the track's instrument as you add, grab, drag and transpose them. **Hear notes** in the toolbar turns that off.
 
 Notes are named with C3 as middle C.
+
+## The Drum Sequencer
+
+For drum parts: a row per drum and a step per sixteenth, like a drum machine. Pick **Drum Sequencer** from the menu in the piano roll's toolbar. A track whose instrument is a [Drum Sampler](devices.md#drum-sampler) opens in it to start with.
+
+![The Drum Sequencer on a Drum Sampler: a row per pad, named after its sample, with the beat's hits lit across two bars and the closed hat's velocities underneath.](https://getlathe.app/img/daw/daw-drumsequencer.jpg)
+
+It edits the same notes as the piano roll, so you can switch back and forth and nothing is lost. A note played a little early or late, or held longer than a step, stays exactly as it was: it lights the step it starts in, with a mark where it really is.
+
+| | |
+|---|---|
+| Click a step | Add a hit, or take one out |
+| Drag along or across rows | Keep adding (or taking out) hits as you go |
+| Click a row's name | Hear that drum. ↑ ↓ move to the row above or below and play it. |
+| **M** and **S** on a row | Mute or solo that drum while you edit. It's only for listening: it isn't saved, and it ends when the editor closes. |
+| The dice on a row | Roll a new part for that drum. Each roll is an undo step, so roll until you like one. |
+| The number on a row | Its length in steps. Pick a shorter one to make that drum repeat on its own (below). |
+| Right-click a row | Hear it, mute or solo it, put it on every beat, clear it, roll it sparse, medium or busy, or set the chance of every hit |
+| The lane at the bottom | **Velocity**: drag up and down, or across, to set how hard the picked row's hits play. **Chance**: the same, for how likely each one is to play. |
+| The ruler | Click to move the start marker |
+| Cmd/Ctrl+scroll | Wider or narrower steps |
+
+**Chance.** A hit with a chance under 100% plays only some of the times it comes round, rolled afresh each time, so a part keeps changing a little as it loops. Those hits are paler, with a dashed edge and their chance written in. Each repeat rolls on its own, so a 50% hat in a clip that loops plays different hats each time round.
+
+**The dice** roll a part that suits the drum: hats busy, kicks on the downbeat, snares and claps mostly on the backbeat, cymbals now and then. Busier or sparser rolls are in the row's right-click menu. A roll replaces that row's hits only.
+
+**A row's own length (polyrhythms).** Click the number on a row and pick how many steps it runs before it repeats: a 3-step rim or a 5-step cowbell against a 16-step kick. The row's first pass repeats through the clip. The repeats are shaded, with a line where each starts, and clicking on a repeat edits the step it repeats. Pick **Whole Clip** to go back; the notes stay where they are.
+
+The **steps** menu sets how long a step is: 1/4 to 1/32, or 1/8 and 1/16 triplets. A new hit is a step long at velocity 100, and the louder a hit, the fuller its step is lit. Every edit (a click, or a whole drag) is one undo step.
+
+**With a Drum Sampler** the rows are its 16 pads, in pad order and named after their samples. Empty pads are dimmed.
+
+- **Pad** on a row (or double-click its name) opens the Drum Sampler at that pad, to tune it or change its sample.
+- On the Drum Sampler, **Drum Sequencer** (or right-click a pad > **Show in Drum Sequencer**) comes back here, at that pad's row.
+- **Drop a sample** on a row to put it on that pad, or right-click the row > **Load Sample**.
+
+**Without one**, the rows are Lathe's drum notes: kick, snare, rim, clap, the hats, tambourine, toms, cowbell, crash and ride, as Drums and most drum plug-ins play them. Any other note the clip has gets a row of its own at the bottom, so nothing is hidden.
 
 ## MIDI files
 

@@ -7,6 +7,7 @@
 #include "Mixer.h"
 #include "Notes.h"
 #include "PianoRoll.h"
+#include "DrumSequencer.h"
 #include "PluginBrowser.h"
 #include "TransportBar.h"
 #include "UpdateNotice.h"
@@ -79,6 +80,10 @@ private:
     void setStatus (const String&);
     void setMixerShown (bool);
     void showDetail (bool pianoRoll);
+    /** Opens a MIDI clip in the piano roll or the Drum Sequencer. */
+    void openNoteEditor (int trackId, int clipId, NoteView);
+    /** The Drum Sampler's way back: its track's drum part in the Drum Sequencer, at a pad. */
+    void showPadInSequencer (devices::DrumSampler&, int pad);
     void loadProjectFile (const File& file, const File& readFrom);   // all at once: the assistant and screenshots wait for it
     /** The same, but the plug-ins load one at a time between events, with a progress window and
         Cancel (the open song stays until they're all loaded). `then` runs once it has opened. */
@@ -117,6 +122,7 @@ private:
     MixerView mixer;
     DeviceChainView devices;
     PianoRoll pianoRoll;
+    DrumSequencer drumSequencer;
     std::unique_ptr<PluginBrowserWindow> browserWindow;
     std::unique_ptr<CloudController> cloud;
     std::unique_ptr<UpdateNotice> updateNotice;
@@ -159,7 +165,8 @@ private:
     Array<File> recentMenuFiles, templateMenuFiles;
     std::unique_ptr<FileChooser> chooser;
 
-    bool mixerShown = false, pianoRollShown = false, detailShown = true;
+    // pianoRollShown: a clip's notes are open (in the Drum Sequencer when drumsShown).
+    bool mixerShown = false, pianoRollShown = false, drumsShown = false, detailShown = true;
     int detailHeight = 190;
     uint32 statusTime = 0;
     // The welcome song's "Press Space to play it": it comes back when another message times out,

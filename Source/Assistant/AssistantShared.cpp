@@ -313,7 +313,8 @@ var toolDefinitions()
                                  { "description", "MIDI number (60 = C3, middle C) or a name like \"C1\", \"F#2\", \"Bb3\"" } }) },
             { "start_bar", prop ("number", "Song position in bars, 1-based, as get_notes gives it: 1.25 is the second beat of bar 1 in 4/4") },
             { "length_beats", prop ("number", "Length in beats (default 0.25, a 16th note)") },
-            { "velocity", prop ("integer", "1-127 (default 100)") } },
+            { "velocity", prop ("integer", "1-127 (default 100)") },
+            { "chance", prop ("number", "1-100: the % of times it plays, each time round (default 100: always)") } },
             { "pitch", "start_bar" });
 
         tools.add (tool ("write_notes", "Write MIDI notes",
@@ -685,6 +686,48 @@ var toolDefinitions()
                                        "(-1 left to 1 right), reverse (true/false), choke (a group 1 to 8 whose pads cut each other "
                                        "off, or 0 for none: the hats are in group 1)" } }) } },
                                  { "track", "action" }),
+                         false));
+        tools.add (tool ("drum_pattern", "Read and write a drum part as steps",
+                         "A MIDI clip's drum part as a step grid, as Lathe's Drum Sequencer shows it: one lane per drum, one character "
+                         "per step (. rest, x hit at velocity 100, X accent 120, o ghost 45, 1-9 velocity 14 to 127). On a track whose "
+                         "instrument is a Drum Sampler the lanes are its 16 pads, named after their samples; otherwise Lathe's drum notes "
+                         "(kick, snare, rim, clap, hat, phat, ohat, tamb, ltom, mtom, htom, cowbell, crash, ride), plus any other note the clip "
+                         "uses. It edits the clip's notes in place (the same notes the piano roll and get_notes show), lane by lane. "
+                         "Actions: get (every lane's steps, its chances where any hit plays by chance, plus notes off the grid); set (lanes: "
+                         "lane -> steps; each named lane is replaced in the whole clip, its steps looping to fill it; other lanes stay "
+                         "unless clear_others; and/or chance: lane -> how likely its hits are to play each time round; and/or lengths: "
+                         "lane -> its own length in steps, for polyrhythms; one undo step); "
+                         "randomize (lanes: a list; rolls each a new part that suits the drum, like the Drum Sequencer's dice; "
+                         "density sparse, medium or busy; one undo step); "
+                         "mute (mute and solo: lists of lanes to silence while the person listens: not saved, ends when the clip editor "
+                         "closes; empty lists unmute); set_view (view: drum_sequencer, piano_roll or auto: which editor the track's clips "
+                         "open in, saved with the song). To write a new part over bars, use write_notes' drum grids.",
+                         schema ({ { "track", prop ("string", "The MIDI track: name or id") },
+                                   { "action", prop ("string", "get (default), set, randomize, mute or set_view") },
+                                   { "clip", prop ("integer", "The clip's id (describe_track lists them). Default: the track's only MIDI clip") },
+                                   { "bar", prop ("number", "Or a bar the clip is in") },
+                                   { "resolution", prop ("string", "How long a step is: 1/16 (default), 1/8, 1/32, 1/4, 1/8T or 1/16T") },
+                                   { "lanes", object ({ { "type", var (Array<var> { "object", "array" }) }, { "description",
+                                       "set: lane -> steps, e.g. {\"kick\": \"x... x... x... x...\", \"snare\": \".... x... .... x...\"}. "
+                                       "A lane is a pad number (1-16, Drum Sampler), a drum name, a pad label or sample name, or a note "
+                                       "(\"C1\", 36). Spaces and | are ignored; \"....\" clears a lane. randomize: a list of lanes" } }) },
+                                   { "chance", object ({ { "type", "object" }, { "description",
+                                       "set: lane -> chance. A percentage (50 or \"50%\") for every hit in the lane, or steps like the "
+                                       "lanes' (x always, 1-9 10% to 90%, . leave as it is), e.g. {\"hat\": \"x5x5 x5x5\"}. "
+                                       "Each time round, a hit plays with that chance" } }) },
+                                   { "lengths", object ({ { "type", "object" }, { "description",
+                                       "set: lane -> its own length in steps (\"clip\": the whole clip again). Its first steps then repeat "
+                                       "through the clip, for polyrhythms: {\"hat\": 3, \"rim\": 5} against a 16-step kick. Later writes "
+                                       "to that lane keep repeating its first pass" } }) },
+                                   { "clear_others", prop ("boolean", "set: also clear every lane not given (default false)") },
+                                   { "density", prop ("string", "randomize: sparse, medium (default) or busy") },
+                                   { "seed", prop ("integer", "randomize: the same seed rolls the same parts") },
+                                   { "mute", object ({ { "type", "array" }, { "items", object ({ { "type", "string" } }) },
+                                                       { "description", "mute: the lanes to mute. randomize: use lanes instead" } }) },
+                                   { "solo", object ({ { "type", "array" }, { "items", object ({ { "type", "string" } }) },
+                                                       { "description", "mute: the lanes to solo (only they play)" } }) },
+                                   { "view", prop ("string", "set_view: drum_sequencer, piano_roll or auto") } },
+                                 { "track" }),
                          false));
     }
 

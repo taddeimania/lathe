@@ -21,6 +21,9 @@ struct Note
     double start = 0.0;    // beats, relative to the clip start
     double length = 1.0;   // beats
     float velocity = 0.8f;
+    /** How likely it is to play each time it comes round, 0..1 (the Drum Sequencer's Chance);
+        1, the usual, always. Saved only when it's less. */
+    float chance = 1.0f;
 };
 
 /** Non-note MIDI recorded from a controller: CC, pitch bend, aftertouch. */
@@ -49,6 +52,11 @@ struct Clip
     // midi
     std::vector<Note> notes;
     std::vector<MidiEvent> events;
+    /** Drum Sequencer lanes with a length of their own (pitch -> beats): the lane's notes in its
+        first `beats` repeat through the clip (DrumGrid::applyLoop), so a 3-step hat runs against
+        a 16-step kick. The notes are all there as usual; this is what the sequencer keeps in step
+        when the lane is edited. */
+    std::map<int, double> laneLoops;
 
     double end() const noexcept { return start + length; }
 };
@@ -56,6 +64,10 @@ struct Clip
 enum class TrackKind { audio, midi, bus, master };
 
 enum class Monitor { automatic = 0, in = 1, off = 2 };
+
+/** Which editor a MIDI track's clips open in. automatic: the Drum Sequencer when the track's
+    instrument is a Drum Sampler, else the piano roll (every song from before the choice). */
+enum class NoteView { automatic = 0, pianoRoll = 1, drums = 2 };
 
 struct Send
 {
@@ -261,7 +273,26 @@ struct Track
     std::shared_ptr<Send> getSend (int busId, bool create);
     Clip* findClip (int clipId);
     int indexOfClip (int clipId) const;
+
+    /** Which editor the track's MIDI clips open in (the choice, else what suits the instrument).
+        Saved with the song; like the lanes shown, it's a view, so not an undo step. */
+    NoteView noteView = NoteView::automatic;
+    NoteView effectiveNoteView() const;
+    /** The track's Drum Sampler (its first instrument, when that's one), or null. */
+    PluginSlot* drumSamplerSlot() const;
+
+    /** Drum Sequencer lanes muted or soloed while editing (by pitch): notes of a muted pitch, or
+        of any pitch but the soloed ones, don't play. Not saved, not undone; the editor clears them
+        when it closes. Message thread (the engine reads them when it rebuilds). */
+    std::set<int> mutedPitches, soloPitches;
+    bool pitchPlays (int pitch) const
+    {
+        return (soloPitches.empty() || soloPitches.count (pitch) > 0) && mutedPitches.count (pitch) == 0;
+    }
 };
+
+/** Is this slot Lathe's Drum Sampler? */
+inline bool isDrumSamplerSlot (const PluginSlot& s)   { return s.description.fileOrIdentifier == "lathe:drumsampler"; }
 
 struct EditSnapshot;
 
@@ -444,6 +475,9 @@ public:
     static constexpr const char* kParamAutomationAppVersion = "0.17.1";
     /** ...and one with samples on a Drum Sampler's pads (older Lathes drop them when they save). */
     static constexpr const char* kSamplerAppVersion = "0.18.0";
+    /** ...and one with notes that play by chance (older Lathes play them every time, and drop
+        the chance when they save). */
+    static constexpr const char* kChanceAppVersion = "0.19.0";
 
     // --- clip editing helpers (all positions in beats)
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */

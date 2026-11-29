@@ -103,6 +103,8 @@ private:
     /** A Drum Sampler's pads, samples, controls and kits. */
     var drumSampler (const var& args, String& status);
     var describeDrumSampler (const devices::DrumSampler&) const;
+    /** The Drum Sequencer: a clip's drum part as steps by lane, and which editor a track opens in. */
+    var drumPattern (const var& args, String& status);
 
     /** The installed plug-in a name means: exact name first, then a unique partial match.
         Sets `error` (naming the candidates when it's ambiguous) and returns nothing otherwise. */

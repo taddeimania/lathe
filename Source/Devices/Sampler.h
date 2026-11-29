@@ -162,6 +162,9 @@ public:
     void setControl (int pad, const String& name, float value)   { set (sampler::paramId (pad, name).toRawUTF8(), value); }
     /** Plays a pad now, as a note would (the panel's click). On = false ends it (for gated pads). */
     void audition (int pad, bool on, float velocity = 0.8f);
+    /** Asks the panel to show a pad (the Drum Sequencer's Pad button): the panel picks it up when
+        it opens, or on its next tick if it's open. -1: nothing asked. Message thread. */
+    int padToShow = -1;
     /** The pad played last (lights up on the panel), and when (ms counter). */
     std::atomic<int> lastHit { -1 };
     std::atomic<uint32> lastHitTime { 0 };
@@ -255,6 +258,8 @@ struct DrumSamplerHooks
     std::function<void (DrumSampler&, const String& label)> edited;
     /** For the panel's messages ("Drum Sampler pads take samples up to 30 seconds..."). */
     std::function<void (const String&)> showStatus;
+    /** Opens the Drum Sequencer on this Drum Sampler's track, at a pad's lane. */
+    std::function<void (DrumSampler&, int pad)> showInSequencer;
 };
 DrumSamplerHooks& drumSamplerHooks();
 

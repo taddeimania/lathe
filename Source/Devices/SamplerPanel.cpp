@@ -48,6 +48,12 @@ public:
         saveKit.onClick = [this] { askKitName(); };
         fillKits();
 
+        // Over to the Drum Sequencer, on this track's drum part at the picked pad's lane.
+        sequencerButton.setWantsKeyboardFocus (false);
+        sequencerButton.setTooltip ("Edit this track's drum part in the Drum Sequencer, at the picked pad's lane");
+        sequencerButton.onClick = [this] { showInSequencer (selected); };
+        addAndMakeVisible (sequencerButton);
+
         // The picked pad's controls, in sections (two rows).
         const std::vector<std::pair<const char*, std::vector<std::pair<const char*, const char*>>>> layout {
             { "Pitch", { { "tune", "Tune" }, { "cents", "Fine" } } },
@@ -105,7 +111,8 @@ public:
         const int bodyH = jmax (kGridH, kTitleH + kWaveH + 8 + 2 * (kTitleH + kKnobH) + kPad);
         setSize (w, kHeaderH + 8 + bodyH + 30);
 
-        selectPad (0);
+        selectPad (device.padToShow >= 0 ? device.padToShow : 0);
+        device.padToShow = -1;
         startTimerHz (30);
     }
 
@@ -122,7 +129,7 @@ public:
         g.drawHorizontalLine (kHeaderH - 1, 0.0f, (float) getWidth());
         g.setColour (theme::text);
         g.setFont (theme::font (16.0f, true));
-        g.drawText (device.displayName, header.reduced (kPad, 8).withRight (prevKit.getX() - 10), Justification::centredLeft, true);
+        g.drawText (device.displayName, header.reduced (kPad, 8).withRight (sequencerButton.getX() - 10), Justification::centredLeft, true);
 
         for (int i = 0; i < kNumPads; ++i)
             paintPad (g, i);
@@ -214,6 +221,8 @@ public:
         kitBox.setBounds (header.removeFromRight (190));
         header.removeFromRight (2);
         prevKit.setBounds (header.removeFromRight (28));
+        header.removeFromRight (12);
+        sequencerButton.setBounds (header.removeFromRight (124));
 
         auto body = getLocalBounds().withTrimmedTop (kHeaderH + 8).withTrimmedBottom (30);
         body.removeFromLeft (kPad);
@@ -558,6 +567,8 @@ private:
         m.addSeparator();
         m.addItem (4, "Copy", file != File() || sample != nullptr);
         m.addItem (5, "Paste", hasClipboard());
+        m.addSeparator();
+        m.addItem (6, "Show in Drum Sequencer", drumSamplerHooks().showInSequencer != nullptr);
         Component::SafePointer<SamplerEditor> self (this);
         m.showMenuAsync (PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (padBounds[(size_t) pad])), [self, pad] (int r)
         {
@@ -588,6 +599,8 @@ private:
                 self->fillKits();
                 self->repaint();
             }
+            else if (r == 6)
+                self->showInSequencer (pad);
         });
     }
 
@@ -698,8 +711,23 @@ private:
         repaint();
     }
 
+    void showInSequencer (int pad)
+    {
+        if (auto& hook = drumSamplerHooks().showInSequencer)
+            hook (device, pad);
+    }
+
     void timerCallback() override
     {
+        // The Drum Sequencer asked for a pad (its Pad button) while this was open.
+        if (device.padToShow >= 0)
+        {
+            selectPad (device.padToShow);
+            device.padToShow = -1;
+            if (auto* w = getTopLevelComponent())
+                w->toFront (true);
+        }
+
         // Follow automation and the assistant: the engine sets parameters without telling the
         // attachments, so show what plays (unless the control is being moved).
         bool dots = false;
@@ -748,7 +776,7 @@ private:
 
     DrumSampler& device;
     ComboBox kitBox;
-    TextButton prevKit { "<" }, nextKit { ">" }, saveKit { "Save Kit..." };
+    TextButton prevKit { "<" }, nextKit { ">" }, saveKit { "Save Kit..." }, sequencerButton { "Drum Sequencer" };
     std::vector<DrumSampler::Kit> kits;
     OwnedArray<SectionView> sections;
     std::array<Rectangle<int>, kNumPads> padBounds;

@@ -374,9 +374,9 @@ private:
                 mergeLanes (out, b[k], y[k], t[k], label, locate, y, t);
                 continue;
             }
-            if (key == "showAutomation")
+            if (key == "showAutomation" || key == "noteEditor")
             {
-                setOrRemove (&out, k, y[k]);   // which lanes you look at is yours
+                setOrRemove (&out, k, y[k]);   // which lanes you look at, and in which editor, is yours
                 continue;
             }
             const auto side = pick (b[k], y[k], t[k]);
