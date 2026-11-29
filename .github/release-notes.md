@@ -3,6 +3,29 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.19.0
+
+- **The Drum Sequencer.** Open a MIDI clip and pick **Drum Sequencer** from the menu in the piano roll's
+  toolbar: a row per drum and a step per sixteenth, like a drum machine. Click a step to add a hit, drag to
+  paint a run of them (or wipe them out), and set how hard each one plays in the velocity lane underneath.
+  Steps can be 1/4 to 1/32 or triplets. It edits the same notes as the piano roll, so you can switch back and
+  forth and lose nothing: a hit played a little off the beat, or held longer, stays exactly as it was. Mute
+  or solo a drum while you work on it. Lathe remembers which editor each track uses, and saves it with the song.
+- **Chance, dice and polyrhythms.** Give any hit a chance of playing (switch the lane at the bottom to
+  **Chance**), and it plays only some of the times it comes round, so a loop keeps moving. The dice on each
+  row roll a new part that suits the drum (busy hats, kicks on the downbeat, snares on the backbeat), sparse
+  to busy, one undo step a roll. And each row can have its own length: a 3-step rim against a 16-step kick,
+  its first pass repeating through the clip while you edit it.
+- **Made for the Drum Sampler.** On a Drum Sampler's track the sequencer opens on its own, with a row for each
+  of the 16 pads named after its sample (empty pads dimmed). Click a row's name to hear it, **Pad** to open
+  that pad on the Drum Sampler, and drop a sample on a row to put it on that pad. From the Drum Sampler,
+  **Drum Sequencer** comes straight back to the pad's row. Without a Drum Sampler, the rows are Lathe's drum
+  notes (kick, snare, hats, toms, cymbals), plus any other note the clip uses.
+- **The assistant can work the grid too:** a new `drum_pattern` tool reads and writes a clip's part lane by
+  lane (`"kick": "x... x... x... x..."`), by pad, drum or sample name, as one undo step. It sets chances and
+  lane lengths, rolls the dice, mutes lanes while you listen and chooses which editor a track opens in;
+  `describe_track` says which, and `get_notes` and `write_notes` carry a note's chance.
+
 ## New in 0.18.4
 
 - **A new invite password when the first one expired.** The temporary password in a Lathe Cloud invite
