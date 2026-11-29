@@ -3,6 +3,15 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.18.1
+
+- **Contact Lathe.** A new Help menu: **Lathe Guide**, **Contact Lathe…** (an email to hello@getlathe.app
+  with your Lathe version and system already filled in) and **Report a Problem…** (a new GitHub issue,
+  filled in the same way). The Lathe Cloud sign-in window gives the address too. Questions, help getting
+  a band set up, or just telling me what's annoying: I read every one.
+- **Fixed:** a possible freeze in the Drum Sampler when letting go of a pad's knob while its settings were
+  being restored (undo, or opening a song).
+
 ## New in 0.18.0
 
 - **Drum Sampler: your own drums.** A new instrument with 16 pads, one sample each. Drop a WAV, AIFF, FLAC
