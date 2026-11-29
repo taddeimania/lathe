@@ -3,6 +3,24 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.18.0
+
+- **Drum Sampler: your own drums.** A new instrument with 16 pads, one sample each. Drop a WAV, AIFF, FLAC
+  or MP3 onto a pad (or several onto the device or its track, to fill the empty pads), click a pad to hear
+  it, right-click for Replace, Clear, Show in Finder, Copy and Paste. The pads play Lathe's drum notes
+  (kick on C1, snare on D1, the hats on F#1, G#1 and A#1...), so drum parts written for Drums play the same.
+- **Each pad has its own controls:** tune and fine tune, start and end, reverse, attack and decay, one-shot
+  or gate, a low-pass filter (softer notes can play darker), level, pan and a choke group, so the closed
+  hat cuts off the open hat. Every knob can be automated, and loading samples, kits and moving knobs undo.
+- **Kits.** Save every pad as a kit and load it in any song. Two starter kits come with Lathe, Simple 909
+  and Simple 808, made from Lathe's own Drums.
+- **Samples travel with the song.** A pad's sample is copied into the song's Audio folder like an imported
+  clip, so Save As and Lathe Cloud keep it, and a bandmate who pulls the song gets your kick and snare.
+  A pad takes samples up to 30 seconds or 25 MB; a longer recording belongs on an audio track. Songs with
+  samples on a Drum Sampler need 0.18 to push, so update everyone in the band.
+- **The assistant can build a kit:** put samples on pads, set any pad's controls, and load or save kits
+  (`drum_sampler`), and `describe_track` reads every pad back.
+
 ## New in 0.17.2
 
 - **Comments know which revision they're about.** A comment on a track remembers the revision your copy
