@@ -112,7 +112,6 @@ private:
 
     // --- COLOR ---
     float satG = 0.0f;
-    float colorPeakIn = 0.0f, colorPeakOut = 0.0f;
 
     // --- WIDTH ---
     Biquad sideHp;
@@ -140,7 +139,7 @@ private:
         float hold = 1.0f, relCoef = 0.001f, lastGain = 1.0f;
         int refresh = 0;
     } limiter;
-    float limitGainMin = 1.0f, ceilingLin = 0.89f, targetLufs = -14.0f;
+    float ceilingLin = 0.89f, targetLufs = -14.0f;
 
     // --- smoothing ---
     Smoother smAmount, smGain, smDrive, smMatch;

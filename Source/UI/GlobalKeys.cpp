@@ -132,6 +132,7 @@ void uninstall()                              { action() = nullptr; }
 
 #if JUCE_MAC
 // The monitor lives in GlobalKeys.mm; it needs the action from here.
+std::function<void()>& macAction();
 std::function<void()>& macAction()   { return action(); }
 #endif
 } // namespace lathe::globalkeys

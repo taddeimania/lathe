@@ -166,7 +166,7 @@ private:
     float fade = 1.0f, fadeStep = 0.0f;   // 1 = all `current`
     float lastX = -1.0f, lastY = -1.0f, lastSize = -1.0f;
     int lastShape = -1;
-    float pan = 0.0f, erGain = 1.0f, tailGain = 0.4f, wanderDepth = 0.0f, wanderOffset = 0.0f;
+    float pan = 0.0f, erGain = 1.0f, tailGain = 0.4f, wanderDepth = 0.0f;
     SmoothRandom wander;
     Rng rng { 13 };
     std::array<OnePole, 2> dullLp, brightLp, lowCut, lowSplit, highSplit;

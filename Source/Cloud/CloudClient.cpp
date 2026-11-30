@@ -16,12 +16,14 @@ namespace
 {
 constexpr int kPartSizeFallback = 64 * 1024 * 1024;
 
+#if LATHE_CLOUD_DEV_OVERRIDES   // only the dev builds' LATHE_API_URL needs it
 String trimSlash (String s)
 {
     while (s.endsWithChar ('/'))
         s = s.dropLastCharacters (1);
     return s;
 }
+#endif
 
 } // namespace
 

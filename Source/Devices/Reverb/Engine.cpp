@@ -401,9 +401,9 @@ void Engine::processBlock (const float* inL, const float* inR, float* outL, floa
         if (reflect && std::abs (pan) > 0.001f)
         {
             // Equal-power pan of the middle; the sides narrow as it moves off centre.
-            const float m = 0.5f * (xl + xr), sd = 0.5f * (xl - xr) * (1.0f - std::abs (pan));
-            xl = m * std::sqrt (1.0f - pan) + sd;
-            xr = m * std::sqrt (1.0f + pan) - sd;
+            const float centre = 0.5f * (xl + xr), sd = 0.5f * (xl - xr) * (1.0f - std::abs (pan));
+            xl = centre * std::sqrt (1.0f - pan) + sd;
+            xr = centre * std::sqrt (1.0f + pan) - sd;
         }
         const float ol = (xl * dg + l) * og, orr = (xr * dg + r) * og;
         outL[i] = ol;

@@ -28,7 +28,7 @@ bool isLatheWindow (NSWindow* window)
 bool handleCommandEvent (NSEvent* event)
 {
     const auto flags = event.modifierFlags;
-    if ((flags & NSEventModifierFlagCommand) == 0 || ! isLatheWindow (event.window ?: [NSApp keyWindow]))
+    if ((flags & NSEventModifierFlagCommand) == 0 || ! isLatheWindow (event.window != nil ? event.window : [NSApp keyWindow]))
         return false;
     NSString* chars = event.charactersIgnoringModifiers;
     if (chars.length == 0)

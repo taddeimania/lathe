@@ -1388,10 +1388,12 @@ private:
             const auto& all = nc.getNotes();
             const auto n = all[(size_t) order[(size_t) row]];
             if (! n.isSongNote() && nc.reveal)
+            {
                 if (auto t = nc.ctx.edit.trackForNote (n))
                     nc.reveal (t->id, n.beat);
                 else
                     nc.reveal (-1, n.beat);       // not in this copy: just go to the time
+            }
             auto area = list.getRowPosition (row, true);
             nc.showThread (n.id, list.localAreaToGlobal (area));
         }

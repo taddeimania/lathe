@@ -2488,7 +2488,9 @@ void Engine::runPlugin (RenderGraph& g, RenderTrack& rt, size_t index, AudioBuff
     const AutomationSet::Lanes::Param* first = nullptr;
     int count = 0;
     if (const auto* lanes = lanesFor (g, *rt.track))
+    {
         for (auto& pl : lanes->params)
+        {
             if (pl.slot == p.slot.get())
             {
                 if (first == nullptr)
@@ -2496,7 +2498,11 @@ void Engine::runPlugin (RenderGraph& g, RenderTrack& rt, size_t index, AudioBuff
                 ++count;
             }
             else if (first != nullptr)
+            {
                 break;
+            }
+        }
+    }
 
     const bool bypassed = p.slot->bypassed.load();
     auto process = [&] (AudioBuffer<float>& view, MidiBuffer& midi)
@@ -2888,7 +2894,7 @@ void Engine::mixBus (RenderGraph& g, RenderTrack& rt, int64 pos, int len, int of
             g.master.buffer.addFrom (ch, 0, rt.buffer, ch, 0, len);
 }
 
-void Engine::renderClips (RenderGraph& g, RenderTrack& rt, int64 pos, int len)
+void Engine::renderClips (RenderGraph&, RenderTrack& rt, int64 pos, int len)
 {
     const int64 windowEnd = pos + len;
     float* tmp[2] = { rt.scratch.getWritePointer (0), rt.scratch.getWritePointer (1) };
