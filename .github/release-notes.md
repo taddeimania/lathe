@@ -3,6 +3,17 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.20.0
+
+- **Getting Started.** New to Lathe? A short checklist now sits in the corner of the window: play the
+  welcome song, hook up your audio interface, record a take, export a mix, and (if you like) share a song
+  with a bandmate on Lathe Cloud. Each step ticks itself off when you do it. **Show Me** points right at
+  the button you need, or opens Export or Share for you. Fold it to one line or close it; **Help > Getting
+  Started** brings it back. It only shows up by itself the first time Lathe runs, and what you've ticked
+  stays on your computer.
+- **The assistant can walk you through it:** `getting_started` says which steps are done and what's next,
+  and can do any step's Show Me.
+
 ## New in 0.19.1
 
 - The Drum Sequencer release, built properly: 0.19.0's builds didn't finish, so this is the first
