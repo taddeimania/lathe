@@ -179,6 +179,7 @@ target_sources(Lathe PRIVATE
     Source/Model/Keys.cpp
     Source/Model/Chords.cpp
     Source/Model/NoteEdit.cpp
+    Source/Model/GettingStarted.cpp
     Source/Model/DrumGrid.cpp
     Source/Model/Automation.cpp
     Source/Model/MidiImport.cpp
@@ -219,6 +220,7 @@ target_sources(Lathe PRIVATE
     Source/UI/UpdateNotice.cpp
     Source/Patcher/Updater.cpp
     Source/UI/PianoRoll.cpp
+    Source/UI/GettingStartedCard.cpp
     Source/UI/DrumSequencer.cpp
     Source/UI/Dialogs.cpp
     Source/UI/PluginBrowser.cpp
@@ -412,6 +414,7 @@ if(LATHE_BUILD_TESTS)
         Source/Model/Keys.cpp
         Source/Model/Chords.cpp
         Source/Model/NoteEdit.cpp
+        Source/Model/GettingStarted.cpp
         Source/Model/DrumGrid.cpp
         Source/Model/Automation.cpp
         Source/Model/MidiImport.cpp
@@ -439,6 +442,7 @@ if(LATHE_BUILD_TESTS)
         Source/UI/CloudUI.cpp
         Source/UI/CloudLibrary.cpp
         Source/UI/Theme.cpp
+        Source/UI/GettingStartedCard.cpp
         Source/UI/Widgets.cpp
         Source/UI/GlobalKeys.cpp
         Source/UI/Dialogs.cpp

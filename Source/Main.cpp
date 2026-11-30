@@ -1,6 +1,7 @@
 #include "Bench/Benchmark.h"
 #include "UI/MainComponent.h"
 #include "Cloud/Milestones.h"
+#include "Model/GettingStarted.h"
 #include "Cloud/CrashReports.h"
 #include "Devices/Device.h"
 #include "Devices/Sampler.h"
@@ -147,7 +148,10 @@ public:
         // says so next time (Cloud/CrashReports.h).
         crashes::install (options.getDefaultFile().getSiblingFile ("Crashes"));
         if (neverRunBefore)
+        {
             milestones::markNeverRunBefore (*properties.getUserSettings());
+            gettingstarted::markNewInstall (*properties.getUserSettings());   // Help > Getting Started shows
+        }
         if (screenshotsDir != File())
         {
             properties.getUserSettings()->setValue ("autoUpdateCheck", false);

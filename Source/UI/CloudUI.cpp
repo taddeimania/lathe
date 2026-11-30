@@ -1,5 +1,6 @@
 #include "CloudUI.h"
 #include "../Cloud/Milestones.h"
+#include "../Model/GettingStarted.h"
 #include "../Cloud/Contact.h"
 #include "../Cloud/ProjectDiff.h"
 #include "CloudUIHelpers.h"
@@ -1362,6 +1363,7 @@ void CloudController::doPush (const String& parent, const String& message)
         }
         const auto& r = outcome->revision;
         milestones::reach (settings, "pushed");
+        gettingstarted::tick (settings, "shared");
         hooks.setStatus ("Pushed " + r.label() + ": " + r.summary.upToFirstOccurrenceOf ("\n", false, false));
         waitingHead = waitingText = {};
         updateStatus();
@@ -1420,6 +1422,7 @@ void CloudController::pushYourTracks (const String& message, int attempt)
         }
         const auto& r = outcome->revision;
         milestones::reach (settings, "pushed");
+        gettingstarted::tick (settings, "shared");
         hooks.setStatus ("Pushed " + ctx.pushTrackNames + " as " + r.label() + ". What else you changed is still here, not in the cloud.");
         waitingHead = waitingText = {};
         updateStatus();

@@ -14,6 +14,16 @@ Download Lathe from [getlathe.app](https://getlathe.app/#download). It's free, f
 
 Lathe opens a short song, **Welcome to Lathe**, made with its own instruments. Press **Space** to hear it. The hint at the bottom of the window comes back until you do.
 
+### The Getting Started checklist
+
+A short checklist sits in the bottom right corner: play the welcome song, hook up your audio interface, record a take, export a mix, and (if you like) share a song with a bandmate on Lathe Cloud. Each step ticks itself off when you do it, so there's nothing to click through.
+
+![The Getting Started checklist, two steps in.](https://getlathe.app/img/docs/docs-getting-started.jpg)
+
+- **Show Me** points at the control for a step (the play button, the record button, your audio interface at the top right), or opens Export or Share for you.
+- The arrow folds it to one line; **x** closes it. **Help > Getting Started** brings it back.
+- It only appears by itself the first time Lathe runs on a computer. What you've ticked stays on your computer; it isn't sent anywhere.
+
 It also asks one question: whether it may share a few anonymous milestones, like the first time you record something, so we can see where new people get stuck.
 
 ![The question Lathe asks the first time it opens.](https://getlathe.app/img/welcome-milestones.jpg)
@@ -69,6 +79,7 @@ If you were working on a saved song, Lathe offers to recover your unsaved change
 
 ## Getting help
 
+- **Help > Getting Started** shows the [checklist](#the-getting-started-checklist) again.
 - **Help > Lathe Guide** opens this guide.
 - **Help > Contact Lathe...** starts an email to [hello@getlathe.app](mailto:hello@getlathe.app), with your Lathe version and system at the bottom. Joel, who makes Lathe, reads it and writes back. Write about anything: a question, Lathe Cloud, getting your band set up, or what you'd like Lathe to do.
 - **Help > Report a Problem...** opens a new issue on [GitHub](https://github.com/taddeimania/lathe/issues) with your version and system filled in. Say what you did, what you expected, and what happened.

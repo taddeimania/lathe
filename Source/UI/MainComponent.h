@@ -11,6 +11,7 @@
 #include "PluginBrowser.h"
 #include "TransportBar.h"
 #include "UpdateNotice.h"
+#include "GettingStartedCard.h"
 
 namespace lathe
 {
@@ -157,6 +158,14 @@ private:
     std::unique_ptr<Divider> divider;
     Label statusLeft, statusRight;
     TooltipWindow tooltips { this, 600 };
+    /** Help > Getting Started: the checklist in the corner, and Show Me's ring around a control. */
+    GettingStartedCard gettingStarted { settings };
+    Spotlight spotlight;
+    Rectangle<int> songArea;   // where the arrangement or mixer is (the card sits in its corner)
+    void placeGettingStarted();
+    void showMeStep (const String& stepId);
+    /** Points the Show Me ring at a control anywhere in the window. */
+    void pointAt (Component&);
 
     RecentlyOpenedFilesList recentFiles;
     // The files behind the File menu's items, as they were when the menu was built. The Mac

@@ -1,5 +1,6 @@
 #include "Dialogs.h"
 #include "../Cloud/Milestones.h"
+#include "../Model/GettingStarted.h"
 #include "../Cloud/CrashReports.h"
 #include "BinaryData.h"
 
@@ -558,6 +559,7 @@ public:
         if (! cancelled && r.wasOk())
         {
             milestones::reach (appSettings, "exported");
+            gettingstarted::tick (appSettings, "exported");
             auto options = MessageBoxOptions()
                                .withIconType (MessageBoxIconType::InfoIcon)
                                .withTitle ("Export finished")

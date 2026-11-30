@@ -60,6 +60,10 @@ public:
 
     std::function<void (bool mixer)> onViewChange;
     std::function<void()> onOpenSettings;
+    /** For Help > Getting Started's Show Me, which points at them. */
+    Component& getPlayButton()      { return playButton; }
+    Component& getRecordButton()    { return recordButton; }
+    Component& getSettingsButton()  { return deviceButton; }
     void setMixerShown (bool);
 
 private:

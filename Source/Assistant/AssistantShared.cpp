@@ -752,6 +752,17 @@ var toolDefinitions()
                                { "rounds", prop ("integer", "Rounds of 1 core + all cores, 1 to 3 (default 2)") } }),
                      false));
 
+    tools.add (tool ("getting_started", "Getting Started checklist",
+                     "Help > Getting Started: the checklist Lathe shows someone new, in the corner of its window. Its steps "
+                     "tick themselves off when the person does them: played (play the welcome song), interface (Lathe hears "
+                     "an audio interface's inputs), recorded (a first take), exported (a mix), and shared (pushed a song to "
+                     "Lathe Cloud; optional). status says which are done and which is next, so you can walk someone through "
+                     "Lathe; show and hide put the card on screen or close it; show_me does what the card's Show Me button "
+                     "does for a step (points at the play, record or audio interface button, or opens Export or Share). "
+                     "Only the person can do the steps themselves: recording needs them.",
+                     schema ({ { "action", prop ("string", "status (the default), show, hide or show_me") },
+                               { "step", prop ("string", "For show_me: played, interface, recorded, exported or shared") } }),
+                     false));
     tools.add (tool ("stop", "Stop",
                      "Stops playback, like pressing Stop. If the person is recording, this finishes the recording and "
                      "keeps the take, exactly as the Stop button does. Only the person can start a recording; no tool does.",

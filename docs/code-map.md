@@ -5,6 +5,7 @@ Source/
   Model/Edit.*          project model, clip split/trim/clear, undo (with step labels and who), JSON, monitor (cue) mixes
   Model/Keys.*          the key lane: scales, key names (read and spelled), the key at a beat; where notes sit on a guitar, bass, ukulele and keyboard
   Model/Chords.*        a key's chords by degree (numerals, 7ths, sus, power; letter spelling) and their voicings on guitar, bass, ukulele and keyboard
+  Model/GettingStarted.* Help > Getting Started's steps, ticked in the settings at the milestones' moments (kept locally either way)
   Model/NoteEdit.*      the piano roll's note edits without the UI: copy/paste, duplicate, nudge, velocity ramps, legato, split, glue, reverse, invert, quantize with strength and swing
   Model/DrumGrid.*      the Drum Sequencer's steps without the UI: hits in a step, toggle and paint, velocity, lanes (a Drum Sampler's pads or the drum notes), lanes as text for drum_pattern
   Model/Automation.*    automation lanes (docs/automation.md): points, shapes, units, range replace, ramps, JSON; AutoCurve, a lane compiled for playback (samples, declicked steps); plug-in parameter targets (slot tag + parameter id, steps for switches)
@@ -45,6 +46,7 @@ Source/
 ThirdParty/mutable/     the vendored MIT DSP behind those four (see its README for source and changes)
   Engine/AudioPool.*    memory-mapped WAV playback, thumbnails, import/convert, copying with progress
   UI/CloudLinks.*       invite links and listening links (pages on getlathe.app), Cloud menu
+  UI/GettingStartedCard.* the checklist card in the main window's corner, and Show Me's pulsing ring
   UI/PlayAlong.*        View > Play Along: the key at the playhead on guitar, bass, ukulele or keyboard, the next key fading in; the chord sheet for that instrument
   UI/UndoHistory.*      Edit > Undo History: every undo step, who made it (you or the assistant), click to go back
   UI/AutomationLane.*   automation lanes under a track in the arrangement and their headers, the dot beside an automated control, its right-click menu

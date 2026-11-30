@@ -33,6 +33,7 @@
 #include "UI/CloudLinks.h"
 #include "UI/UndoHistory.h"
 #include "UI/PlayAlong.h"
+#include "UI/GettingStartedCard.h"
 #include "UI/StripLayout.h"
 #include "UI/GlobalKeys.h"
 #include "Model/StemFolder.h"
@@ -6045,6 +6046,78 @@ int main (int argc, char** argv)
         folder.deleteRecursively();
     }
 
+    std::cout << "Getting Started checklist" << std::endl;
+    {
+        namespace gs = gettingstarted;
+        PropertiesFile::Options o;
+        const auto file = dir.getChildFile ("getting-started.settings");
+        file.deleteFile();
+        PropertiesFile s (file, o);
+        check (! gs::isShown (s) && gs::doneCount (s) == 0, "an existing install doesn't show it by itself");
+        gs::markNewInstall (s);
+        check (gs::isShown (s) && gs::next (s) != nullptr && String (gs::next (s)->id) == "played", "a new install shows it, starting at play");
+        gs::hide (s);
+        gs::markNewInstall (s);
+        check (! gs::isShown (s), "closing it is for good (only Help brings it back)");
+        gs::show (s);
+        check (gs::isShown (s) && ! gs::isCollapsed (s), "Help > Getting Started brings it back, unfolded");
+
+        gs::tick (s, "played");
+        gs::tick (s, "played");
+        gs::tick (s, "not-a-step");
+        check (gs::doneCount (s) == 1 && gs::isDone (s, "played") && String (gs::next (s)->id) == "interface",
+               "a step ticks once; anything else is ignored");
+        gs::tick (s, "recorded");
+        check (String (gs::next (s)->id) == "interface", "steps can be done in any order; next is the first one left");
+        for (auto id : { "interface", "exported" })
+            gs::tick (s, id);
+        check (gs::isFinished (s) && gs::doneCount (s) == 4 && gs::requiredCount() == 4 && String (gs::next (s)->id) == "shared",
+               "finished without the optional Cloud step, which is still offered");
+        s.saveIfNeeded();
+        {
+            PropertiesFile again (file, o);
+            check (gs::isDone (again, "exported") && gs::isShown (again), "kept in the settings");
+        }
+
+        GettingStartedCard card (s);
+        const auto open = card.preferredSize();
+        gs::setCollapsed (s, true);
+        check (card.preferredSize().y < open.y, "the card folds to one line");
+        gs::setCollapsed (s, false);
+
+        // The assistant's getting_started, through the app's hook.
+        Edit e;
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        assistant::Tools tools (e, eng);
+        String status, pointed;
+        auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        tools.project.gettingStarted = [&] (const String& action, const String& step, String& error) -> var
+        {
+            if (action == "hide") gs::hide (s);
+            if (action == "show") gs::show (s);
+            if (action == "show_me")
+            {
+                if (gs::find (step) == nullptr) { error = "No step called " + step; return {}; }
+                pointed = step;
+            }
+            return gs::status (s);
+        };
+        auto r = tools.call ("getting_started", JSON::parse ("{}"), status);
+        const auto st = JSON::parse (text (r));
+        check (! (bool) r["isError"] && (int) st["done"] == 4 && st["next"].toString() == "shared" && st["steps"].size() == 5,
+               "status says what's done and what's next: " + text (r));
+        r = tools.call ("getting_started", JSON::parse (R"({"action":"hide"})"), status);
+        check (! (bool) r["isError"] && ! gs::isShown (s) && status.contains ("Closed"), "hide closes the card");
+        r = tools.call ("getting_started", JSON::parse (R"({"action":"show_me","step":"recorded"})"), status);
+        check (! (bool) r["isError"] && pointed == "recorded", "show_me does what the card's Show Me does");
+        r = tools.call ("getting_started", JSON::parse (R"({"action":"show_me"})"), status);
+        check ((bool) r["isError"], "show_me needs a step");
+        r = tools.call ("getting_started", JSON::parse (R"({"action":"dance"})"), status);
+        check ((bool) r["isError"], "an unknown action is refused");
+        file.deleteFile();
+    }
+
     std::cout << "Cloud: an expired invite" << std::endl;
     {
         using cloud::Client;
@@ -8494,7 +8567,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 25 && listed["id"].toString() == "a", "tools/list has the twenty-five tools");
+        check (listed["result"]["tools"].size() == 26 && listed["id"].toString() == "a", "tools/list has the twenty-six tools");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);

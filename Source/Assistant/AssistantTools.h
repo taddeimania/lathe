@@ -46,6 +46,9 @@ public:
         std::function<String (const File& templateFile)> newProject;   // File() = a plain new project
         std::function<String (const File&)> openProject;
         std::function<String (const File& saveAs)> save;               // File() = save where it is
+        /** Help > Getting Started (getting_started): action "status", "show", "hide" or "show_me"
+            (with a step id). Returns the checklist's status, or sets error. */
+        std::function<var (const String& action, const String& step, String& error)> gettingStarted;
         File projectsDir = getProjectsDir(), templatesDir = getTemplatesDir();
     };
     ProjectHooks project;
@@ -77,6 +80,7 @@ private:
     double toBeats (double bar) const     { return (bar - 1.0) * edit.beatsPerBar(); }
 
     var getNotes (const var& args) const;
+    var gettingStarted (const var& args, String& status);
     var writeNotes (const var& args, String& status);
     var importMidi (const var& args, String& status);
     var convertToMidi (const var& args, String& status);

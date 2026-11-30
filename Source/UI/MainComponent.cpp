@@ -32,7 +32,7 @@ namespace menu
         addAudio = 200, addMidi, addReturn, deleteTrack, groupTracks, ungroupTracks,
         toggleView = 300, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong,
         settings = 400, scan, metronome, browser, checkUpdates, autoUpdates, assistant,
-        guide = 500, contactLathe, reportProblem,
+        guide = 500, contactLathe, reportProblem, gettingStartedItem,
         templateBase = 1000, deleteTemplateBase = 1500, restoreTemplates = 1999, recentBase = 2000
     };
 }
@@ -324,7 +324,7 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
         }
     }
     engine.onDeviceChanged = [this] { refreshAll(); };
-    engine.onRecordingFinished = [this] { refreshAll(); milestones::reach (settings, "recorded"); };
+    engine.onRecordingFinished = [this] { refreshAll(); milestones::reach (settings, "recorded"); gettingstarted::tick (settings, "recorded"); };
 
     host.onScanProgress = [this] { statusRight.setText (host.getScanStatus(), dontSendNotification); };
     host.onScanFinished = [this]
@@ -442,6 +442,12 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     pushBanner.setBorderSize ({ 0, 12, 0, 12 });
     addChildComponent (pushBanner);
     ctx.pushTracksChanged = [this] { showPushBanner(); };
+
+    // Help > Getting Started: the checklist (a new install shows it) and Show Me's ring.
+    gettingStarted.onShowMe = [this] (const String& id) { showMeStep (id); };
+    gettingStarted.onLayoutChanged = [this] { placeGettingStarted(); menuItemsChanged(); };
+    addChildComponent (gettingStarted);
+    addChildComponent (spotlight);
 
     // Changes set aside while you listen to a newer revision: put them back from here.
     setAsideBar.putBack.onClick = [this] { if (cloud != nullptr) cloud->putBackChanges(); };
@@ -1148,6 +1154,29 @@ void MainComponent::connectAssistantToProjects()
     // File > New, Open and Save for the AI assistant's tools: the same as the menu, without
     // dialogs (the tools have already settled unsaved changes, and say what went wrong).
     auto& hooks = aiAssistant->projectHooks();
+    hooks.gettingStarted = [this] (const String& action, const String& step, String& error) -> var
+    {
+        if (action == "show")
+            gettingstarted::show (settings);
+        else if (action == "hide")
+            gettingstarted::hide (settings);
+        else if (action == "show_me")
+        {
+            const auto* st = gettingstarted::find (step);
+            if (st == nullptr)
+            {
+                error = "No step called \"" + step + "\": played, interface, recorded, exported or shared.";
+                return {};
+            }
+            if (! gettingStarted.wanted())
+                gettingstarted::show (settings);
+            showMeStep (step);
+            auto out = gettingstarted::status (settings);
+            out.getDynamicObject()->setProperty ("pointedAt", String (st->title));
+            return out;
+        }
+        return gettingstarted::status (settings);
+    };
     hooks.newProject = [this] (const File& templateFile) -> String
     {
         newProject (templateFile);
@@ -1534,12 +1563,16 @@ void MainComponent::timerCallback()
 
     if (++ticks % 30 == 0)
     {
-        if (milestones::choice (settings) == milestones::Choice::yes)
+        // The milestones (if they said yes) and Help > Getting Started's steps.
+        if (engine.isPlaying())
         {
-            if (engine.isPlaying())
-                milestones::reach (settings, "played");
-            if (auto* d = engine.deviceManager.getCurrentAudioDevice(); d != nullptr && d->getActiveInputChannels().countNumberOfSetBits() > 0)
-                milestones::reach (settings, "interface");
+            milestones::reach (settings, "played");
+            gettingstarted::tick (settings, "played");
+        }
+        if (auto* d = engine.deviceManager.getCurrentAudioDevice(); d != nullptr && d->getActiveInputChannels().countNumberOfSetBits() > 0)
+        {
+            milestones::reach (settings, "interface");
+            gettingstarted::tick (settings, "interface");
         }
         showAssistantBar();   // goes away a little after the assistant's last step
         if (welcomeHint.isNotEmpty() && (engine.isPlaying() || edit.projectFile != welcomeSongFile))
@@ -1808,6 +1841,62 @@ void MainComponent::resized()
 
     arrangement.setBounds (r);
     mixer.setBounds (r);
+    songArea = r;
+    placeGettingStarted();
+    spotlight.setBounds (getLocalBounds());
+}
+
+//==============================================================================
+void MainComponent::placeGettingStarted()
+{
+    const bool want = gettingStarted.wanted() && ! forScreenshots;
+    gettingStarted.setVisible (want);
+    if (! want)
+        return;
+    const auto size = gettingStarted.preferredSize();
+    // The bottom right of the song, clear of the scroll bar.
+    gettingStarted.setBounds (songArea.getRight() - size.x - 22, songArea.getBottom() - size.y - 22, size.x, size.y);
+    gettingStarted.toFront (false);
+    spotlight.toFront (false);
+}
+
+void MainComponent::pointAt (Component& c)
+{
+    if (c.isShowing())
+        spotlight.point (getLocalArea (&c, c.getLocalBounds()));
+}
+
+void MainComponent::showMeStep (const String& id)
+{
+    const auto* step = gettingstarted::find (id);
+    if (step == nullptr)
+        return;
+    setStatus (step->detail);
+    if (id == "played")
+    {
+        if (mixerShown) setMixerShown (false);
+        pointAt (transport.getPlayButton());
+    }
+    else if (id == "interface")
+    {
+        pointAt (transport.getSettingsButton());
+    }
+    else if (id == "recorded")
+    {
+        pointAt (transport.getRecordButton());
+    }
+    else if (id == "exported")
+    {
+        showExportDialog (ctx);
+    }
+    else if (id == "shared" && cloud != nullptr)
+    {
+        // Signed in, it's Cloud > Share; otherwise sign in first and then share.
+        if (cloud->isSignedIn())
+            cloud->shareProject();
+        else
+            cloud->showSignIn ([this] { if (cloud != nullptr) cloud->shareProject(); });
+    }
 }
 
 //==============================================================================
@@ -1977,6 +2066,7 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
     }
     else if (index == 6)
     {
+        item (menu::gettingStartedItem, "Getting Started", {}, true, gettingStarted.wanted());
         item (menu::guide, "Lathe Guide", {});
         m.addSeparator();
         item (menu::contactLathe, "Contact Lathe...", {});
@@ -2143,6 +2233,10 @@ void MainComponent::menuItemSelected (int id, int)
         case menu::browser:       openPluginBrowser(); break;
         case menu::checkUpdates:  openPatcher(); break;
         case menu::guide:         URL (contact::kGuideUrl).launchInDefaultBrowser(); break;
+        case menu::gettingStartedItem:
+            if (gettingStarted.wanted()) gettingstarted::hide (settings);
+            else                         gettingstarted::show (settings);
+            break;
         case menu::contactLathe:  contact::writeEmail(); break;
         case menu::reportProblem: contact::reportProblem(); break;
         case menu::autoUpdates:
@@ -2904,6 +2998,26 @@ void MainComponent::runDocShots (const File& outDir, const File& song, std::func
         const auto lanes = me.arrangement.getBounds();
         shot (me, "docs-tracks.jpg", { lanes.getX(), lanes.getY(), jmin (lanes.getWidth(), 820), jmin (lanes.getHeight(), 360) });
         shot (me, "docs-devices.jpg", me.devices.getBounds());
+
+        // Help > Getting Started, two steps in, the next one's Show Me ring on the record button.
+        {
+            gettingstarted::show (me.settings);
+            gettingstarted::tick (me.settings, "played");
+            gettingstarted::tick (me.settings, "interface");
+            const auto size = me.gettingStarted.preferredSize();
+            me.gettingStarted.setBounds (me.songArea.getRight() - size.x - 22, me.songArea.getBottom() - size.y - 22, size.x, size.y);
+            me.gettingStarted.setVisible (true);
+            me.gettingStarted.refresh();
+            me.gettingStarted.toFront (false);
+            const auto card = me.gettingStarted.getBounds();
+            shot (me, "docs-getting-started.jpg", card.expanded (40, 30).getIntersection (me.getLocalBounds()));
+            me.spotlight.setBounds (me.getLocalBounds());
+            me.pointAt (me.transport.getRecordButton());
+            shot (me, "docs-show-me.jpg", me.transport.getBounds().withTrimmedRight (me.transport.getWidth() / 2).withHeight (me.transport.getHeight() + 12));
+            me.spotlight.setVisible (false);
+            me.gettingStarted.setVisible (false);
+            gettingstarted::hide (me.settings);
+        }
 
         // The channel EQ, with a low cut and a dip on the bass.
         if (auto bass = named ("Bass"))

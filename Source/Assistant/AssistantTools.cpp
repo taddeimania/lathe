@@ -127,8 +127,30 @@ var Tools::call (const String& name, const var& args, String& status)
         return drumSampler (args, status);
     if (name == "drum_pattern")
         return drumPattern (args, status);
+    if (name == "getting_started")
+        return gettingStarted (args, status);
 
     return toolText ("Unknown tool: " + name, true);
+}
+
+var Tools::gettingStarted (const var& args, String& status)
+{
+    if (! project.gettingStarted)
+        return toolText ("Getting Started isn't available here.", true);
+    const auto action = args.getProperty ("action", "status").toString().trim().toLowerCase();
+    const auto step = args.getProperty ("step", {}).toString().trim().toLowerCase();
+    if (! StringArray { "status", "show", "hide", "show_me" }.contains (action))
+        return toolText ("action is status, show, hide or show_me.", true);
+    if (action == "show_me" && step.isEmpty())
+        return toolText ("show_me needs a step: played, interface, recorded, exported or shared.", true);
+    String error;
+    const auto result = project.gettingStarted (action, step, error);
+    if (error.isNotEmpty())
+        return toolText (error, true);
+    if (action == "show")      status = "Showed the Getting Started checklist";
+    else if (action == "hide") status = "Closed the Getting Started checklist";
+    else if (action == "show_me") status = "Pointed at how to do \"" + result.getProperty ("pointedAt", step).toString() + "\"";
+    return toolText (JSON::toString (result, true, 4));
 }
 
 std::shared_ptr<Track> Tools::findTrack (const var& key) const
