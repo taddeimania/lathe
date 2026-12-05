@@ -178,6 +178,7 @@ public:
     std::shared_ptr<PluginSlot> remakeSlot (PluginSlot& slot, bool separate, String& error);
     void prepareSlot (PluginSlot&);
     PluginHost& getPluginHost() noexcept   { return host; }
+    AudioPool& getPool() noexcept          { return pool; }
 
     // --- export
     struct ExportSettings

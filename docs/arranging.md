@@ -20,7 +20,9 @@ Add one with **+ Audio** or **+ MIDI** under the tracks, by right-clicking empty
 | Cmd/Ctrl+Shift+T | Add a MIDI track |
 | Cmd/Ctrl+Alt+T | Add a return |
 
-Right-click a track's name for **Rename...**, **Colour**, **Group**, **Move up** and **Move down**, **Export This Track...** (see [Exporting](exporting.md#one-track-or-a-few)) and **Delete track**. Double-click a name to rename it in place: Return keeps the new name, Escape cancels.
+Right-click a track's name for **Rename...**, **Duplicate Track**, **Colour**, **Group**, **Move up** and **Move down**, **Export This Track...** (see [Exporting](exporting.md#one-track-or-a-few)) and **Delete track**. Double-click a name to rename it in place: Return keeps the new name, Escape cancels.
+
+**Duplicate Track** puts a copy of an audio or MIDI track just below it, called "*name* Copy": its plug-ins with their settings, clips, sends, EQ, automation and routing. The copy isn't armed, so the two don't record the same input. One undo step takes it away again.
 
 Click a track's name to select it. Cmd/Ctrl-click or Shift-click selects several.
 
@@ -60,11 +62,11 @@ Paste goes to the **start marker** on the selected track: click an empty spot in
 ### Split and join
 
 - **Cmd/Ctrl+E** splits the selected clips at the start marker (or right-click a clip > **Split at start marker**).
-- **Cmd/Ctrl+J** joins the selected clips on each track into one clip. Audio clips are rendered to a new file; MIDI clips simply become one clip with all their notes. Joining more than two minutes of audio shows a progress bar with **Cancel**, which leaves the clips as they were.
+- **Cmd/Ctrl+J** joins the selected clips on each track into one clip. Audio clips are rendered to a new file (with any [tempo and pitch](tempo-and-pitch.md) changes baked in); MIDI clips simply become one clip with all their notes. Joining more than two minutes of audio shows a progress bar with **Cancel**, which leaves the clips as they were.
 
 ### More on a clip's menu
 
-Right-click a clip for **Rename...**, **Copy**, **Paste at Start Marker**, **Duplicate**, **Join**, **Split**, **Add Comment Here...** and **Delete**. An audio clip also has **Clip gain** (+6 to -12 dB), **Convert to MIDI** (see [MIDI](midi.md#converting-audio-to-midi)) and **Show file**. A MIDI clip has **Edit notes...** and **Export as MIDI File...**.
+Right-click a clip for **Rename...**, **Copy**, **Paste at Start Marker**, **Duplicate**, **Join**, **Split**, **Add Comment Here...** and **Delete**. An audio clip also has **Clip gain** (+6 to -12 dB), **Tempo and Pitch...**, **Follow Song Tempo** and **Match Song Key** (see [Tempo and pitch](tempo-and-pitch.md)), **Convert to MIDI** (see [MIDI](midi.md#converting-audio-to-midi)) and **Show file**. A MIDI clip has **Edit notes...** and **Export as MIDI File...**.
 
 ## Importing audio
 

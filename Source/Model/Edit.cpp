@@ -303,6 +303,41 @@ void Edit::moveTrack (int trackId, int newIndex)
     }
 }
 
+std::shared_ptr<Track> Edit::duplicateTrack (int trackId, const PluginFactory& makePlugin)
+{
+    auto it = std::find_if (tracks.begin(), tracks.end(), [trackId] (auto& t) { return t->id == trackId; });
+    if (it == tracks.end() || ! (*it)->holdsClips())
+        return {};
+    const auto source = *it;
+
+    // Through the same path as saving and opening a song, so everything the file keeps comes
+    // along (a Drum Sampler's pads too: their files are shared, as clips' audio is).
+    ensureWorkDir();
+    auto copy = trackFromVar (trackToVar (*source, false), workDir, makePlugin);
+    copy->id = newId();
+    copy->uid = newTrackUid();
+    copy->arm = false;   // two armed tracks would record the same input twice
+    for (auto& c : copy->clips)
+        c.id = newId();
+
+    auto taken = [this] (const String& n)
+    {
+        for (auto* list : { &tracks, &buses })
+            for (auto& t : *list)
+                if (t->name.equalsIgnoreCase (n))
+                    return true;
+        return false;
+    };
+    auto name = source->name + " Copy";
+    for (int n = 2; taken (name); ++n)
+        name = source->name + " Copy " + String (n);
+    copy->name = name;
+
+    tracks.insert (it + 1, copy);
+    changed();
+    return copy;
+}
+
 //==============================================================================
 std::shared_ptr<TrackGroup> Edit::findGroup (int groupId) const
 {
@@ -678,15 +713,66 @@ void Edit::setTempo (double newTempo)
     if (exactlyEqual (newTempo, tempo))
         return;
 
-    // Audio isn't time-stretched: keep each audio clip covering the same audio.
+    // Audio that doesn't follow the song's tempo isn't stretched: keep each such clip covering
+    // the same audio. Clips that follow it keep their beats, and the engine stretches them.
     const double ratio = newTempo / tempo;
     for (auto& t : tracks)
         for (auto& c : t->clips)
-            if (c.kind == ClipKind::audio)
+            if (c.kind == ClipKind::audio && ! c.isWarped())
                 c.length *= ratio;
 
     tempo = newTempo;
     changed();
+}
+
+double Edit::clipSamplesPerBeat (const Clip& c, double sr) const
+{
+    if (! c.isWarped())
+        return samplesPerBeat (sr);
+    // The stretch is kept within its limits, so a clip far from the song's tempo follows it
+    // only as far as they allow.
+    return samplesPerBeat (sr) / c.stretchRatio (tempo);
+}
+
+void Edit::setClipTempo (Clip& c, double sourceBpm, bool warp)
+{
+    if (c.kind != ClipKind::audio)
+        return;
+    sourceBpm = sourceBpm > 0.0 ? jlimit (Clip::kMinSourceBpm, Clip::kMaxSourceBpm, sourceBpm) : 0.0;
+    // Keep the same audio under the clip: its length in samples of the file stays put.
+    const double before = clipSamplesPerBeat (c, sampleRate);
+    c.sourceBpm = sourceBpm;
+    c.warp = warp && sourceBpm > 0.0;
+    const double after = clipSamplesPerBeat (c, sampleRate);
+    if (before > 0.0 && after > 0.0)
+        c.length = jmax (0.01, c.length * before / after);
+}
+
+int Edit::semitonesBetweenKeys (int fromRoot, Scale fromScale, int toRoot, Scale toScale)
+{
+    // Minor-sounding keys go by their relative major (root + 3), so A minor and C major match.
+    auto isMinor = [] (Scale s) { return s == Scale::minor || s == Scale::minorPentatonic || s == Scale::harmonicMinor || s == Scale::blues; };
+    auto isMajor = [] (Scale s) { return s == Scale::major || s == Scale::majorPentatonic; };
+    if (isMinor (fromScale) != isMinor (toScale) && (isMajor (fromScale) || isMajor (toScale)))
+    {
+        if (isMinor (fromScale)) fromRoot += 3;
+        if (isMinor (toScale))   toRoot += 3;
+    }
+    int d = ((toRoot - fromRoot) % 12 + 12) % 12;   // 0..11 up
+    return d >= 6 ? d - 12 : d;                     // -6..5: down for the tritone, the smaller move otherwise
+}
+
+std::optional<int> Edit::semitonesToSongKey (const Track& t, const Clip& c) const
+{
+    if (! c.hasKey())
+        return std::nullopt;
+    const auto list = keysFor (&t);
+    const auto* k = keys::at (list, c.start + 1.0e-9);
+    if (k == nullptr && ! list.empty())
+        k = &list.front();   // a clip before the first key change: the song's first key
+    if (k == nullptr)
+        return std::nullopt;
+    return semitonesBetweenKeys (c.keyRoot, c.keyScale, k->root, k->scale);
 }
 
 //==============================================================================
@@ -708,7 +794,7 @@ void Edit::trimClipStart (Clip& c, double newStart)
 
     if (c.kind == ClipKind::audio)
     {
-        const double spb = samplesPerBeat (sampleRate);
+        const double spb = clipSamplesPerBeat (c, sampleRate);
         // Can't reveal audio from before the start of the file.
         delta = jmax (delta, -(double) c.sourceOffset / spb);
         c.sourceOffset = jmax ((int64) 0, c.sourceOffset + (int64) std::llround (delta * spb));
@@ -987,7 +1073,9 @@ static bool sameClips (const std::vector<Clip>& a, const std::vector<Clip>& b)
         if (x.id != y.id || x.kind != y.kind || x.name != y.name || ! exactlyEqual (x.start, y.start)
             || ! exactlyEqual (x.length, y.length) || x.file != y.file || x.sourceOffset != y.sourceOffset
             || ! exactlyEqual (x.gainDb, y.gainDb) || ! sameNotes (x.notes, y.notes) || ! sameEvents (x.events, y.events)
-            || x.laneLoops != y.laneLoops)
+            || x.laneLoops != y.laneLoops || ! exactlyEqual (x.sourceBpm, y.sourceBpm) || x.warp != y.warp
+            || x.pitchSemitones != y.pitchSemitones || x.pitchCents != y.pitchCents || x.keyRoot != y.keyRoot
+            || (x.hasKey() && x.keyScale != y.keyScale))
             return false;
     }
     return true;
@@ -1249,7 +1337,9 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
                     const auto& c = x.clips[i];
                     const auto& d = y.clips[i];
                     if (c.id != d.id || ! exactlyEqual (c.start, d.start) || ! exactlyEqual (c.length, d.length)
-                        || c.sourceOffset != d.sourceOffset || ! exactlyEqual (c.gainDb, d.gainDb) || c.file != d.file)
+                        || c.sourceOffset != d.sourceOffset || ! exactlyEqual (c.gainDb, d.gainDb) || c.file != d.file
+                        || ! exactlyEqual (c.sourceBpm, d.sourceBpm) || c.warp != d.warp || c.pitchSemitones != d.pitchSemitones
+                        || c.pitchCents != d.pitchCents || c.keyRoot != d.keyRoot || c.keyScale != d.keyScale)
                         notesOnly = false;
                 }
                 out.add ((notesOnly ? "Edited notes on " : "Edited clips on ") + q (name));
@@ -1555,6 +1645,17 @@ var Edit::clipToVar (const Clip& c) const
         o->setProperty ("file", path);
         o->setProperty ("offset", (int64) c.sourceOffset);
         o->setProperty ("gain", c.gainDb);
+        // Tempo and pitch, only when set: older Lathes play the clip as recorded.
+        if (c.sourceBpm > 0.0)
+            o->setProperty ("bpm", c.sourceBpm);
+        if (c.warp)
+            o->setProperty ("warp", true);
+        if (c.pitchSemitones != 0)
+            o->setProperty ("pitch", c.pitchSemitones);
+        if (c.pitchCents != 0)
+            o->setProperty ("cents", c.pitchCents);
+        if (c.hasKey())
+            o->setProperty ("key", keys::keyName (c.keyRoot, c.keyScale));
     }
     else
     {
@@ -1608,6 +1709,16 @@ Clip Edit::clipFromVar (const var& v, const File& baseDir) const
         c.file = File::isAbsolutePath (path) ? File (path) : base.getChildFile (path);
         c.sourceOffset = (int64) v["offset"];
         c.gainDb = (float) (double) v["gain"];
+        if (const auto bpm = (double) v.getProperty ("bpm", 0.0); bpm > 0.0)
+            c.sourceBpm = jlimit (Clip::kMinSourceBpm, Clip::kMaxSourceBpm, bpm);
+        c.warp = (bool) v.getProperty ("warp", false) && c.sourceBpm > 0.0;
+        c.pitchSemitones = jlimit (-Clip::kMaxPitchSemitones, Clip::kMaxPitchSemitones, (int) v.getProperty ("pitch", 0));
+        c.pitchCents = jlimit (-100, 100, (int) v.getProperty ("cents", 0));
+        if (auto k = keys::parse (v["key"].toString()))
+        {
+            c.keyRoot = k->first;
+            c.keyScale = k->second;
+        }
     }
     else
     {

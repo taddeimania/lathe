@@ -1,4 +1,5 @@
 #include "ClipJoin.h"
+#include "Stretch.h"
 
 namespace lathe
 {
@@ -96,6 +97,7 @@ JoinPlan planJoin (Edit& edit, const Track& track, const std::vector<int>& clipI
 
     plan.sampleRate = edit.sampleRate;
     plan.samplesPerBeat = edit.samplesPerBeat (edit.sampleRate);
+    plan.tempo = edit.tempo;
     if (plan.isAudio())
     {
         edit.ensureWorkDir();
@@ -119,11 +121,25 @@ Result renderJoin (const JoinPlan& plan, AudioFormatManager& formats, File& wav,
     if (total > (int64) std::numeric_limits<int>::max())
         return Result::fail ("The joined clip would be too long.");
 
+    // A piece with a tempo or pitch change is read from its render (the one the engine plays).
     std::vector<std::unique_ptr<AudioFormatReader>> readers;
+    std::vector<int64> offsets;
     int channels = 1;
     for (auto& c : plan.parts)
     {
-        readers.emplace_back (formats.createReaderFor (c.file));
+        File file = c.file;
+        int64 offset = c.sourceOffset;
+        if (c.needsStretch (plan.tempo))
+        {
+            String error;
+            const double ratio = c.stretchRatio (plan.tempo);
+            file = stretch::ensureRendered (c.file, ratio, c.pitchShift(), formats, error);
+            if (file == File())
+                return Result::fail (error);
+            offset = (int64) std::llround ((double) c.sourceOffset * ratio);
+        }
+        readers.emplace_back (formats.createReaderFor (file));
+        offsets.push_back (offset);
         if (readers.back() == nullptr)
             return Result::fail ("Couldn't read " + c.file.getFileName() + ".");
         channels = jmax (channels, jmin (2, (int) readers.back()->numChannels));
@@ -145,7 +161,8 @@ Result renderJoin (const JoinPlan& plan, AudioFormatManager& formats, File& wav,
         auto& reader = *readers[k];
         const auto from = (int64) std::llround ((c.start - plan.start) * spb);
         const auto clipLen = (int64) std::llround (c.length * spb);
-        auto n = jmin (clipLen, (int64) reader.lengthInSamples - c.sourceOffset, total - from);
+        const int64 offset = offsets[k];
+        auto n = jmin (clipLen, (int64) reader.lengthInSamples - offset, total - from);
         if (n > 0 && from >= 0)
         {
             // The same short fades the engine puts on clip edges, so it sounds identical.
@@ -160,7 +177,7 @@ Result renderJoin (const JoinPlan& plan, AudioFormatManager& formats, File& wav,
             for (int64 at = 0; at < n; at += block)
             {
                 const int len = (int) jmin ((int64) block, n - at);
-                reader.read (&piece, 0, len, c.sourceOffset + at, true, true);
+                reader.read (&piece, 0, len, offset + at, true, true);
                 for (int ch = 0; ch < channels; ++ch)
                 {
                     const int srcCh = jmin (ch, piece.getNumChannels() - 1);
@@ -217,6 +234,25 @@ Result applyJoin (Edit& edit, Track& track, const JoinPlan& plan, const File& wa
         joined.gainDb = 0.0f;
         joined.start = plan.start;
         joined.length = plan.end - plan.start;
+        // The tempo and pitch changes are in the audio now. If a piece followed the song's
+        // tempo, the joined clip does too, from the song's tempo as it is.
+        for (auto& c : plan.parts)
+            if (c.isWarped())
+            {
+                joined.sourceBpm = plan.tempo;
+                joined.warp = true;
+            }
+        // A key all the pieces share (after their shifts) carries over.
+        auto keyOf = [] (const Clip& c) { return c.hasKey() ? (((c.keyRoot + c.pitchSemitones) % 12) + 12) % 12 : -1; };
+        const int key = keyOf (plan.parts.front());
+        bool sameKey = key >= 0;
+        for (auto& c : plan.parts)
+            sameKey = sameKey && keyOf (c) == key && c.keyScale == plan.parts.front().keyScale;
+        if (sameKey)
+        {
+            joined.keyRoot = key;
+            joined.keyScale = plan.parts.front().keyScale;
+        }
     }
     else
     {

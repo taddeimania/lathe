@@ -1,4 +1,5 @@
 #include "AssistantTools.h"
+#include "../Engine/Stretch.h"
 #include "Notation.h"
 #include "../Model/MidiImport.h"
 #include "../Model/AudioToMidi.h"
@@ -73,6 +74,11 @@ String dbText (float db)
 Tools::Tools (Edit& e, Engine& en) : edit (e), engine (en)
 {
     loadPlugin = [this] (const PluginDescription& d, String& error) { return engine.makeSlot (d, {}, error); };
+    copyPlugin = [this] (const PluginDescription& d, const MemoryBlock& state, bool separate)
+    {
+        String error;
+        return engine.makeSlot (d, state, error, separate);
+    };
 }
 
 //==============================================================================
@@ -101,6 +107,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return importMidi (args, status);
     if (name == "convert_to_midi")
         return convertToMidi (args, status);
+    if (name == "clip_tempo_pitch")
+        return clipTempoPitch (args, status);
     if (name == "export_midi")
         return exportMidi (args, status);
     if (name == "play")
@@ -553,6 +561,8 @@ var Tools::describeTrack (const Track& t) const
         {
             set (co, "file", c.file.getFileName());
             set (co, "gain_db", rounded (c.gainDb, 0.1));
+            if (c.hasTempoPitch())   // clip_tempo_pitch: its own tempo, pitch and key
+                set (co, "tempo_pitch", tempoPitchOf (t, c));
         }
         clips.add (co);
     }
@@ -1051,6 +1061,186 @@ var Tools::convertToMidi (const var& args, String& status)
     return toolText (text);
 }
 
+var Tools::tempoPitchOf (const Track& t, const Clip& c) const
+{
+    var o = obj();
+    set (o, "id", c.id);
+    set (o, "name", c.name);
+    set (o, "start_bar", rounded (toBar (c.start)));
+    set (o, "end_bar", rounded (toBar (c.end())));
+    set (o, "bpm", c.sourceBpm > 0.0 ? var (rounded (c.sourceBpm, 0.01)) : var ("unknown"));
+    set (o, "follow_tempo", c.isWarped());
+    if (c.isWarped())
+    {
+        // How fast it plays against how it was recorded (a slowed-down clip is under 100%).
+        set (o, "speed_percent", rounded (100.0 / c.stretchRatio (edit.tempo), 0.1));
+        if (std::abs (edit.tempo / c.sourceBpm - 1.0 / c.stretchRatio (edit.tempo)) > 1.0e-6)
+            set (o, "note", "The song's tempo is too far from the clip's: it's stretched only as far as 4x (or a quarter).");
+    }
+    set (o, "semitones", c.pitchSemitones);
+    set (o, "cents", c.pitchCents);
+    if (c.hasKey())
+    {
+        set (o, "key", keys::keyName (c.keyRoot, c.keyScale));
+        const int sounding = (((c.keyRoot + c.pitchSemitones) % 12) + 12) % 12;
+        set (o, "sounds_in", keys::keyName (sounding, c.keyScale) + (c.pitchCents != 0 ? " (" + String (c.pitchCents > 0 ? "+" : "") + String (c.pitchCents) + " cents)" : String()));
+    }
+    else
+        set (o, "key", "unknown");
+    const auto list = edit.keysFor (&t);
+    if (const auto* k = keys::at (list, c.start + 1.0e-9))
+        set (o, "song_key_here", keys::keyName (*k));
+    if (const auto move = edit.semitonesToSongKey (t, c))
+        set (o, "semitones_to_song_key", *move);
+    const auto state = stretch::renderState (edit, c, engine.getPool().getStretches());
+    if (state.isNotEmpty())
+        set (o, "render", state);
+    return o;
+}
+
+var Tools::clipTempoPitch (const var& args, String& status)
+{
+    auto t = findTrack (args.getProperty ("track", {}));
+    if (t == nullptr)
+        return toolText ("No track called \"" + args.getProperty ("track", {}).toString() + "\". describe_session lists them.", true);
+    if (! t->isAudio())
+        return toolText ("\"" + t->name + "\" isn't an audio track: tempo and pitch are for audio clips (MIDI notes can be moved with write_notes).", true);
+
+    const bool oneClip = args.hasProperty ("clip") && ! args["clip"].isVoid();
+    std::vector<int> ids;
+    for (auto& c : t->clips)
+        if (c.kind == ClipKind::audio && (! oneClip || c.id == (int) args["clip"]))
+            ids.push_back (c.id);
+    if (ids.empty())
+        return toolText (oneClip ? "\"" + t->name + "\" has no clip " + args["clip"].toString() + ". describe_track lists its clips."
+                                 : "\"" + t->name + "\" has no audio clips.", true);
+
+    const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
+    auto report = [&] (const String& head)
+    {
+        Array<var> list;
+        for (int id : ids)
+            if (auto* c = t->findClip (id))
+                list.add (tempoPitchOf (*t, *c));
+        var o = obj();
+        set (o, "track", t->name);
+        set (o, "song_tempo", rounded (edit.tempo, 0.01));
+        set (o, "clips", list);
+        return toolText ((head.isNotEmpty() ? head + "\n" : String()) + JSON::toString (o, true, 4));
+    };
+    if (action == "get")
+        return report ({});
+
+    static const StringArray actions { "set", "detect_tempo", "match_song_tempo", "match_song_key" };
+    if (! actions.contains (action))
+        return toolText ("action must be \"get\", \"set\", \"detect_tempo\", \"match_song_tempo\" or \"match_song_key\".", true);
+    if (engine.isRecording() || engine.isCountingIn())
+        return toolText ("Lathe is recording. Stop first (the stop tool keeps the take).", true);
+
+    // Read and check everything before changing anything, so a bad value changes nothing.
+    auto has = [&] (const char* key) { return args.hasProperty (key) && ! args[key].isVoid(); };
+    std::optional<double> bpm;
+    std::optional<bool> follow;
+    std::optional<int> semis, cents;
+    std::optional<std::pair<int, Scale>> key;
+    bool clearKey = false;
+    if (has ("bpm"))
+    {
+        const double v = (double) args["bpm"];
+        if (v != 0.0 && (v < Clip::kMinSourceBpm || v > Clip::kMaxSourceBpm))
+            return toolText ("bpm must be 20 to 400 (or 0 to forget it). Nothing was changed.", true);
+        bpm = v;
+    }
+    if (has ("follow_tempo"))
+        follow = (bool) args["follow_tempo"];
+    if (has ("semitones"))
+    {
+        const int v = (int) args["semitones"];
+        if (std::abs (v) > Clip::kMaxPitchSemitones)
+            return toolText ("semitones must be -24 to 24. Nothing was changed.", true);
+        semis = v;
+    }
+    if (has ("cents"))
+    {
+        const int v = (int) args["cents"];
+        if (std::abs (v) > 100)
+            return toolText ("cents must be -100 to 100. Nothing was changed.", true);
+        cents = v;
+    }
+    if (has ("key"))
+    {
+        const auto text = args["key"].toString().trim();
+        if (text.isEmpty() || text.equalsIgnoreCase ("none") || text.equalsIgnoreCase ("unknown"))
+            clearKey = true;
+        else if (auto k = keys::parse (text))
+            key = *k;
+        else
+            return toolText ("\"" + text + "\" isn't a key. Try \"A minor\", \"F#m\" or \"Eb major\". Nothing was changed.", true);
+    }
+
+    // Detecting reads the audio: do it first, also so a failure changes nothing.
+    std::map<int, double> detected;
+    AudioFormatManager formats;
+    formats.registerBasicFormats();
+    for (int id : ids)
+    {
+        const auto* c = t->findClip (id);
+        const bool needs = action == "detect_tempo" || (action == "match_song_tempo" && c->sourceBpm <= 0.0 && ! bpm.has_value());
+        if (! needs)
+            continue;
+        const double found = stretch::detectClipTempo (edit, *c, formats);
+        if (found <= 0.0)
+            return toolText ("Couldn't hear a steady beat in clip " + String (id) + " (\"" + c->name + "\"). Give its bpm with action \"set\". Nothing was changed.", true);
+        detected[id] = found;
+    }
+    if (action == "match_song_key")
+    {
+        if (edit.keysFor (t.get()).empty())
+            return toolText ("The song has no key yet: set one with edit_session set_keys first. Nothing was changed.", true);
+        for (int id : ids)
+            if (! key.has_value() && ! t->findClip (id)->hasKey())
+                return toolText ("Clip " + String (id) + "'s key isn't known: give it as key (\"A minor\"). Nothing was changed.", true);
+    }
+
+    edit.commitUndoStep();   // what was done before this call stays a step of its own
+    StringArray done;
+    for (int id : ids)
+    {
+        auto* c = t->findClip (id);
+        if (key.has_value())
+        {
+            c->keyRoot = key->first;
+            c->keyScale = key->second;
+        }
+        else if (clearKey)
+            c->keyRoot = -1;
+        if (semis.has_value())  c->pitchSemitones = *semis;
+        if (cents.has_value())  c->pitchCents = *cents;
+
+        double newBpm = bpm.value_or (c->sourceBpm);
+        if (auto it = detected.find (id); it != detected.end())
+            newBpm = it->second;
+        bool newFollow = follow.value_or (c->warp);
+        if (action == "match_song_tempo")
+            newFollow = true;
+        edit.setClipTempo (*c, newBpm, newFollow);
+
+        if (action == "match_song_key")
+            if (auto move = edit.semitonesToSongKey (*t, *c))
+                c->pitchSemitones = *move;
+    }
+    edit.changed();
+
+    const String what = action == "detect_tempo" ? "Detected the tempo of"
+                      : action == "match_song_tempo" ? "Matched the song's tempo on"
+                      : action == "match_song_key" ? "Matched the song's key on" : "Set tempo and pitch on";
+    const String label = what + " " + (ids.size() == 1 ? "a clip" : String ((int) ids.size()) + " clips") + " on \"" + t->name + "\"";
+    edit.labelNextStep (label, true);
+    edit.commitUndoStep();
+    status = "AI assistant: " + label.substring (0, 1).toLowerCase() + label.substring (1);
+    return report (label + ". In Lathe this is one undo step (Cmd/Ctrl+Z). A changed clip is silent for a moment while its audio renders.");
+}
+
 var Tools::exportMidi (const var& args, String& status)
 {
     std::vector<midiexport::Item> items;
@@ -1148,7 +1338,7 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         return true;
     };
 
-    if (tool == "write_notes" || tool == "set_plugin_params" || tool == "drum_sampler" || tool == "drum_pattern")
+    if (tool == "write_notes" || tool == "set_plugin_params" || tool == "drum_sampler" || tool == "drum_pattern" || tool == "clip_tempo_pitch")
         return add (args.getProperty ("track", {}));
     if (tool == "import_midi")
         return args.hasProperty ("track") && ! args["track"].isVoid() && add (args["track"]);   // new tracks: song-wide
@@ -1655,6 +1845,35 @@ var Tools::editSession (const var& args, String& status)
                 const int pos = (int) c["position"];
                 edit.moveTrack (t->id, pos - 1);
             }
+            return line;
+        }
+
+        if (action == "duplicate_track")
+        {
+            // Like the track menu's Duplicate Track: a copy just below, plug-ins, clips and all.
+            auto t = needTrack();
+            if (t == nullptr) return {};
+            if (! t->holdsClips()) { error = "only an audio or MIDI track can be duplicated."; return {}; }
+            const auto name = c.getProperty ("name", {}).toString().trim();
+            if (name.isNotEmpty() && nameTaken (name, nullptr))
+            {
+                error = "there's already a track called " + quoted (name) + ".";
+                return {};
+            }
+            StringArray missing;
+            auto copy = edit.duplicateTrack (t->id, [this, &missing] (const PluginDescription& d, const MemoryBlock& state, bool separate)
+            {
+                auto slot = copyPlugin (d, state, separate);
+                if (slot != nullptr && slot->instance == nullptr)
+                    missing.addIfNotAlreadyThere (d.name);
+                return slot;
+            });
+            if (copy == nullptr) { error = "couldn't duplicate " + quoted (t->name) + "."; return {}; }
+            if (name.isNotEmpty())
+                copy->name = name;
+            String line = "Duplicated " + quoted (t->name) + " as " + quoted (copy->name) + ", just below it";
+            if (! missing.isEmpty())
+                line << " (not installed here, kept with their settings: " << missing.joinIntoString (", ") << ")";
             return line;
         }
 

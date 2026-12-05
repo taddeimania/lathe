@@ -6,7 +6,7 @@
 
 namespace lathe
 {
-class PianoRoll : public Component, private ScrollBar::Listener
+class PianoRoll : public Component, private ScrollBar::Listener, private Timer
 {
 public:
     explicit PianoRoll (AppContext&);
@@ -49,6 +49,10 @@ private:
     Clip* getClip();
     const Clip* getClip() const      { return const_cast<PianoRoll*> (this)->getClip(); }
     void scrollBarMoved (ScrollBar*, double) override;
+    // Dragging past the grid's edge scrolls it (timerCallback), and the drag carries on there.
+    void timerCallback() override;
+    void updateAutoScroll();
+    Point<int> autoScrollSpeed() const;   // pixels per tick, x and y; zero when the mouse is inside
     void centreOnNotes();
     void zoomToFit();
     void zoomTime (double factor, float anchorX);
@@ -116,5 +120,6 @@ private:
     bool dragChanged = false, copyOnDrag = false, narrowOnRelease = false;
     double lastLength = -1.0;   // the length new notes get: the last one drawn or resized
     float lastPlayheadX = -100.0f;
+    std::unique_ptr<MouseEvent> lastDrag;   // the latest drag, played again as the view scrolls under it
 };
 } // namespace lathe

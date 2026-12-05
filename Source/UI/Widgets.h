@@ -242,6 +242,8 @@ void movePlugin (AppContext&, Track&, const std::shared_ptr<PluginSlot>&, int de
 
 /** Track context menu (rename, colour, group, delete, ...). */
 void showTrackMenu (AppContext&, Component& anchor, std::shared_ptr<Track>);
+/** Track menu > Duplicate Track: a copy just below it, selected (Edit::duplicateTrack). One undo step. */
+std::shared_ptr<Track> duplicateTrack (AppContext&, int trackId);
 /** Group context menu (rename, colour, arm all, collapse, ungroup). */
 void showGroupMenu (AppContext&, Component& anchor, std::shared_ptr<TrackGroup>);
 /** Opens the group's bus in the device panel, making it first if need be. */

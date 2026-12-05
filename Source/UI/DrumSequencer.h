@@ -14,7 +14,8 @@ namespace devices { class DrumSampler; }
     sample on a row to put it on that pad. */
 class DrumSequencer : public Component,
                       public FileDragAndDropTarget,
-                      private ScrollBar::Listener
+                      private ScrollBar::Listener,
+                      private Timer
 {
 public:
     explicit DrumSequencer (AppContext&);
@@ -60,6 +61,10 @@ private:
     devices::DrumSampler* drumSampler() const;
     std::shared_ptr<PluginSlot> drumSamplerSlot() const;
     void scrollBarMoved (ScrollBar*, double) override;
+    // Painting past the grid's edge scrolls it (timerCallback), and the drag carries on there.
+    void timerCallback() override;
+    Point<int> autoScrollSpeed() const;   // pixels per tick, x and y; zero when the mouse is inside
+    std::unique_ptr<MouseEvent> lastDrag;
     void rebuildLanes();
     void layoutGrid();
 

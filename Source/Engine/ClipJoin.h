@@ -10,8 +10,9 @@ namespace lathe
 
     MIDI clips: the notes and controller data are moved into the new clip.
     Audio clips: what you hear is rendered into a new WAV in the project's Audio folder
-    (clip gain and the engine's short edge fades included), so the new clip plays back
-    exactly as the pieces did.
+    (clip gain, tempo and pitch changes, and the engine's short edge fades included), so the
+    new clip plays back exactly as the pieces did. If any piece followed the song's tempo, the
+    new clip does too (its tempo is the song's).
 
     The originals are removed. Call Edit::beginClipEdit() first so it can be undone.
     Returns the new clip's id in newClipId. Needs at least two clips of the same kind.
@@ -28,7 +29,7 @@ struct JoinPlan
     std::vector<Clip> parts;   // timeline order, then track order (later ones sit on top)
     ClipKind kind = ClipKind::audio;
     double start = 0.0, end = 0.0;   // beats
-    double sampleRate = 48000.0, samplesPerBeat = 24000.0;
+    double sampleRate = 48000.0, samplesPerBeat = 24000.0, tempo = 120.0;
     File audioDir;
     String problem;   // set when they can't be joined
 

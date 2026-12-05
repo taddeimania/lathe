@@ -957,6 +957,31 @@ void renameTrack (AppContext& ctx, std::shared_ptr<Track> track)
     });
 }
 
+std::shared_ptr<Track> duplicateTrack (AppContext& ctx, int trackId)
+{
+    auto* context = &ctx;
+    StringArray missing;
+    ctx.edit.commitUndoStep();
+    auto copy = ctx.edit.duplicateTrack (trackId, [context, &missing] (const PluginDescription& desc, const MemoryBlock& state, bool separate)
+    {
+        String error;
+        auto slot = context->engine.makeSlot (desc, state, error, separate);
+        if (slot->instance == nullptr)
+            missing.addIfNotAlreadyThere (desc.name);
+        return slot;
+    });
+    if (copy == nullptr)
+        return {};
+
+    ctx.selection.trackId = copy->id;
+    ctx.selection.trackIds = { copy->id };
+    if (ctx.selectionChanged)
+        ctx.selectionChanged();
+    ctx.showStatus ("Duplicated the track as " + copy->name + "."
+                    + (missing.isEmpty() ? String() : " Not installed here, so kept with their settings: " + missing.joinIntoString (", ") + "."));
+    return copy;
+}
+
 void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> track)
 {
     if (track->isMaster())
@@ -992,6 +1017,8 @@ void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> t
 
     PopupMenu m;
     m.addItem (1, "Rename...");
+    if (track->holdsClips())
+        m.addItem (8, "Duplicate Track");
     m.addSubMenu ("Colour", colours);
     if (track->holdsClips())
         m.addSubMenu ("Group", groupMenu);
@@ -1048,6 +1075,10 @@ void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> t
         else if (r == 5)
         {
             showExportDialog (*context, toExport);
+        }
+        else if (r == 8)
+        {
+            duplicateTrack (*context, track->id);
         }
         else if (r == 6)
         {

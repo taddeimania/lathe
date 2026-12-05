@@ -3,6 +3,7 @@
 // takes a hit wherever one of them jumps up.
 #include "AudioToMidi.h"
 #include "../Devices/Tuner.h"
+#include "../Engine/Stretch.h"
 
 namespace lathe::audiotomidi
 {
@@ -476,7 +477,19 @@ Result convertClip (const Clip& clip, Kind kind, double tempo, AudioFormatManage
         result.error = "That isn't an audio clip.";
         return result;
     }
-    std::unique_ptr<AudioFormatReader> reader (formats.createReaderFor (clip.file));
+    // A clip with a tempo or pitch change: convert what it plays (its render), so the notes
+    // come out in its new key and on the song's beats.
+    File file = clip.file;
+    int64 offset = clip.sourceOffset;
+    if (clip.needsStretch (tempo))
+    {
+        const double ratio = clip.stretchRatio (tempo);
+        file = stretch::ensureRendered (clip.file, ratio, clip.pitchShift(), formats, result.error);
+        if (file == File())
+            return result;
+        offset = (int64) std::llround ((double) clip.sourceOffset * ratio);
+    }
+    std::unique_ptr<AudioFormatReader> reader (formats.createReaderFor (file));
     if (reader == nullptr)
     {
         result.error = "Couldn't read " + clip.file.getFileName() + ".";
@@ -484,7 +497,7 @@ Result convertClip (const Clip& clip, Kind kind, double tempo, AudioFormatManage
     }
     const double sr = reader->sampleRate;
     const double samplesPerBeat = sr * 60.0 / tempo;
-    const int64 from = jmax ((int64) 0, clip.sourceOffset);
+    const int64 from = jmax ((int64) 0, offset);
     const int64 wanted = (int64) std::llround (clip.length * samplesPerBeat);
     const int length = (int) jmin ((int64) std::numeric_limits<int>::max() / 4, jmin (wanted, reader->lengthInSamples - from));
     if (length <= 0)

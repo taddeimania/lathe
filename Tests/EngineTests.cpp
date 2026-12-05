@@ -8,6 +8,7 @@
 #include "Devices/Sampler.h"
 #include "Devices/Reverb/Types.h"
 #include "Engine/ClipJoin.h"
+#include "Engine/Stretch.h"
 #include "Patcher/Updater.h"
 #include "Cloud/ProjectDiff.h"
 #include "Cloud/Revisions.h"
@@ -2467,6 +2468,8 @@ int main (int argc, char** argv)
     dir.createDirectory();
     // Drum Sampler kits (the starter kits are written the first time one loads): never the real Documents folder.
     devices::DrumSampler::kitsFolderOverride() = dir.getChildFile ("Kits");
+    // Stretched audio for clips with a tempo or pitch: never the real cache folder.
+    stretch::setCacheDirectory (dir.getChildFile ("Stretched Audio"));
 
     PropertiesFile::Options opts;
     opts.applicationName = "LatheTests";
@@ -6726,6 +6729,425 @@ int main (int argc, char** argv)
         std::cout << "  (cloud end-to-end skipped: run lathe-backend/scripts/local_stack.py and set LATHE_API_URL etc.)" << std::endl;
     }
 
+    std::cout << "Clip tempo and pitch" << std::endl;
+    {
+        constexpr double sr = 48000.0;
+        auto writeWav = [] (const File& f, const AudioBuffer<float>& b)
+        {
+            f.deleteFile();
+            std::unique_ptr<OutputStream> stream (f.createOutputStream());
+            WavAudioFormat wav;
+            auto w = wav.createWriterFor (stream, AudioFormatWriterOptions().withSampleRate (48000.0)
+                                                      .withNumChannels (b.getNumChannels()).withBitsPerSample (32)
+                                                      .withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        };
+        auto readWav = [&] (const File& f)
+        {
+            std::unique_ptr<AudioFormatReader> r (pool.formats.createReaderFor (f));
+            AudioBuffer<float> b (r != nullptr ? (int) r->numChannels : 1, r != nullptr ? (int) r->lengthInSamples : 0);
+            if (r != nullptr)
+                r->read (&b, 0, b.getNumSamples(), 0, true, true);
+            return b;
+        };
+        // A tone's frequency from its zero crossings, away from the ends.
+        auto frequency = [&] (const AudioBuffer<float>& b, int from, int to)
+        {
+            const float* x = b.getReadPointer (0);
+            int first = -1, last = -1, n = 0;
+            for (int i = from + 1; i < to; ++i)
+                if (x[i - 1] <= 0.0f && x[i] > 0.0f)
+                {
+                    if (first < 0) first = i;
+                    last = i;
+                    ++n;
+                }
+            return n > 1 ? (n - 1) * sr / (last - first) : 0.0;
+        };
+        // A techno-ish loop: a decaying 55 Hz kick every beat and a noise hat on the off-beats.
+        auto beatLoop = [&] (double bpm, double seconds)
+        {
+            AudioBuffer<float> b (1, (int) (seconds * sr));
+            b.clear();
+            Random rnd (7);
+            const double spb = sr * 60.0 / bpm;
+            for (int k = 0; k * spb < b.getNumSamples(); ++k)
+            {
+                const int at = (int) std::llround (k * spb);
+                for (int i = 0; i < 9000 && at + i < b.getNumSamples(); ++i)
+                    b.addSample (0, at + i, 0.8f * std::exp (-i / 1800.0f) * std::sin (2.0f * MathConstants<float>::pi * 55.0f * i / (float) sr));
+                const int hat = (int) std::llround ((k + 0.5) * spb);
+                for (int i = 0; i < 1500 && hat + i < b.getNumSamples(); ++i)
+                    b.addSample (0, hat + i, 0.3f * std::exp (-i / 300.0f) * (rnd.nextFloat() * 2.0f - 1.0f));
+            }
+            return b;
+        };
+
+        // 1. The stretcher keeps pitch when it changes tempo, and tempo when it changes pitch.
+        AudioBuffer<float> tone (1, (int) sr * 2);
+        for (int i = 0; i < tone.getNumSamples(); ++i)
+            tone.setSample (0, i, 0.5f * std::sin (2.0 * MathConstants<double>::pi * 440.0 * i / sr));
+        AudioBuffer<float> slower, higher;
+        stretch::renderBuffer (tone, sr, 160.0 / 143.0, 0.0, slower);
+        const double fSlow = frequency (slower, 12000, slower.getNumSamples() - 12000);
+        check (slower.getNumSamples() == (int) std::llround (96000 * 160.0 / 143.0) && std::abs (fSlow - 440.0) < 1.0,
+               "slowing 160 to 143 BPM makes it longer and keeps it at 440 Hz (" + String (slower.getNumSamples()) + " samples, " + String (fSlow, 2) + " Hz)");
+        stretch::renderBuffer (tone, sr, 1.0, -3.0, higher);
+        const double fDown = frequency (higher, 12000, higher.getNumSamples() - 12000);
+        check (higher.getNumSamples() == 96000 && std::abs (fDown - 440.0 * std::pow (2.0, -3.0 / 12.0)) < 1.0,
+               "-3 semitones keeps the length and moves A to F# (" + String (fDown, 2) + " Hz, want 369.99)");
+        AudioBuffer<float> cents;
+        stretch::renderBuffer (tone, sr, 1.0, 0.5, cents);
+        const double fCents = frequency (cents, 12000, cents.getNumSamples() - 12000);
+        // A pure tone is the stretcher's hardest case; a few cents off is under what an ear hears.
+        const double centsOff = 1200.0 * std::log2 (fCents / (440.0 * std::pow (2.0, 0.5 / 12.0)));
+        check (std::abs (centsOff) < 8.0, "+50 cents is a quarter tone up (" + String (fCents, 2) + " Hz, " + String (centsOff, 1) + " cents off)");
+
+        // 2. Beats stay on time and tight: each kick of a 160 BPM loop slowed to 143 lands where
+        // 143 BPM puts it, and its attack isn't smeared ahead of it.
+        {
+            const auto loop = beatLoop (160.0, 8.0);
+            AudioBuffer<float> out;
+            const double ratio = 160.0 / 143.0;
+            stretch::renderBuffer (loop, sr, ratio, 0.0, out);
+            const double spb = sr * 60.0 / 143.0;
+            double worstMs = 0.0, worstPre = 0.0;
+            for (int k = 2; k < 16; ++k)
+            {
+                const int at = (int) std::llround (k * spb);
+                float peak = 0.0f;
+                for (int i = at - 2400; i < at + 2400; ++i)
+                    peak = jmax (peak, std::abs (out.getSample (0, i)));
+                int onset = at - 2400;
+                while (onset < at + 2400 && std::abs (out.getSample (0, onset)) < 0.3f * peak)
+                    ++onset;
+                worstMs = jmax (worstMs, std::abs (onset - at) * 1000.0 / sr);
+                // Pre-echo: the level in the 20 ms before the kick (after the last hat), against the kick.
+                float pre = 0.0f;
+                for (int i = at - 960; i < at - 48; ++i)
+                    pre = jmax (pre, std::abs (out.getSample (0, i)));
+                worstPre = jmax (worstPre, (double) (pre / jmax (1.0e-6f, peak)));
+            }
+            check (worstMs < 3.0, "kicks land on the 143 BPM beat, within " + String (worstMs, 2) + " ms");
+            check (worstPre < 0.3, "and little smears in ahead of them (" + String (Decibels::gainToDecibels (worstPre), 1) + " dB before the kick)");
+        }
+
+        // 3. Tempo detection: to a hundredth, the faster of two octaves.
+        {
+            const auto f160 = writeWav (dir.getChildFile ("techno160.wav"), beatLoop (160.0, 30.0));
+            const auto f143 = writeWav (dir.getChildFile ("techno143.wav"), beatLoop (143.0, 30.0));
+            const auto f12725 = writeWav (dir.getChildFile ("loop127.wav"), beatLoop (127.25, 30.0));
+            auto detect = [&] (const File& f)
+            {
+                std::unique_ptr<AudioFormatReader> r (pool.formats.createReaderFor (f));
+                return r != nullptr ? stretch::detectTempo (*r, 0, r->lengthInSamples) : -1.0;
+            };
+            const double d160 = detect (f160), d143 = detect (f143), d127 = detect (f12725);
+            check (exactlyEqual (d160, 160.0), "detects 160 BPM (got " + String (d160, 3) + ")");
+            check (exactlyEqual (d143, 143.0), "detects 143 BPM (got " + String (d143, 3) + ")");
+            check (std::abs (d127 - 127.25) < 0.03, "detects 127.25 BPM to a hundredth (got " + String (d127, 3) + ")");
+            AudioBuffer<float> quiet (1, (int) sr * 10);
+            quiet.clear();
+            check (detect (writeWav (dir.getChildFile ("silence.wav"), quiet)) == 0.0, "silence has no tempo");
+        }
+
+        // 4. The model: following the song's tempo keeps the clip's beats; lengths follow.
+        Edit tp;
+        tp.workDir = dir.getChildFile ("tempo-pitch");
+        tp.workDir.createDirectory();
+        tp.sampleRate = sr;
+        tp.tempo = 143.0;
+        const auto loopFile = writeWav (tp.workDir.getChildFile ("Loop 160.wav"), beatLoop (160.0, 12.0));
+        auto t = tp.addTrack (TrackKind::audio, "Loop");
+        t->input.channel = -1;
+        Clip c;
+        c.id = tp.newId(); c.kind = ClipKind::audio; c.name = "Loop"; c.file = loopFile;
+        c.start = 4.0;
+        c.length = 12.0 * 143.0 / 60.0;   // all 12 s at the song's tempo
+        t->clips.push_back (c);
+        check (! c.hasTempoPitch() && ! c.needsStretch (tp.tempo), "a new clip has no tempo or pitch");
+        {
+            const auto v = tp.toVar (false);
+            const auto clipVar = v["tracks"][0]["clips"][0];
+            bool none = true;
+            for (auto* key : { "bpm", "warp", "pitch", "cents", "key" })
+                none = none && ! clipVar.hasProperty (key);
+            check (none && cloud::requiredAppVersion (v).isEmpty(), "and it's saved as before, needing no newer Lathe");
+        }
+
+        tp.commitUndoStep();
+        auto* clip = &t->clips[0];
+        tp.setClipTempo (*clip, 160.0, true);
+        tp.changed();
+        tp.commitUndoStep();
+        check (std::abs (clip->length - 32.0) < 1.0e-6, "following the song's tempo, 12 s of 160 BPM is 32 beats (" + String (clip->length) + ")");
+        check (std::abs (clip->stretchRatio (tp.tempo) - 160.0 / 143.0) < 1.0e-12 && clip->needsStretch (tp.tempo), "and it stretches by 160/143");
+        tp.setTempo (150.0);
+        check (std::abs (t->clips[0].length - 32.0) < 1.0e-6, "a new song tempo keeps its beats");
+        tp.setTempo (143.0);
+        clip = &t->clips[0];
+        const double before = clip->length;
+        tp.setClipTempo (*clip, 160.0, false);
+        check (std::abs (clip->length - 12.0 * 143.0 / 60.0) < 1.0e-6 && ! clip->needsStretch (tp.tempo),
+               "not following: back to its own speed and 28.6 beats (" + String (clip->length) + ")");
+        tp.setClipTempo (*clip, 160.0, true);
+        check (std::abs (clip->length - before) < 1.0e-6, "and following again");
+        tp.changed();
+        tp.commitUndoStep();
+
+        // Trimming the start of a stretched clip moves into the file at its own tempo.
+        {
+            Clip trimmed = *clip;
+            tp.trimClipStart (trimmed, clip->start + 1.0);
+            check (trimmed.sourceOffset == 18000, "trimming one beat in skips one 160 BPM beat of the file (" + String (trimmed.sourceOffset) + ")");
+        }
+
+        // Keys: the smaller move, minor and major by their relative.
+        check (Edit::semitonesBetweenKeys (9, Scale::minor, 6, Scale::minor) == -3, "A minor to F# minor is -3 (not +9)");
+        check (Edit::semitonesBetweenKeys (6, Scale::minor, 9, Scale::minor) == 3, "F# minor to A minor is +3");
+        check (Edit::semitonesBetweenKeys (0, Scale::major, 7, Scale::major) == -5, "C to G is -5 (not +7)");
+        check (Edit::semitonesBetweenKeys (9, Scale::minor, 0, Scale::major) == 0, "A minor already fits C major");
+        check (Edit::semitonesBetweenKeys (0, Scale::major, 6, Scale::major) == -6, "a tritone goes down");
+        clip->keyRoot = 9;
+        clip->keyScale = Scale::minor;
+        check (! tp.semitonesToSongKey (*t, *clip).has_value(), "no song key: nothing to match");
+        tp.setKey ({ 0.0, 6, Scale::minor });
+        clip = &t->clips[0];
+        const auto move = tp.semitonesToSongKey (*t, *clip);
+        check (move.has_value() && *move == -3, "Match Song Key: A minor clip in an F# minor song goes down 3");
+        clip->pitchSemitones = *move;
+        clip->pitchCents = 12;
+        tp.changed();
+        tp.commitUndoStep();
+        check (tp.getDoneSteps().size() >= 2 && tp.getDoneSteps().back().label.contains ("clip"), "a pitch change is an undo step (" + tp.getDoneSteps().back().label + ")");
+
+        // Saved and loaded; and needing this Lathe in the cloud.
+        {
+            const auto v = tp.toVar (false);
+            const auto cv = v["tracks"][0]["clips"][0];
+            check (exactlyEqual ((double) cv["bpm"], 160.0) && (bool) cv["warp"] && (int) cv["pitch"] == -3 && (int) cv["cents"] == 12
+                       && cv["key"].toString() == "A minor", "the clip saves bpm, warp, pitch, cents and key (" + JSON::toString (cv, true) + ")");
+            check (cloud::requiredAppVersion (v) == Edit::kTempoPitchAppVersion, "Lathe Cloud is told it needs " + String (Edit::kTempoPitchAppVersion));
+            Edit back;
+            back.workDir = tp.workDir;
+            const auto r = back.loadFrom (v, tp.workDir, {});
+            const auto& bc = back.tracks[0]->clips[0];
+            check (r.wasOk() && exactlyEqual (bc.sourceBpm, 160.0) && bc.warp && bc.pitchSemitones == -3 && bc.pitchCents == 12
+                       && bc.keyRoot == 9 && bc.keyScale == Scale::minor && std::abs (bc.length - clip->length) < 1.0e-9,
+                   "and loads them back");
+            // An older Lathe's file (no such keys) loads as a clip without them.
+            auto old = JSON::parse (JSON::toString (v));
+            for (auto* key : { "bpm", "warp", "pitch", "cents", "key" })
+                old["tracks"][0]["clips"][0].getDynamicObject()->removeProperty (key);
+            Edit older;
+            older.workDir = tp.workDir;
+            check (older.loadFrom (old, tp.workDir, {}).wasOk() && ! older.tracks[0]->clips[0].hasTempoPitch(), "a song without them loads as before");
+            // Nonsense is kept in range.
+            auto odd = JSON::parse (JSON::toString (v));
+            odd["tracks"][0]["clips"][0].getDynamicObject()->setProperty ("pitch", 99);
+            odd["tracks"][0]["clips"][0].getDynamicObject()->setProperty ("bpm", -5);
+            Edit oddEdit;
+            oddEdit.workDir = tp.workDir;
+            oddEdit.loadFrom (odd, tp.workDir, {});
+            const auto& oc = oddEdit.tracks[0]->clips[0];
+            check (oc.pitchSemitones == 24 && oc.sourceBpm == 0.0 && ! oc.warp, "out-of-range values are clamped, and no tempo means no following");
+        }
+
+        check (tp.undo() && t->clips[0].pitchSemitones == 0 && t->clips[0].warp, "undo takes the pitch back, keeping the tempo");
+        check (tp.redo() && t->clips[0].pitchSemitones == -3, "redo puts it back");
+
+        // 5. The engine plays the render: stretched and shifted, on the song's beats, sample for sample.
+        engine.setEdit (&tp);
+        engine.rebuild();
+        StretchCache& cache = pool.getStretches();
+        {
+            clip = &t->clips[0];
+            const double ratio = clip->stretchRatio (tp.tempo);
+            auto job = cache.get (clip->file, ratio, clip->pitchShift());
+            String error;
+            check (job != nullptr && cache.waitFor ({ job }, {}, error) && job->isReady(), "the render finishes (" + error + ")");
+            check (job != nullptr && job->file.isAChildOf (stretch::getCacheDirectory()), "into the cache folder");
+
+            AudioBuffer<float> expect;
+            stretch::renderBuffer (readWav (loopFile), sr, ratio, clip->pitchShift(), expect);
+            const auto cached = job != nullptr ? readWav (job->file) : AudioBuffer<float>();
+            float diff = cached.getNumSamples() == expect.getNumSamples() ? 0.0f : 1.0f;
+            for (int i = 0; i < jmin (cached.getNumSamples(), expect.getNumSamples()); ++i)
+                diff = jmax (diff, std::abs (cached.getSample (0, i) - expect.getSample (0, i)));
+            check (diff < 1.0e-6f, "the cached render is the same audio as rendering it in memory (" + String (diff) + ")");
+
+            // Play from the clip's start: beat 4 at 143 BPM.
+            tp.insertMarker = 4.0;
+            engine.play();
+            const auto out = runCallbacks (engine, 400);
+            engine.stop();
+            const int64 clipStart = (int64) std::llround (4.0 * tp.samplesPerBeat (sr));
+            const int64 startInMarker = clipStart - (int64) std::llround (tp.insertMarker * tp.samplesPerBeat (sr));
+            ignoreUnused (startInMarker);
+            // Compare a stretch away from the edges against the render, after the track's gain.
+            double scale = 0.0;
+            for (int i = 20000; i < 60000; ++i)
+                if (std::abs (expect.getSample (0, i)) > 0.2f)
+                {
+                    scale = out[(size_t) i] / expect.getSample (0, i);
+                    break;
+                }
+            float worst = 0.0f;
+            for (int i = 2000; i < 100000; ++i)
+                worst = jmax (worst, std::abs (out[(size_t) i] - (float) scale * expect.getSample (0, i)));
+            check (scale > 0.1 && worst < 1.0e-4f, "playback is the stretched, shifted render from the clip's start (scale " + String (scale, 3)
+                                                     + ", max difference " + String (worst) + ")");
+        }
+
+        // While it renders, the clip is silent (never the wrong speed or pitch), and export waits for it.
+        {
+            t->clips[0].pitchSemitones = 2;
+            tp.changed();
+            engine.rebuild();
+            Engine::ExportSettings s;
+            s.mix = true;
+            s.stems = false;
+            s.startBeat = 4.0;
+            s.endBeat = 12.0;
+            s.tailSeconds = 0.0;
+            s.bitDepth = 32;
+            s.folder = tp.workDir.getChildFile ("Exports");
+            s.baseName = "Shifted";
+            StringArray files;
+            const auto r = engine.exportAudio (s, [] (double) { return true; }, files);
+            check (r.wasOk() && files.size() == 1, "export with a clip still rendering works (" + r.getErrorMessage() + ")");
+            if (files.size() == 1)
+            {
+                const auto got = readWav (File (files[0]));
+                AudioBuffer<float> expect;
+                stretch::renderBuffer (readWav (loopFile), sr, t->clips[0].stretchRatio (tp.tempo), t->clips[0].pitchShift(), expect);
+                double scale = 0.0;
+                for (int i = 20000; i < 60000 && scale == 0.0; ++i)
+                    if (std::abs (expect.getSample (0, i)) > 0.2f)
+                        scale = got.getSample (0, i) / expect.getSample (0, i);
+                float worst = 0.0f;
+                for (int i = 2000; i < 100000; ++i)
+                    worst = jmax (worst, std::abs (got.getSample (0, i) - (float) scale * expect.getSample (0, i)));
+                check (scale > 0.1 && worst < 1.0e-4f, "and the export has the stretched, shifted sound (max difference " + String (worst) + ")");
+            }
+        }
+
+        // Joining a stretched clip bakes in what it plays.
+        {
+            const Clip tc = t->clips[0];
+            Clip second = tc;
+            second.id = tp.newId();
+            second.start = tc.end();
+            second.length = 8.0;
+            second.sourceOffset = 48000;
+            t->clips.push_back (second);
+            tp.changed();
+            engine.rebuild();
+            std::vector<std::shared_ptr<StretchedAudio>> jobs { cache.get (tc.file, tc.stretchRatio (tp.tempo), tc.pitchShift()) };
+            String error;
+            cache.waitFor (jobs, {}, error);
+            tp.insertMarker = 4.0;
+            engine.play();
+            const auto beforeJoin = runCallbacks (engine, 1200);
+            engine.stop();
+
+            tp.beginClipEdit();
+            int joinedId = -1;
+            const auto r = joinClips (tp, pool, *t, { tc.id, second.id }, joinedId);
+            check (r.wasOk() && t->clips.size() == 1, "a stretched clip and its neighbour join (" + r.getErrorMessage() + ")");
+            if (t->clips.size() == 1)
+            {
+                const auto& joined = t->clips[0];
+                check (joined.warp && exactlyEqual (joined.sourceBpm, tp.tempo) && joined.pitchSemitones == 0 && ! joined.needsStretch (tp.tempo),
+                       "the joined clip follows the song's tempo, from the song's tempo, with the shift baked in");
+                check (joined.hasKey() && joined.keyRoot == 11, "and its key is A minor moved up 2: B minor");
+            }
+            engine.rebuild();
+            engine.play();
+            const auto afterJoin = runCallbacks (engine, 1200);
+            engine.stop();
+            float worst = 0.0f;
+            for (size_t i = 0; i < jmin (beforeJoin.size(), afterJoin.size()); ++i)
+                worst = jmax (worst, std::abs (beforeJoin[i] - afterJoin[i]));
+            check (worst < 1.0e-4f, "and sounds the same (max difference " + String (worst) + ")");
+        }
+
+        // The assistant: clip_tempo_pitch, 1:1 with the clip menu's Tempo and Pitch.
+        {
+            auto dj = tp.addTrack (TrackKind::audio, "DJ");
+            dj->input.channel = -1;
+            Clip d;
+            d.id = tp.newId(); d.kind = ClipKind::audio; d.name = "Track A"; d.file = loopFile;
+            d.start = 0.0; d.length = 12.0 * 143.0 / 60.0;
+            dj->clips.push_back (d);
+            tp.changed();
+            tp.commitUndoStep();
+
+            assistant::Tools tools (tp, engine);
+            String status;
+            auto call = [&] (const String& json) { return tools.call ("clip_tempo_pitch", JSON::parse (json), status); };
+            auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+            auto body = [&] (const var& r) { const auto t = text (r); return JSON::parse (t.fromFirstOccurrenceOf ("{", true, false)); };
+
+            auto r = call (R"({"track":"DJ"})");
+            auto got = body (r);
+            check (! (bool) r["isError"] && got["clips"][0]["bpm"].toString() == "unknown" && ! (bool) got["clips"][0]["follow_tempo"]
+                       && got["clips"][0]["key"].toString() == "unknown", "get: a new clip has no tempo or key: " + text (r).replace ("\n", " "));
+
+            r = call (R"({"track":"DJ","action":"detect_tempo","follow_tempo":true})");
+            got = body (r);
+            check (! (bool) r["isError"] && exactlyEqual ((double) got["clips"][0]["bpm"], 160.0) && (bool) got["clips"][0]["follow_tempo"]
+                       && std::abs ((double) got["clips"][0]["speed_percent"] - 89.4) < 0.05 && std::abs (dj->clips[0].length - 32.0) < 1.0e-6,
+                   "detect_tempo hears 160 BPM and follows the song's 143 (89.4%), 32 beats long: " + text (r).replace ("\n", " "));
+            check (tp.getDoneSteps().back().byAssistant && tp.getDoneSteps().back().label.contains ("Detected the tempo"), "one undo step, by the assistant");
+
+            r = call (R"({"track":"DJ","action":"match_song_key","key":"A minor"})");
+            got = body (r);
+            check (! (bool) r["isError"] && (int) got["clips"][0]["semitones"] == -3 && got["clips"][0]["sounds_in"].toString() == "F# minor"
+                       && got["clips"][0]["song_key_here"].toString() == "F# minor",
+                   "match_song_key: A minor into the song's F# minor is -3: " + text (r).replace ("\n", " "));
+
+            r = call (R"({"track":"DJ","action":"set","semitones":30,"cents":10})");
+            check ((bool) r["isError"] && dj->clips[0].pitchSemitones == -3 && dj->clips[0].pitchCents == 0, "a pitch out of range changes nothing: " + text (r));
+            r = call (R"({"track":"DJ","action":"set","cents":-15})");
+            check (! (bool) r["isError"] && dj->clips[0].pitchCents == -15 && dj->clips[0].pitchSemitones == -3, "set cents keeps the semitones");
+            r = call (R"({"track":"DJ","action":"set","key":"Q major"})");
+            check ((bool) r["isError"] && dj->clips[0].keyRoot == 9, "a key Lathe can't read is refused");
+
+            r = call (R"({"track":"DJ","action":"set","follow_tempo":false})");
+            check (! (bool) r["isError"] && ! dj->clips[0].warp && exactlyEqual (dj->clips[0].sourceBpm, 160.0)
+                       && std::abs (dj->clips[0].length - 12.0 * 143.0 / 60.0) < 1.0e-6, "follow_tempo false: its own speed again, bpm kept");
+            r = call (R"({"track":"DJ","action":"set","bpm":0})");
+            r = call (R"({"track":"DJ","action":"match_song_tempo"})");
+            check (! (bool) r["isError"] && dj->clips[0].warp && exactlyEqual (dj->clips[0].sourceBpm, 160.0), "match_song_tempo detects the bpm it needs and follows");
+
+            check (tp.undo() && ! dj->clips[0].warp && dj->clips[0].sourceBpm == 0.0, "undo takes back the last call only");
+            tp.redo();
+
+            const auto desc = JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"DJ"})"), status)));
+            check ((int) desc["clip_list"][0]["tempo_pitch"]["semitones"] == -3 && (bool) desc["clip_list"][0]["tempo_pitch"]["follow_tempo"],
+                   "describe_track shows a clip's tempo and pitch");
+            Array<int> ids;
+            check (tools.channelsTouched ("clip_tempo_pitch", JSON::parse (R"({"track":"DJ","action":"set"})"), ids) && ids.size() == 1 && ids[0] == dj->id,
+                   "it changes one channel (for Lathe Cloud's who-changed-what)");
+
+            auto keys = tp.addTrack (TrackKind::midi, "Keys");
+            r = call (R"({"track":"Keys"})");
+            check ((bool) r["isError"] && text (r).contains ("isn't an audio track"), "a MIDI track is refused");
+            r = call (R"({"track":"DJ","clip":999})");
+            check ((bool) r["isError"], "an unknown clip is refused");
+            ignoreUnused (keys);
+        }
+
+        // Renders nothing plays any more are let go; the cache folder can be trimmed.
+        engine.setEdit (&edit);
+        engine.rebuild();
+        check (cache.numRendering() == 0, "nothing left rendering");
+        stretch::pruneCache (0);
+        check (stretch::getCacheDirectory().findChildFiles (File::findFiles, false, "*.wav").isEmpty(), "pruning to nothing empties the cache folder");
+    }
+
     std::cout << "Join clips" << std::endl;
     {
         Edit j;
@@ -8431,6 +8853,51 @@ int main (int argc, char** argv)
             r = tx.call ("edit_session", batchOf ({ change ({ { "action", "remove_track" }, { "track", "Verb" } }) }), status);
             check (! (bool) r["isError"] && ex.buses.empty() && kit->sends.empty(), "remove_track takes the return and the sends to it");
             check (ex.undo() && ex.buses.size() == 1 && kit->sends.size() == 1, "undo brings them back");
+
+            // duplicate_track: a copy just below, with its plug-ins (made again from their
+            // settings), clips, sends and automation, its own id and tag, not armed.
+            tx.copyPlugin = [] (const PluginDescription& d, const MemoryBlock&, bool)
+            {
+                auto slot = std::make_shared<PluginSlot>();
+                slot->description = d;
+                slot->instance = std::make_unique<NoteEater>();
+                return slot;
+            };
+            {
+                Clip clip;
+                clip.id = ex.newId();
+                clip.kind = ClipKind::midi;
+                clip.name = "Beat";
+                clip.notes.push_back ({ 36, 0.0, 0.5, 0.9f });
+                kit->clips.push_back (clip);
+                kit->arm = true;
+                kit->volumeDb = -4.0f;
+                ex.commitUndoStep();
+            }
+            const auto kitIndex = [&] (const std::shared_ptr<Track>& t)
+            {
+                for (size_t i = 0; i < ex.tracks.size(); ++i)
+                    if (ex.tracks[i] == t)
+                        return (int) i;
+                return -1;
+            };
+            const auto before = ex.tracks.size();
+            r = tx.call ("edit_session", batchOf ({ change ({ { "action", "duplicate_track" }, { "track", "Kit" } }) }), status);
+            auto dup = tx.findTrack ("Kit Copy");
+            check (! (bool) r["isError"] && dup != nullptr && ex.tracks.size() == before + 1 && kitIndex (dup) == kitIndex (kit) + 1,
+                   "duplicate_track puts \"Kit Copy\" just below Kit (" + text (r) + ")");
+            check (dup != nullptr && dup->id != kit->id && dup->uid != kit->uid && ! dup->arm.load() && dup->volumeDb.load() == -4.0f
+                   && dup->plugins.size() == kit->plugins.size() && dup->plugins[0] != kit->plugins[0]
+                   && dup->plugins[0]->uid == kit->plugins[0]->uid && dup->sends.size() == kit->sends.size()
+                   && dup->clips.size() == 1 && dup->clips[0].notes.size() == 1 && dup->clips[0].id != kit->clips.back().id,
+                   "...with its own id, tag, plug-ins and clip ids, the same mix, sends and notes, and not armed");
+            r = tx.call ("edit_session", batchOf ({ change ({ { "action", "duplicate_track" }, { "track", "Kit" } }) }), status);
+            check (tx.findTrack ("Kit Copy 2") != nullptr, "a second copy is \"Kit Copy 2\"");
+            r = tx.call ("edit_session", batchOf ({ change ({ { "action", "duplicate_track" }, { "track", "Kit" }, { "name", "Kit B" } }) }), status);
+            check (tx.findTrack ("Kit B") != nullptr, "...or the name given");
+            check (ex.undo() && ex.undo() && ex.undo() && ex.tracks.size() == before, "each duplicate undoes in one step");
+            check ((bool) tx.call ("edit_session", batchOf ({ change ({ { "action", "duplicate_track" }, { "track", "Verb" } }) }), status)["isError"],
+                   "a return isn't duplicated");
         }
 
         // --- measuring: a thread plays the audio callbacks in real time, as a device would
@@ -8567,7 +9034,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 26 && listed["id"].toString() == "a", "tools/list has the twenty-six tools");
+        check (listed["result"]["tools"].size() == 27 && listed["id"].toString() == "a", "tools/list has the twenty-seven tools");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);

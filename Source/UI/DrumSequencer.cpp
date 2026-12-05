@@ -845,6 +845,11 @@ void DrumSequencer::mouseDrag (const MouseEvent& e)
     auto* c = getClip();
     if (c == nullptr)
         return;
+    lastDrag = std::make_unique<MouseEvent> (e);
+    if (autoScrollSpeed().isOrigin())
+        stopTimer();
+    else if (! isTimerRunning())
+        startTimerHz (60);
     const auto p = e.getPosition();
     const double step = stepBeats();
 
@@ -907,6 +912,8 @@ void DrumSequencer::mouseDrag (const MouseEvent& e)
 
 void DrumSequencer::mouseUp (const MouseEvent&)
 {
+    stopTimer();
+    lastDrag.reset();
     if (mode == Mode::audition)
         stopAudition();
     if (dragChanged)
@@ -919,6 +926,48 @@ void DrumSequencer::mouseUp (const MouseEvent&)
     paintLane = -1;
     lastPaintStep = -1;
     repaint();
+}
+
+Point<int> DrumSequencer::autoScrollSpeed() const
+{
+    if (lastDrag == nullptr)
+        return {};
+    // Painting hits scrolls both ways; velocity, chance and the ruler only along time.
+    const bool across = mode == Mode::paint || mode == Mode::velocity || mode == Mode::ruler;
+    const bool upDown = mode == Mode::paint;
+    constexpr int edge = 16;
+    auto speed = [] (int past) { return past <= 0 ? 0 : jmin (48, 2 + past / 2); };
+    const auto grid = gridArea();
+    const auto rows = rowsArea();
+    const auto p = lastDrag->getPosition();
+    Point<int> v;
+    if (across)
+        v.x = speed (p.x - (grid.getRight() - edge)) - speed (grid.getX() + edge - p.x);
+    if (upDown)
+        v.y = speed (p.y - (rows.getBottom() - edge)) - speed (rows.getY() + edge - p.y);
+    return v;
+}
+
+void DrumSequencer::timerCallback()
+{
+    const auto v = autoScrollSpeed();
+    if (getClip() == nullptr || lastDrag == nullptr || mode == Mode::none || v.isOrigin())
+    {
+        stopTimer();
+        return;
+    }
+    const int maxX = jmax (0, roundToInt ((float) numSteps() * cellW - (float) gridArea().getWidth()));
+    const int maxY = jmax (0, (int) lanes.size() * rowH - rowsArea().getHeight());
+    const int x = jlimit (0, maxX, scrollX + v.x), y = jlimit (0, maxY, scrollY + v.y);
+    if (x == scrollX && y == scrollY)
+        return;
+    scrollX = x;
+    scrollY = y;
+    hbar.setCurrentRange (scrollX, gridArea().getWidth(), dontSendNotification);
+    vbar.setCurrentRange (scrollY, rowsArea().getHeight(), dontSendNotification);
+    repaint();
+    const auto e = *lastDrag;   // the drag goes on over what scrolled into view
+    mouseDrag (e);
 }
 
 void DrumSequencer::mouseDoubleClick (const MouseEvent& e)

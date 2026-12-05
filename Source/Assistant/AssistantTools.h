@@ -55,6 +55,8 @@ public:
 
     /** How edit_session loads a plug-in. The app's own loader; tests put in their own. */
     std::function<std::shared_ptr<PluginSlot> (const PluginDescription&, String& error)> loadPlugin;
+    /** How duplicate_track makes the copy's plug-ins, from their saved settings. Tests put in their own. */
+    Edit::PluginFactory copyPlugin;
 
     // Building blocks (public for the tests).
     var describeSession() const;
@@ -84,6 +86,8 @@ private:
     var writeNotes (const var& args, String& status);
     var importMidi (const var& args, String& status);
     var convertToMidi (const var& args, String& status);
+    var clipTempoPitch (const var& args, String& status);
+    var tempoPitchOf (const Track&, const Clip&) const;
     var exportMidi (const var& args, String& status);
     var play (const var& args, String& status);
     var stop (String& status);

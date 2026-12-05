@@ -1,11 +1,14 @@
 #include "AudioPool.h"
+#include "Stretch.h"
 
 namespace lathe
 {
-AudioPool::AudioPool()
+AudioPool::AudioPool() : stretches (std::make_unique<StretchCache>())
 {
     formats.registerBasicFormats();
 }
+
+AudioPool::~AudioPool() = default;
 
 std::shared_ptr<AudioFileSource> AudioPool::get (const File& file)
 {
@@ -50,6 +53,7 @@ AudioThumbnail& AudioPool::getThumbnail (const File& file)
 
 void AudioPool::purgeUnused()
 {
+    stretches->purgeUnused();
     for (auto it = sources.begin(); it != sources.end();)
     {
         if (it->second.use_count() == 1)

@@ -148,6 +148,12 @@ else()
     target_compile_options(LatheMutable PRIVATE -w)
 endif()
 
+# Geraint Luff's Signalsmith Stretch (MIT licence): time-stretching and pitch-shifting for
+# audio clips (Source/Engine/Stretch.*). Three headers, vendored as-is; see
+# ThirdParty/signalsmith/README.md for the source and versions.
+add_library(LatheSignalsmith INTERFACE)
+target_include_directories(LatheSignalsmith SYSTEM INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/signalsmith")
+
 # Lathe's built-in devices (instruments and effects), shared by the app and the tests.
 set(LATHE_DEVICE_SOURCES
     Source/Devices/Device.cpp
@@ -193,6 +199,7 @@ target_sources(Lathe PRIVATE
     Source/Cloud/Merge.cpp
     Source/Cloud/Revisions.cpp
     Source/Engine/AudioPool.cpp
+    Source/Engine/Stretch.cpp
     Source/Engine/PluginHost.cpp
     Source/Engine/Engine.cpp
     Source/Engine/Mp3Writer.cpp
@@ -206,6 +213,7 @@ target_sources(Lathe PRIVATE
     Source/UI/GlobalKeys.cpp
     Source/UI/TransportBar.cpp
     Source/UI/Arrangement.cpp
+    Source/UI/ClipTempoPitch.cpp
     Source/UI/AutomationLane.cpp
     Source/UI/Mixer.cpp
     Source/UI/DeviceChain.cpp
@@ -428,6 +436,7 @@ if(LATHE_BUILD_TESTS)
         Source/Cloud/Merge.cpp
         Source/Cloud/Revisions.cpp
         Source/Engine/AudioPool.cpp
+        Source/Engine/Stretch.cpp
         Source/Engine/PluginHost.cpp
         ${LATHE_DEVICE_SOURCES}
         Source/Engine/Engine.cpp
@@ -459,6 +468,7 @@ if(LATHE_BUILD_TESTS)
     target_link_libraries(LatheTests PRIVATE
         LatheData
         LatheMutable
+        LatheSignalsmith
         lathe_lame
         juce::juce_audio_utils juce::juce_audio_processors juce::juce_gui_extra juce::juce_cryptography juce::juce_dsp
         juce::juce_recommended_config_flags)
@@ -522,6 +532,7 @@ target_link_libraries(Lathe
     PRIVATE
         LatheData
         LatheMutable
+        LatheSignalsmith
         lathe_lame
         juce::juce_audio_utils
         juce::juce_audio_processors

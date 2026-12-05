@@ -54,6 +54,7 @@ Selected notes are lit with a light outline, and the rest dim a little.
 | Q | Quantize the selected notes (or all of them) |
 | Delete | Delete the selected notes |
 | Cmd/Ctrl while dragging | Ignore the grid |
+| Drag past the edge | The view scrolls that way, faster the further out you go, and the drag carries on: move notes, stretch them, or draw a selection box beyond what's on screen |
 
 Paste puts the notes at the start marker when it's inside the clip, and moves the marker on past them so pasting again adds the next copy. While the piano roll has the keys, the **Edit** menu's commands (Cut, Copy, Paste, Duplicate, Split, Glue, Delete, Select All) act on notes rather than clips.
 
@@ -106,7 +107,7 @@ It edits the same notes as the piano roll, so you can switch back and forth and 
 | | |
 |---|---|
 | Click a step | Add a hit, or take one out |
-| Drag along or across rows | Keep adding (or taking out) hits as you go |
+| Drag along or across rows | Keep adding (or taking out) hits as you go. Past the edge of the grid, it scrolls and keeps going. |
 | Click a row's name | Hear that drum. ↑ ↓ move to the row above or below and play it. |
 | **M** and **S** on a row | Mute or solo that drum while you edit. It's only for listening: it isn't saved, and it ends when the editor closes. |
 | The dice on a row | Roll a new part for that drum. Each roll is an undo step, so roll until you like one. |

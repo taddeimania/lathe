@@ -869,6 +869,8 @@ void PianoRoll::mouseDrag (const MouseEvent& e)
     if (c == nullptr || mode == Mode::none)
         return;
     dragNow = e.getPosition();
+    lastDrag = std::make_unique<MouseEvent> (e);
+    updateAutoScroll();
 
     if (mode == Mode::keyboard)
     {
@@ -1051,6 +1053,8 @@ void PianoRoll::mouseDrag (const MouseEvent& e)
 
 void PianoRoll::mouseUp (const MouseEvent&)
 {
+    stopTimer();
+    lastDrag.reset();
     auto* c = getClip();
     const bool validNote = c != nullptr && dragNote >= 0 && dragNote < (int) c->notes.size();
     // New notes take the length of the last one drawn or resized.
@@ -1072,6 +1076,69 @@ void PianoRoll::mouseUp (const MouseEvent&)
     dragChanged = false;
     copyOnDrag = false;
     repaint();
+}
+
+//==============================================================================
+Point<int> PianoRoll::autoScrollSpeed() const
+{
+    if (lastDrag == nullptr)
+        return {};
+    // Which ways this drag scrolls: notes and the box both ways; the ruler and the velocity line
+    // only along time; the keyboard only up and down.
+    const bool across = mode == Mode::move || mode == Mode::resizeEnd || mode == Mode::resizeStart || mode == Mode::draw
+                     || mode == Mode::marquee || mode == Mode::velocityLine || mode == Mode::clipEnd || mode == Mode::marker;
+    const bool upDown = mode == Mode::move || mode == Mode::draw || mode == Mode::marquee || mode == Mode::keyboard;
+
+    // Starts a little inside the edge, and goes faster the further past it the mouse is.
+    constexpr int edge = 16;
+    auto speed = [] (int past) { return past <= 0 ? 0 : jmin (48, 2 + past / 2); };
+    const auto area = gridArea();
+    const auto p = lastDrag->getPosition();
+    Point<int> v;
+    if (across)
+        v.x = speed (p.x - (area.getRight() - edge)) - speed (area.getX() + edge - p.x);
+    if (upDown)
+        v.y = speed (p.y - (area.getBottom() - edge)) - speed (area.getY() + edge - p.y);
+    return v;
+}
+
+void PianoRoll::updateAutoScroll()
+{
+    if (autoScrollSpeed().isOrigin())
+        stopTimer();
+    else if (! isTimerRunning())
+        startTimerHz (60);
+}
+
+void PianoRoll::timerCallback()
+{
+    auto* c = getClip();
+    const auto v = autoScrollSpeed();
+    if (c == nullptr || lastDrag == nullptr || mode == Mode::none || v.isOrigin())
+    {
+        stopTimer();
+        return;
+    }
+
+    // As far as the clip goes (with room for a note past its end), or on and on for the clip's end.
+    const double visible = gridArea().getWidth() / pxPerBeat;
+    const double maxBeat = mode == Mode::clipEnd ? 100000.0 : jmax (scrollBeat, c->length + 4.0 - visible);
+    const double newBeat = jlimit (0.0, maxBeat, scrollBeat + v.x / pxPerBeat);
+    const int newY = jlimit (0, jmax (0, 128 * noteHeight - gridArea().getHeight()), scrollY + v.y);
+
+    // The drag's start stays on the same beat and pitch, so moving it over is the same as
+    // dragging that far.
+    const int movedX = roundToInt ((newBeat - scrollBeat) * pxPerBeat), movedY = newY - scrollY;
+    if (movedX == 0 && movedY == 0)
+        return;
+    scrollBeat = jmax (0.0, scrollBeat + movedX / pxPerBeat);   // whole pixels, so the drag doesn't drift
+    scrollY = newY;
+    const bool inVelocity = mode == Mode::velocityLine;   // its start is a velocity: only time moves it
+    dragStart -= Point<int> (movedX, inVelocity ? 0 : movedY);
+    refresh();
+
+    const auto e = *lastDrag;
+    mouseDrag (e);
 }
 
 void PianoRoll::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)

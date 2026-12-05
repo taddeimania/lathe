@@ -2,7 +2,7 @@
 
 ```
 Source/
-  Model/Edit.*          project model, clip split/trim/clear, undo (with step labels and who), JSON, monitor (cue) mixes
+  Model/Edit.*          project model, clip split/trim/clear, clip tempo/pitch and key matching, duplicating a track, undo (with step labels and who), JSON, monitor (cue) mixes
   Model/Keys.*          the key lane: scales, key names (read and spelled), the key at a beat; where notes sit on a guitar, bass, ukulele and keyboard
   Model/Chords.*        a key's chords by degree (numerals, 7ths, sus, power; letter spelling) and their voicings on guitar, bass, ukulele and keyboard
   Model/GettingStarted.* Help > Getting Started's steps, ticked in the settings at the milestones' moments (kept locally either way)
@@ -15,6 +15,9 @@ Source/
   Model/PluginFiles.h   what a plug-in tells the project beyond its settings: audio files it plays (saved, Save As, Cloud) and settings that undo
   Model/StemFolder.h    File > Import Folder as New Project: which files in a folder, in what order, track names
   Model/AudioToMidi.*   Convert to MIDI: a melody's notes (the Tuner's YIN) and drum hits (three bands) in an audio clip
+  Engine/Stretch.*      clip tempo and pitch (docs/tempo-and-pitch.md): Signalsmith Stretch renders a clip's file stretched/shifted into a
+                        disk cache in the background (StretchCache, owned by the AudioPool), the engine plays the render; tempo detection
+  UI/ClipTempoPitch.*   the clip menu's Tempo and Pitch panel, Follow Song Tempo, Match Song Key, the clip's title-bar badge
   Engine/Engine.*       audio callback, render snapshot, PDC, recording, metronome, export
   Engine/Bounce.*       Bounce Group to Audio Track: a group's bus (or its tracks summed) rendered onto a new audio track
   Engine/Mp3Writer.*    MP3 export through LAME (fetched by CMake, cmake/lame/config.h)
@@ -44,6 +47,7 @@ Source/
                         Mutable.* (Multi Synth, Resonator, Grains, Random Notes, and CoreRate, which
                         runs a fixed-rate core at any sample rate)
 ThirdParty/mutable/     the vendored MIT DSP behind those four (see its README for source and changes)
+ThirdParty/signalsmith/ Signalsmith Stretch and its FFT (MIT, three headers as-is; see its README)
   Engine/AudioPool.*    memory-mapped WAV playback, thumbnails, import/convert, copying with progress
   UI/CloudLinks.*       invite links and listening links (pages on getlathe.app), Cloud menu
   UI/GettingStartedCard.* the checklist card in the main window's corner, and Show Me's pulsing ring

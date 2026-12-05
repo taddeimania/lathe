@@ -49,6 +49,46 @@ struct Clip
     int64 sourceOffset = 0;    // samples into the file at the clip's start
     float gainDb = 0.0f;
 
+    // audio: tempo and pitch (docs/tempo-and-pitch.md). All of these are saved only when set, so
+    // a clip without them is saved as before.
+    /** The tempo the audio was played at (BPM), typed in or detected; 0 = not known. */
+    double sourceBpm = 0.0;
+    /** Follow the song's tempo: the audio is stretched, keeping its pitch, so its beats line up
+        with the song's at any tempo. Needs sourceBpm. Off: it plays at its own speed, as always. */
+    bool warp = false;
+    /** Moves the pitch, keeping the tempo: semitones (-24..24) and cents (-100..100). */
+    int pitchSemitones = 0;
+    int pitchCents = 0;
+    /** The key the audio was played in (before any shift), for Match Song Key. -1: not set. */
+    int keyRoot = -1;
+    Scale keyScale = Scale::minor;
+
+    static constexpr double kMinSourceBpm = 20.0, kMaxSourceBpm = 400.0;
+    static constexpr int kMaxPitchSemitones = 24;
+    /** The longest and shortest a stretch can make the audio (output length / source length). */
+    static constexpr double kMinStretch = 0.25, kMaxStretch = 4.0;
+
+    bool isWarped() const noexcept        { return kind == ClipKind::audio && warp && sourceBpm > 0.0; }
+    bool hasKey() const noexcept          { return keyRoot >= 0 && keyRoot < 12; }
+    /** The pitch move in semitones, cents included. */
+    double pitchShift() const noexcept    { return pitchSemitones + pitchCents / 100.0; }
+    /** How much longer the audio plays than it was recorded (song tempo given): 1 unless it's
+        warped, else its tempo over the song's, kept within kMinStretch..kMaxStretch. */
+    double stretchRatio (double songTempo) const noexcept
+    {
+        return isWarped() && songTempo > 0.0 ? std::clamp (sourceBpm / songTempo, kMinStretch, kMaxStretch) : 1.0;
+    }
+    /** Does the engine play it through the time-stretcher (a tempo or pitch change)? */
+    bool needsStretch (double songTempo) const noexcept
+    {
+        return kind == ClipKind::audio && (std::abs (stretchRatio (songTempo) - 1.0) > 1.0e-9 || pitchSemitones != 0 || pitchCents != 0);
+    }
+    /** Has any of the tempo, pitch and key settings (what older Lathes don't know). */
+    bool hasTempoPitch() const noexcept
+    {
+        return kind == ClipKind::audio && (sourceBpm > 0.0 || warp || pitchSemitones != 0 || pitchCents != 0 || hasKey());
+    }
+
     // midi
     std::vector<Note> notes;
     std::vector<MidiEvent> events;
@@ -338,8 +378,16 @@ public:
 
     // --- structure
     std::shared_ptr<Track> addTrack (TrackKind kind, const String& name = {});
+    /** Makes a plug-in slot from its saved description and state; `separate`: it runs in its own
+        process (PluginSlot::separate). */
+    using PluginFactory = std::function<std::shared_ptr<PluginSlot> (const PluginDescription&, const MemoryBlock& state, bool separate)>;
     void removeTrack (int trackId);
     void moveTrack (int trackId, int newIndex);
+    /** A copy of an audio or MIDI track, just below it: its plug-ins with their settings, clips,
+        sends, EQ, automation and routing. The copy is named "<name> Copy" (or "Copy 2"...), isn't
+        armed, and has its own id and tag (comments stay on the original). makePlugin makes its
+        plug-ins as loading a song does. Null for a return or the master, or an unknown id. */
+    std::shared_ptr<Track> duplicateTrack (int trackId, const PluginFactory& makePlugin);
 
     // --- groups
     std::shared_ptr<TrackGroup> findGroup (int groupId) const;
@@ -388,7 +436,23 @@ public:
     double beatsPerBar() const noexcept        { return timeSigNum * 4.0 / timeSigDen; }
     double samplesPerBeat (double sr) const    { return sr * 60.0 / tempo; }
     double getEndBeat() const;   // end of the last clip
-    void setTempo (double newTempo);   // keeps audio clips the same length in seconds
+    /** Keeps audio clips the same length in seconds, except clips that follow the song's tempo
+        (Clip::warp), which keep their length in beats and are stretched instead. */
+    void setTempo (double newTempo);
+
+    // --- audio clips: tempo and pitch (docs/tempo-and-pitch.md)
+    /** Samples of a clip's file (at rate sr) per beat of the song: at the song's tempo, or at the
+        clip's own when it follows the song's tempo (Clip::isWarped). */
+    double clipSamplesPerBeat (const Clip&, double sr) const;
+    /** Sets an audio clip's own tempo and whether it follows the song's (sourceBpm 0: not known,
+        and then it can't follow). Its length in beats changes so it plays the same audio. */
+    void setClipTempo (Clip&, double sourceBpm, bool warp);
+    /** The smallest move, in semitones (-6..+5, so A to F# is -3, not +9), from one key to another.
+        A minor key and a major one go by the relative major (A minor to C major is 0), as DJs mix. */
+    static int semitonesBetweenKeys (int fromRoot, Scale fromScale, int toRoot, Scale toScale);
+    /** The pitch move (semitones) that puts a clip's key on the song's key where the clip starts
+        (the track's own key, if it has one). Nothing when either key isn't known. */
+    std::optional<int> semitonesToSongKey (const Track&, const Clip&) const;
 
     // --- the key lane (the song's), and a track's own keys
     /** The song's key at a beat, or null before the first key change. */
@@ -478,6 +542,9 @@ public:
     /** ...and one with notes that play by chance (older Lathes play them every time, and drop
         the chance when they save). */
     static constexpr const char* kChanceAppVersion = "0.19.0";
+    /** ...and one with audio clips that have a tempo, pitch or key (older Lathes play them as
+        recorded, and drop the settings when they save). */
+    static constexpr const char* kTempoPitchAppVersion = "0.21.0";
 
     // --- clip editing helpers (all positions in beats)
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */
@@ -560,9 +627,7 @@ public:
     ChangeBroadcaster historyChanged;
 
     // --- files
-    /** Makes a plug-in slot from its saved description and state; `separate`: it runs in its own
-        process (PluginSlot::separate). */
-    using PluginFactory = std::function<std::shared_ptr<PluginSlot> (const PluginDescription&, const MemoryBlock& state, bool separate)>;
+    // (PluginFactory, which makes plug-in slots from saved state, is declared with the tracks above.)
 
     /** Serialises the project. Templates leave out clips and the playhead. */
     var toVar (bool asTemplate) const;

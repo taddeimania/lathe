@@ -4,6 +4,8 @@
 
 namespace lathe
 {
+class StretchCache;
+
 /** Copies a file a megabyte at a time. `progress` gets 0..1 and returns false to stop. On any
     failure (or a stop, "Cancelled.") the copy is deleted. Any thread. */
 Result copyFileWithProgress (const File& from, const File& to, const std::function<bool (double)>& progress = {});
@@ -24,8 +26,12 @@ class AudioPool
 {
 public:
     AudioPool();
+    ~AudioPool();
 
     AudioFormatManager formats;
+
+    /** Audio clips' tempo and pitch: their files rendered stretched and shifted (Stretch.h). */
+    StretchCache& getStretches() noexcept   { return *stretches; }
 
     /** Returns the mapped source for a WAV file, opening it on first use. */
     std::shared_ptr<AudioFileSource> get (const File&);
@@ -49,6 +55,7 @@ public:
     void purgeUnused();
 
 private:
+    std::unique_ptr<StretchCache> stretches;
     AudioThumbnailCache thumbnailCache { 200 };
     std::map<String, std::shared_ptr<AudioFileSource>> sources;
     std::map<String, std::unique_ptr<AudioThumbnail>> thumbnails;

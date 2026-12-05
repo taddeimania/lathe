@@ -371,6 +371,32 @@ var toolDefinitions()
                                { "clip", prop ("integer", "Just this clip (its id, from describe_track). Default: every audio clip on the track") } },
                              { "track", "kind" }),
                      false, true));
+    tools.add (tool ("clip_tempo_pitch", "Tempo and pitch of audio clips",
+                     "An audio clip's own tempo and pitch, changed apart from each other (Signalsmith time-stretching): a clip "
+                     "that follows the song's tempo is stretched to it and keeps its pitch; a pitch shift keeps its tempo. For "
+                     "DJ-style mashups: a 160 BPM track in A minor and a 143 BPM one in F# minor play together by setting the song "
+                     "to 143 (edit_session set_tempo), the first clip's bpm to 160 with follow_tempo, its key to A minor, and "
+                     "match_song_key (-3 semitones, the smaller move, not +9). Like the clip menu's Tempo and Pitch.\n"
+                     "action \"get\" (default) reads them. \"set\" changes what's given: bpm (the tempo the audio was played at; "
+                     "0 forgets it), follow_tempo, semitones, cents, key. \"detect_tempo\" listens for the clip's tempo and sets "
+                     "bpm (give follow_tempo to set that too). \"match_song_tempo\" turns follow_tempo on, detecting bpm first if "
+                     "it isn't known. \"match_song_key\" sets semitones so the clip's key (give key if it isn't set) lands on the "
+                     "song's key where the clip starts, by the smaller move; a minor key matches its relative major. "
+                     "Following the song's tempo changes the clip's length in bars so it plays the same audio. Changes are one undo "
+                     "step. The audio is rendered in the background: a clip is silent until it's ready (render shows how far it "
+                     "has got); exports wait for it.",
+                     schema ({ { "track", prop ("string", "The audio track (name or id)") },
+                               { "clip", prop ("integer", "The clip's id (describe_track lists them). Default: every audio clip on the track") },
+                               { "action", object ({ { "type", "string" },
+                                                     { "enum", Array<var> { "get", "set", "detect_tempo", "match_song_tempo", "match_song_key" } },
+                                                     { "description", "What to do (default \"get\")" } }) },
+                               { "bpm", prop ("number", "set: the tempo the audio was played at, 20 to 400 (0 forgets it)") },
+                               { "follow_tempo", prop ("boolean", "set, detect_tempo: stretch to the song's tempo (needs bpm), keeping the pitch. false plays it at its own speed") },
+                               { "semitones", prop ("integer", "set: pitch shift, -24 to 24, keeping the tempo") },
+                               { "cents", prop ("integer", "set: fine pitch, -100 to 100") },
+                               { "key", prop ("string", "set, match_song_key: the key the audio was played in (before any shift): \"A minor\", \"F#m\", \"Eb major\"; \"none\" forgets it") } },
+                             { "track" }),
+                     false));
     tools.add (tool ("export_midi", "Export a MIDI file",
                      "Saves MIDI clips as a Standard MIDI File (.mid), like File > Export MIDI File: for another program, "
                      "or for someone to play. Without track: every MIDI track that has notes, one track each in the file, "
@@ -417,7 +443,7 @@ var toolDefinitions()
     {
         auto change = schema ({
             { "action", object ({ { "type", "string" },
-                                  { "enum", Array<var> { "add_track", "remove_track", "rename_track", "move_track",
+                                  { "enum", Array<var> { "add_track", "duplicate_track", "remove_track", "rename_track", "move_track",
                                                          "add_plugin", "remove_plugin", "move_plugin", "set_plugin_on",
                                                          "set_input", "set_output", "set_send", "set_mixer", "set_eq", "set_track",
                                                          "set_tempo", "set_time_signature", "set_keys",
@@ -426,7 +452,8 @@ var toolDefinitions()
             { "track", prop ("string", "The track it applies to: name or id. Tracks added earlier in the same call can be named. "
                                        "set_keys: that track's own keys instead of the song's") },
             { "kind", prop ("string", "add_track: \"audio\", \"midi\" or \"return\"") },
-            { "name", prop ("string", "add_track, rename_track: the track's name (must differ from every other track's)") },
+            { "name", prop ("string", "add_track, rename_track: the track's name (must differ from every other track's). "
+                                      "duplicate_track: the copy's name (default \"<name> Copy\")") },
             { "plugins", object ({ { "type", "array" }, { "items", object ({ { "type", "string" } }) },
                                    { "description", "add_track: plug-ins to put on it, in order (names from list_plugins)" } }) },
             { "plugin", prop ("string", "add_plugin: the plug-in's name. remove_plugin, move_plugin, set_plugin_on, and set_automation with lane \"plugin\": its name or 1-based position on the track. Removing a plug-in removes its automation") },
@@ -495,7 +522,7 @@ var toolDefinitions()
             { "action" });
 
         tools.add (tool ("edit_session", "Change the session",
-                         "Builds or changes the project: adds, removes, renames and moves tracks and returns, and sets plug-ins, "
+                         "Builds or changes the project: adds, duplicates, removes, renames and moves tracks and returns, and sets plug-ins, "
                          "routing, sends, mixer, channel EQ, automation, tempo and keys. Give every "
                          "change for one request in a single call, in order: they all land as ONE undo step in Lathe, or, if one "
                          "can't be made, none of them do (the reply says which and why). Plug-in placement is automatic unless "
@@ -509,6 +536,8 @@ var toolDefinitions()
                          "{\"action\":\"set_input\",\"track\":\"<instrument track>\",\"from_track\":\"<generator track>\"}. "
                          "A reverb return: {\"action\":\"add_track\",\"kind\":\"return\",\"name\":\"Verb\",\"plugins\":[\"Reverb\"]}, "
                          "then set_send from each track. Lathe's own effects start 100% wet on a return.\n"
+                         "duplicate_track copies an audio or MIDI track just below it (plug-ins with their settings, clips, sends, "
+                         "EQ, automation; not armed), as \"<name> Copy\" unless name is given.\n"
                          "Every track, return and the master has a six-band channel EQ (low cut, low shelf, bell 1, bell 2, high "
                          "shelf, high cut), after its plug-ins unless it was moved in among them (describe_track shows what's "
                          "active and where it sits). set_eq changes one band: "

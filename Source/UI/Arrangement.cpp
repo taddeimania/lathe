@@ -1,6 +1,8 @@
 #include "Arrangement.h"
 #include "Notes.h"
 #include "../Engine/ClipJoin.h"
+#include "../Engine/Stretch.h"
+#include "ClipTempoPitch.h"
 #include "../Model/MidiImport.h"
 #include "../Model/AudioToMidi.h"
 #include "../Devices/Sampler.h"
@@ -853,10 +855,12 @@ public:
     explicit Lanes (ArrangementView& o) : owner (o), ctx (o.ctx)
     {
         setWantsKeyboardFocus (true);
+        ctx.pool.getStretches().addChangeListener (this);   // "Stretching..." on clips as their renders go
     }
 
     ~Lanes() override
     {
+        ctx.pool.getStretches().removeChangeListener (this);
         for (auto* t : watchedThumbs)
             t->removeChangeListener (this);
     }
@@ -1242,7 +1246,15 @@ public:
         g.fillRect (titleBar);
         g.setColour (theme::textOn (colour));   // light text on a dark track colour
         g.setFont (theme::font (11.0f));
-        g.drawText (c.name, titleBar.reduced (4.0f, 0.0f), Justification::centredLeft, true);
+        auto nameArea = titleBar.reduced (4.0f, 0.0f);
+        // Tempo and pitch, at the right of the title bar when there's room: "160 > 143  -3 st".
+        if (const auto badge = tempoPitchBadge (ctx.edit, c); badge.isNotEmpty())
+        {
+            const float w = GlyphArrangement::getStringWidth (g.getCurrentFont(), badge) + 6.0f;
+            if (nameArea.getWidth() > w + 40.0f)
+                g.drawText (badge, nameArea.removeFromRight (w), Justification::centredRight, false);
+        }
+        g.drawText (c.name, nameArea, Justification::centredLeft, true);
 
         auto body = r.reduced (0.0f, 2.0f);
         if (c.kind == ClipKind::audio)
@@ -1254,7 +1266,9 @@ public:
             auto src = ctx.pool.get (c.file);
             const double sr = src != nullptr ? src->sampleRate : ctx.edit.sampleRate;
             const double startSec = (double) c.sourceOffset / jmax (1.0, sr);
-            const double lenSec = c.length * 60.0 / ctx.edit.tempo;
+            // In the file's own seconds: a clip that follows the song's tempo covers more or less
+            // of its file than its length at the song's tempo.
+            const double lenSec = c.length * ctx.edit.clipSamplesPerBeat (c, sr) / jmax (1.0, sr);
 
             g.setColour (colour.brighter (0.2f));
             if (thumb.getTotalLength() > 0.0)
@@ -1269,6 +1283,23 @@ public:
             {
                 g.setColour (theme::record);
                 g.drawText ("Missing: " + c.file.getFileName(), body.reduced (4.0f), Justification::topLeft, true);
+            }
+
+            // A tempo or pitch change plays once its audio is rendered: until then, say so.
+            if (c.needsStretch (ctx.edit.tempo) && c.file.existsAsFile())
+            {
+                const auto state = stretch::renderState (ctx.edit, c, ctx.pool.getStretches());
+                if (state.startsWith ("rendering") || state.startsWith ("failed"))
+                {
+                    const bool failed = state.startsWith ("failed");
+                    auto strip = body.reduced (4.0f).removeFromTop (14.0f);
+                    g.setColour (theme::lane.withAlpha (0.8f));
+                    g.fillRect (strip.withWidth (jmin (strip.getWidth(), 150.0f)));
+                    g.setColour (failed ? theme::record : theme::accent);
+                    g.setFont (theme::font (11.0f));
+                    g.drawText (failed ? "Couldn't stretch" : "Stretching... " + state.fromFirstOccurrenceOf (" ", false, false),
+                                strip.reduced (3.0f, 0.0f), Justification::centredLeft, true);
+                }
             }
         }
         else
@@ -1548,7 +1579,7 @@ public:
             double maxLength = 100000.0;
             if (o.kind == ClipKind::audio)
                 if (auto src = ctx.pool.get (o.file))
-                    maxLength = (double) (src->lengthInSamples - o.sourceOffset) / ctx.edit.samplesPerBeat (src->sampleRate);
+                    maxLength = (double) (src->lengthInSamples - o.sourceOffset) / ctx.edit.clipSamplesPerBeat (o, src->sampleRate);
             c->length = jlimit (owner.gridStep() * 0.5, maxLength, end - o.start);
         }
         else if (drag.mode == Drag::trimStart)
@@ -1847,6 +1878,16 @@ private:
             for (float db : { 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -12.0f })
                 gain.addItem (100 + (int) db, theme::formatDb (db) + " dB", true, std::abs (c->gainDb - db) < 0.01f);
             m.addSubMenu ("Clip gain", gain);
+            m.addItem (50, "Tempo and Pitch...");
+            m.addItem (51, c->sourceBpm > 0.0 ? "Follow Song Tempo (from " + String (c->sourceBpm, std::abs (c->sourceBpm - std::round (c->sourceBpm)) < 0.005 ? 0 : 2) + " BPM)"
+                                              : String ("Follow Song Tempo (detects the clip's tempo)"),
+                       true, c->isWarped());
+            if (auto t = ctx.edit.findTrack (track->id))
+            {
+                const auto move = ctx.edit.semitonesToSongKey (*t, *c);
+                m.addItem (52, move.has_value() ? "Match Song Key (" + String (*move > 0 ? "+" : "") + String (*move) + " semitones)" : String ("Match Song Key"),
+                           move.has_value());
+            }
             PopupMenu convert;
             convert.addItem (40, "Melody (one note at a time: a voice, a bass, a lead)");
             convert.addItem (41, "Drums (kick, snare and hi-hat)");
@@ -1888,6 +1929,9 @@ private:
             else if (r == 3) view->splitSelectedClip();
             else if (r == 4) view->deleteSelectedClip();
             else if (r == 11) clip->file.revealToUser();
+            else if (r == 50) showClipTempoPitch (*context, track->id, clipId, noteArea);
+            else if (r == 51) toggleFollowSongTempo (*context, track->id, clipId);
+            else if (r == 52) matchSongKey (*context, track->id, clipId);
             else if (r >= 40 && r <= 42)
                 view->convertToMidi (track->id, clipId, (int) (r == 40 ? audiotomidi::Kind::melody
                                                              : r == 41 ? audiotomidi::Kind::drums : audiotomidi::Kind::oneDrum));

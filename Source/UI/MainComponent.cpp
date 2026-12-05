@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "../Engine/Stretch.h"
 #include "AutomationLane.h"
 #include "../Assistant/AssistantService.h"
 #include "GlobalKeys.h"
@@ -258,6 +259,9 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
         openNoteEditor (trackId, clipId, t != nullptr ? t->effectiveNoteView() : NoteView::pianoRoll);
     };
     ctx.showStatus = [this] (const String& m) { setStatus (m); };
+    // Clips' stretched audio (Stretch.h) is a cache: keep it under 4 GB, oldest first.
+    if (! forScreenshots)
+        Thread::launch ([] { stretch::pruneCache ((int64) 4 << 30); });
     autoui::installDeviceHooks (ctx);   // automation dots and menus on Lathe's device panels
     {
         // Drum Sampler pads: their samples come into the project like imported clips, and what's

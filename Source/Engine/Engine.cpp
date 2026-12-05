@@ -1,6 +1,7 @@
 #include "Engine.h"
 #include "Mp3Writer.h"
 #include "RenderPool.h"
+#include "Stretch.h"
 #include "../Host/RemotePlugin.h"
 #include "../Devices/Device.h"
 #if JUCE_MAC
@@ -63,6 +64,9 @@ struct RenderClip
     int64 start = 0, end = 0, sourceOffset = 0;
     float gain = 1.0f;
     std::shared_ptr<AudioFileSource> source;
+    /** A clip with a tempo or pitch change plays this instead of `source` (sourceOffset is then
+        into it), and nothing until it's rendered. */
+    std::shared_ptr<StretchedAudio> stretched;
 };
 
 struct RenderMidi
@@ -943,6 +947,12 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
                 rc.sourceOffset = c.sourceOffset;
                 rc.gain = Decibels::decibelsToGain (c.gainDb, -100.0f);
                 rc.source = src;
+                if (c.needsStretch (edit->tempo))
+                {
+                    const double ratio = c.stretchRatio (edit->tempo);
+                    rc.stretched = pool.getStretches().get (c.file, ratio, c.pitchShift());
+                    rc.sourceOffset = (int64) std::llround ((double) c.sourceOffset * ratio);
+                }
                 if (rc.end > rc.start)
                     rt.clips.push_back (rc);
             }
@@ -1344,6 +1354,7 @@ void Engine::rebuild()
         installGraph (nullptr);
 
     installGraph (buildGraph());
+    pool.getStretches().purgeUnused();   // renders for clip settings that are gone now
 }
 
 void Engine::setEdit (Edit* e)
@@ -2912,11 +2923,16 @@ void Engine::renderClips (RenderGraph&, RenderTrack& rt, int64 pos, int len)
         const int dst = (int) (from - pos);
         const int64 src = c.sourceOffset + (from - c.start);
 
-        if (n <= 0 || src >= c.source->lengthInSamples)
+        // A stretched clip plays its render, once there is one.
+        const AudioFileSource* source = c.source.get();
+        if (c.stretched != nullptr)
+            source = c.stretched->isReady() ? c.stretched->audio.get() : nullptr;
+
+        if (n <= 0 || source == nullptr || src >= source->lengthInSamples)
             continue;
 
-        const int numCh = jmin (2, c.source->numChannels);
-        c.source->reader->read (tmp, numCh, src, n);
+        const int numCh = jmin (2, source->numChannels);
+        source->reader->read (tmp, numCh, src, n);
         if (numCh == 1)
             FloatVectorOperations::copy (tmp[1], tmp[0], n);
 
@@ -3174,6 +3190,21 @@ Result Engine::renderOffline (const ExportSettings& s, const std::function<bool 
     {
         restore();
         return Result::fail ("The audio engine isn't running. Open an audio device first.");
+    }
+
+    // Clips with a tempo or pitch change: wait for their renders, so the export has them.
+    {
+        std::vector<std::shared_ptr<StretchedAudio>> waiting;
+        for (auto& rt : g->tracks)
+            for (auto& c : rt.clips)
+                if (c.stretched != nullptr && ! c.stretched->isReady())
+                    waiting.push_back (c.stretched);
+        String error;
+        if (! waiting.empty() && ! pool.getStretches().waitFor (waiting, [&] (double) { return progress (0.0); }, error))
+        {
+            restore();
+            return Result::fail (error == "Cancelled." ? String ("Export cancelled.") : "Couldn't stretch a clip: " + error);
+        }
     }
 
     std::vector<AudioPluginInstance*> processors;

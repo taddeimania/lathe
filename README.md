@@ -56,7 +56,7 @@ The engine renders tracks on several cores (docs/multicore.md). `ctest` also run
 
 ## Third-party code
 
-The sound engines of Multi Synth, Resonator, Grains and Random Notes are Émilie Gillet's open-source DSP (MIT licence), vendored in `ThirdParty/mutable/` with a few portability changes. Its README lists the source, the licence and every change.
+The sound engines of Multi Synth, Resonator, Grains and Random Notes are Émilie Gillet's open-source DSP (MIT licence), vendored in `ThirdParty/mutable/` with a few portability changes. Its README lists the source, the licence and every change. Clips' time-stretching and pitch-shifting use Geraint Luff's Signalsmith Stretch (MIT licence), vendored unchanged in `ThirdParty/signalsmith/`.
 
 MP3 export uses [LAME](https://lame.sourceforge.io) 3.100 (LGPL), which CMake fetches at a fixed commit and builds as a static library; `cmake/lame/config.h` replaces the one LAME's own build would generate. FLAC and Ogg Vorbis come with JUCE.
 
