@@ -3,6 +3,24 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.21.0
+
+- **Tempo and pitch for audio clips, separately.** Slow a track down without it sounding lower, or move it
+  to another key without it speeding up: right-click an audio clip > **Tempo and Pitch...**. Tell Lathe the
+  tempo the audio was played at (or click **Detect** and it listens for it), tick **Follow song tempo**, and
+  the clip stretches to the song's tempo and keeps following it, its pitch untouched. Shift the pitch by
+  semitones, with cents for fine tuning, and the tempo stays put.
+- **Mashups.** Say what key a clip is in and click **Match Song Key**: it moves to the song's key by the
+  smaller step (A minor into an F# minor song is -3, not +9), and a minor key fits its relative major. Two
+  techno tracks at 160 BPM in A and 143 BPM in F# now play together, in time and in key, in a few clicks.
+- Drums stay tight: the stretching is Signalsmith Stretch, rendered in the background at full quality (a
+  clip says **Stretching...** for a moment after a change). Exports, Compare and Join get exactly what you
+  hear, and Convert to MIDI reads the clip in its new key.
+- **The assistant can do it too:** `clip_tempo_pitch` reads, sets and detects a clip's tempo, pitch and
+  key, and matches the song's tempo or key.
+- Songs with these settings need Lathe 0.21.0 to push to Lathe Cloud (older Lathes would play the clips
+  as recorded).
+
 ## New in 0.20.0
 
 - **Getting Started.** New to Lathe? A short checklist now sits in the corner of the window: play the
