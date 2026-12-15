@@ -3,6 +3,13 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.21.1
+
+- **Fixed a crash when quitting.** If a MIDI keyboard or controller sent something at the moment Lathe was
+  closing, Lathe could crash on its way out.
+- **Clearer crash reports.** On Windows, a report now always says where Lathe stopped. On every system it
+  says whether Lathe was closing. Still nothing from your songs, and still only sent if you say so.
+
 ## New in 0.21.0
 
 - **Tempo and pitch for audio clips, separately.** Slow a track down without it sounding lower, or move it
