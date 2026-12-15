@@ -41,6 +41,7 @@
 #include "Model/AudioToMidi.h"
 #include "Engine/Bounce.h"
 #include "Compare/Compare.h"
+#include <thread>
 #include "Host/RemotePlugin.h"
 #if ! JUCE_WINDOWS
  #include <sys/stat.h>
@@ -5392,20 +5393,56 @@ int main (int argc, char** argv)
         scanHost.onScanFinished = [&] { finished = true; };
         scanHost.startScan (true);
 
-        // The message thread must stay responsive the whole time.
+        // The message thread must stay responsive the whole time. A shared CI machine can stop
+        // everything for seconds, which isn't Lathe freezing: a second thread times those pauses,
+        // and they don't count. A real freeze holds up only the message thread.
+        std::atomic<bool> watching { true };
+        std::atomic<double> machinePaused { 0.0 };   // ms, in all
+        std::thread watcher ([&]
+        {
+            auto last = Time::getMillisecondCounterHiRes();
+            while (watching)
+            {
+                Thread::sleep (5);
+                const auto now = Time::getMillisecondCounterHiRes();
+                if (now - last > 100.0)
+                    machinePaused = machinePaused + (now - last);
+                last = now;
+            }
+        });
+
         double longestStall = 0.0;
+        String stalledAt;
         const auto start = Time::getMillisecondCounterHiRes();
         while (! finished && Time::getMillisecondCounterHiRes() - start < 60000)
         {
             const auto before = Time::getMillisecondCounterHiRes();
+            const auto pausedBefore = machinePaused.load();
+            const auto during = scanHost.getScanStatus();   // the UI asks too
             MessageManager::getInstance()->runDispatchLoopUntil (10);
-            longestStall = jmax (longestStall, Time::getMillisecondCounterHiRes() - before);
+            auto stall = Time::getMillisecondCounterHiRes() - before;
+            if (stall > 500.0)
+            {
+                Thread::sleep (50);   // let the watcher add up a pause that has just ended
+                const auto paused = machinePaused.load() - pausedBefore;
+                std::cout << "  (held up " << roundToInt (stall) << " ms, the whole machine for " << roundToInt (paused)
+                          << " ms of it: " << during << ")" << std::endl;
+                stall -= paused;
+            }
+            if (stall > longestStall)
+            {
+                longestStall = stall;
+                stalledAt = during;
+            }
         }
+        watching = false;
+        watcher.join();
 
         check (finished, "scan finished (" + String ((Time::getMillisecondCounterHiRes() - start) / 1000.0, 1) + " s)");
         // A real freeze (a plug-in scanned inside Lathe) lasts seconds: the hang fixture never
-        // returns. Shared CI machines can pause for a few hundred ms on their own, so allow 1 s.
-        check (longestStall < 1000.0, "UI never froze during the scan (longest stall " + String (roundToInt (longestStall)) + " ms)");
+        // returns. A busy CI machine can hold one thread up for a few hundred ms, so allow 1 s.
+        check (longestStall < 1000.0, "UI never froze during the scan (longest stall " + String (roundToInt (longestStall)) + " ms, "
+                                          + (stalledAt.isNotEmpty() ? stalledAt : String ("after the scan")) + ")");
 
         bool gainFound = false;
         for (auto& d : scanHost.known.getTypes())
