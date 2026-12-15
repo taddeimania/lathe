@@ -151,6 +151,10 @@ public:
     StringArray getInputChannelNames() const;
     StringArray getOutputChannelNames() const;
     StringArray getMidiInputNames() const   { return midiInputNames; }
+    /** Opens every MIDI input that's plugged in (at startup, and when one comes or goes). */
+    void refreshMidiDevices();
+    /** Closes every MIDI input refreshMidiDevices() opened. Part of closing down: see ~Engine. */
+    void closeMidiInputs();
     StringArray getMidiOutputNames() const;
     double getCpuUsage() const              { return deviceManager.getCpuUsage(); }
     int getRecordOffsetSamples() const;
@@ -256,7 +260,6 @@ private:
     std::unique_ptr<RenderGraph> buildGraph();
     std::unique_ptr<AutomationSet> compileAutomation (Edit&, double sampleRate);
     void installGraph (std::unique_ptr<RenderGraph>);
-    void refreshMidiDevices();
     MidiOutput* getMidiOutput (const String& name);
     void startRecording();
     void finishRecording();
@@ -307,6 +310,7 @@ private:
     std::vector<std::unique_ptr<MidiMessageCollector>> collectors;   // guarded by graphLock + midiLock
     std::vector<MidiBuffer> liveMidi;                                // audio thread
     StringArray midiInputIds, midiInputNames;
+    StringArray openedMidiInputs;   // every input ever opened, unplugged ones too (message thread)
     std::map<String, std::unique_ptr<MidiOutput>> midiOutputs;
     MidiDeviceListConnection midiDeviceConnection;
 

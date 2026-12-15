@@ -175,6 +175,7 @@ public:
 
     void shutdown() override
     {
+        crashes::setClosing();
         window.reset();
         properties.saveIfNeeded();
         if (screenshotSettings != File())

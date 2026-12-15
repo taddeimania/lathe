@@ -1490,6 +1490,59 @@ void midiInputChannelTests (PluginHost& host, AudioPool& pool, PropertiesFile& p
 // The Drum Sequencer: a clip's notes as steps (Model/DrumGrid), the editor a track opens in, and
 // the assistant's drum_pattern tool.
 
+/** Closing Lathe closes its MIDI inputs before the device manager goes. Needs a virtual MIDI
+    port, so macOS only: Windows has none without a driver, and CI's Linux has no sequencer. */
+void midiInputCloseTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "Closing MIDI inputs" << std::endl;
+   #if JUCE_MAC
+    const String name ("LatheTests Port " + String::toHexString (Random::getSystemRandom().nextInt()));
+    auto port = MidiOutput::createNewDevice (name);
+    const auto find = [&] () -> String
+    {
+        for (auto& d : MidiInput::getAvailableDevices())
+            if (d.name.contains (name))
+                return d.identifier;
+        return {};
+    };
+    if (port == nullptr || find().isEmpty())
+    {
+        std::cout << "  (skipped: no virtual MIDI ports here)" << std::endl;
+        return;
+    }
+    const auto id = find();
+
+    {
+        Engine e (host, pool, props);
+        e.refreshMidiDevices();
+        check (e.deviceManager.isMidiInputDeviceEnabled (id), "a plugged-in MIDI input is opened");
+        e.closeMidiInputs();
+        bool anyOpen = false;
+        for (auto& d : MidiInput::getAvailableDevices())
+            anyOpen = anyOpen || e.deviceManager.isMidiInputDeviceEnabled (d.identifier);
+        check (! anyOpen, "closing the inputs closes every one");
+        e.refreshMidiDevices();
+        check (e.deviceManager.isMidiInputDeviceEnabled (id), "and they can be opened again");
+    }
+
+    // Messages keep coming while Lathe closes. (Pressure 0, not notes: other apps hear this port.)
+    std::atomic<bool> done { false };
+    std::thread player ([&] { while (! done) port->sendMessageNow (MidiMessage::channelPressureChange (16, 0)); });
+    for (int i = 0; i < 20; ++i)
+    {
+        Engine e (host, pool, props);
+        e.refreshMidiDevices();
+        Thread::sleep (2);
+    }
+    done = true;
+    player.join();
+    check (true, "Lathe closes while MIDI is coming in");
+   #else
+    ignoreUnused (host, pool, props);
+    std::cout << "  (skipped: no virtual MIDI ports here)" << std::endl;
+   #endif
+}
+
 void drumSequencerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
 {
     using devices::DrumSampler;
@@ -3461,6 +3514,21 @@ int main (int argc, char** argv)
         check (crashes::compose ("x", StringArray::fromTokens (String::repeatedString ("a", 300), "", ""), 1.0).length() < 17 * 1024
                    && crashes::compose ("x", [] { StringArray a; for (int i = 0; i < 2000; ++i) a.add (String::repeatedString ("f", 40)); return a; }(), 1).length() <= 16 * 1024,
                "a report is at most 16 KB");
+
+        // Windows reads the stack from inside its own crash handling: a report starts at the crash.
+        int code[4] = {};
+        void* const handling = code; void* const fault = code + 1; void* const caller = code + 2; void* const elsewhere = code + 3;
+        using Steps = std::vector<void*>;
+        check (crashes::fromFault ({ handling, fault, caller }, fault) == Steps { fault, caller }, "a report starts where it crashed, not in the crash handling");
+        check (crashes::fromFault ({ handling, caller }, elsewhere) == Steps { elsewhere, handling, caller }, "a crash the stack doesn't show still comes first");
+        check (crashes::fromFault ({}, fault) == Steps { fault }, "a stack that can't be read still says where it crashed");
+        check (crashes::fromFault ({ handling, caller }, nullptr) == Steps { handling, caller }, "nothing is dropped when the system doesn't say where");
+        check (crashes::describeAccess (0, 0x24) == "reading near address 0" && crashes::describeAccess (1, 0x7ff612345678) == "writing memory it can't",
+               "a bad access is put in words, without the address");
+        check (! crashes::compose ("x", {}, 5).contains ("closing"), "a report doesn't say closing while Lathe is open");
+        crashes::setClosing();
+        check (crashes::compose ("x", {}, 5).contains ("Open for 5 s, closing\n"), "a crash while quitting says so");
+        crashes::setClosing (false);
 
         const auto folder = dir.getChildFile ("Crashes");
         folder.createDirectory();
@@ -9816,6 +9884,7 @@ int main (int argc, char** argv)
     automationTests (host, pool, props, dir);
     drumSamplerTests (host, pool, props, dir);
     midiInputChannelTests (host, pool, props);
+    midiInputCloseTests (host, pool, props);
     drumSequencerTests (host, pool, props, dir);
 
     engine.setEdit (nullptr);

@@ -344,6 +344,9 @@ Engine::~Engine()
 
     deviceManager.removeAudioCallback (this);
     deviceManager.removeMidiInputDeviceCallback ({}, this);
+    // Before deviceManager goes: it destroys the lock its MIDI callback takes before it closes
+    // its inputs, so a note arriving in between crashed Lathe as it quit (Windows, 0.20.0).
+    closeMidiInputs();
     deviceManager.closeAudioDevice();
 
     renderPool.reset();
@@ -611,6 +614,7 @@ void Engine::refreshMidiDevices()
     {
         if (! deviceManager.isMidiInputDeviceEnabled (d.identifier))
             deviceManager.setMidiInputDeviceEnabled (d.identifier, true);
+        openedMidiInputs.addIfNotAlreadyThere (d.identifier);
 
         auto c = std::make_unique<MidiMessageCollector>();
         c->reset (sr);
@@ -634,6 +638,14 @@ void Engine::refreshMidiDevices()
 
     if (onDeviceChanged)
         onDeviceChanged();
+}
+
+void Engine::closeMidiInputs()
+{
+    // No lock held here: closing a port waits for the callback it may be in, which takes them.
+    for (auto& id : openedMidiInputs)
+        deviceManager.setMidiInputDeviceEnabled (id, false);
+    openedMidiInputs.clear();
 }
 
 void Engine::handleIncomingMidiMessage (MidiInput* source, const MidiMessage& m)

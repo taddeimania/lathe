@@ -8,6 +8,7 @@
  #include <execinfo.h>
  #include <csignal>
 #endif
+#include <algorithm>
 #include <cstdio>
 
 #ifndef JUCE_APPLICATION_VERSION_STRING
@@ -30,6 +31,7 @@ std::function<void (const var&)>& testSender()
     return s;
 }
 
+std::atomic<bool> closing { false };
 const double startedAt = Time::getMillisecondCounterHiRes();
 constexpr int maxReport = 16 * 1024;
 
@@ -45,23 +47,24 @@ String systemName()
 }
 
 /** Each step of the stack as "<module> + 0x<offset> (<symbol>)": the module's own file name
-    and how far into it, which matches the release's binary whatever address it loaded at. */
-StringArray frames()
+    and how far into it, which matches the release's binary whatever address it loaded at.
+    `fault` is where it crashed, when the system says (Windows). */
+StringArray frames ([[maybe_unused]] void* fault)
 {
     StringArray out;
    #if JUCE_WINDOWS
     void* stack[64];
     const auto n = (int) CaptureStackBackTrace (2, 64, stack, nullptr);
-    for (int i = 0; i < n; ++i)
+    for (auto* step : fromFault (std::vector<void*> (stack, stack + n), fault))
     {
         HMODULE module = nullptr;
         wchar_t path[MAX_PATH] = {};
         String name ("?");
         if (GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                (LPCWSTR) stack[i], &module) && module != nullptr
+                                (LPCWSTR) step, &module) && module != nullptr
             && GetModuleFileNameW (module, path, MAX_PATH) > 0)
             name = File (String (path)).getFileName();
-        const auto offset = (uint64) ((const char*) stack[i] - (const char*) module);
+        const auto offset = (uint64) ((const char*) step - (const char*) module);
         out.add (name + " + 0x" + String::toHexString ((int64) offset));
     }
    #else
@@ -91,7 +94,13 @@ String describe (void* info)
 {
    #if JUCE_WINDOWS
     if (auto* e = static_cast<EXCEPTION_POINTERS*> (info); e != nullptr && e->ExceptionRecord != nullptr)
-        return "exception 0x" + String::toHexString ((int) e->ExceptionRecord->ExceptionCode);
+    {
+        const auto& x = *e->ExceptionRecord;
+        auto what = "exception 0x" + String::toHexString ((int) x.ExceptionCode);
+        if (x.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && x.NumberParameters >= 2)
+            what << " (" << describeAccess ((uint64) x.ExceptionInformation[0], (uint64) x.ExceptionInformation[1]) << ")";
+        return what;
+    }
     return "exception";
    #else
     const auto sig = (int) (pointer_sized_int) info;
@@ -107,11 +116,20 @@ String describe (void* info)
    #endif
 }
 
+void* faultAddress ([[maybe_unused]] void* info)
+{
+   #if JUCE_WINDOWS
+    if (auto* e = static_cast<EXCEPTION_POINTERS*> (info); e != nullptr && e->ExceptionRecord != nullptr)
+        return e->ExceptionRecord->ExceptionAddress;
+   #endif
+    return nullptr;
+}
+
 void handler (void* info)
 {
     // Not much is safe in here, but the process is going anyway: write the report as plainly
     // as possible, then let the system's own crash handling run.
-    const auto text = scrub (compose (describe (info), frames(), (Time::getMillisecondCounterHiRes() - startedAt) / 1000.0));
+    const auto text = scrub (compose (describe (info), frames (faultAddress (info)), (Time::getMillisecondCounterHiRes() - startedAt) / 1000.0));
     const auto file = folderRef().getChildFile ("crash-" + String (Time::currentTimeMillis()) + ".txt");
     if (auto* f = std::fopen (file.getFullPathName().toRawUTF8(), "wb"))
     {
@@ -125,6 +143,28 @@ void handler (void* info)
    #endif
 }
 } // namespace
+
+void setClosing (bool c)
+{
+    closing = c;
+}
+
+std::vector<void*> fromFault (std::vector<void*> stack, void* fault)
+{
+    if (fault == nullptr)
+        return stack;
+    if (const auto at = std::find (stack.begin(), stack.end(), fault); at != stack.end())
+        stack.erase (stack.begin(), at);
+    else
+        stack.insert (stack.begin(), fault);
+    return stack;
+}
+
+String describeAccess (uint64 kind, uint64 address)
+{
+    String s (kind == 0 ? "reading" : kind == 1 ? "writing" : kind == 8 ? "running code" : "using");
+    return s + (address < 0x10000 ? " near address 0" : " memory it can't");
+}
 
 String scrub (const String& text)
 {
@@ -151,7 +191,7 @@ String compose (const String& what, const StringArray& steps, double secondsOpen
     r << "Lathe " << JUCE_APPLICATION_VERSION_STRING << " crashed: " << what << "\n"
       << SystemStats::getOperatingSystemName() << ", " << SystemStats::getCpuModel().trim()
       << ", " << SystemStats::getNumCpus() << " cores\n"
-      << "Open for " << String (roundToInt (secondsOpen)) << " s\n\n";
+      << "Open for " << String (roundToInt (secondsOpen)) << " s" << (closing ? ", closing" : "") << "\n\n";
     for (int i = 0; i < steps.size(); ++i)
         r << i << "  " << steps[i] << "\n";
     return r.substring (0, maxReport);
@@ -226,7 +266,7 @@ void dismiss (const File& report)
 
 String captureForTests()
 {
-    return scrub (compose ("test", frames(), (Time::getMillisecondCounterHiRes() - startedAt) / 1000.0));
+    return scrub (compose ("test", frames (nullptr), (Time::getMillisecondCounterHiRes() - startedAt) / 1000.0));
 }
 
 void setSenderForTests (std::function<void (const var&)> f)

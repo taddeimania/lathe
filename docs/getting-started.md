@@ -71,7 +71,7 @@ To delete a template, built-in ones too, use **File > New from Template > Delete
 
 Lathe writes a short report when it crashes. The next time it opens, it shows you the report and asks whether to send it.
 
-- The report holds Lathe's version, your system, how long Lathe was open and where in Lathe's code it stopped. Nothing from your songs: no names, paths or account.
+- The report holds Lathe's version, your system, how long Lathe was open, whether it was closing, and where in Lathe's code it stopped. Nothing from your songs: no names, paths or account.
 - **Don't send** deletes it. **Remember my answer** makes it always send, or never.
 - Change it in Settings, under **Privacy**. Details are on [getlathe.app/privacy](https://getlathe.app/privacy.html#crashes).
 
