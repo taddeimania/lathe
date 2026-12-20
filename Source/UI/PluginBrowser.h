@@ -29,12 +29,13 @@ private:
     void select (const String& key);
     void showDetails();
     void add (const PluginDescription&);
+    void toggleFavourite (const PluginDescription&);
     void layoutList();
     bool matches (bool instrument, const String& text) const;
 
     AppContext& ctx;
 
-    TextButton filterAll { "All" }, filterEffects { "Effects" }, filterInstruments { "Instruments" };
+    TextButton filterAll { "All" }, filterEffects { "Effects" }, filterInstruments { "Instruments" }, filterFavourites { "Favourites" };
     TextEditor search;
     struct ListArea : public Component
     {
@@ -44,7 +45,8 @@ private:
     Viewport viewport;
     ListArea list;
     OwnedArray<Row> rows;
-    int numBuiltIn = 0;
+    struct Section { String heading, empty; int first = 0, count = 0; };
+    std::vector<Section> sections;   // the rows in order, under their headings
     std::vector<std::pair<String, int>> headings;   // text, y in the list
     TextEditor details;
     Label detailsTitle;

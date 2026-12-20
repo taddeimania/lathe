@@ -330,6 +330,11 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     engine.onDeviceChanged = [this] { refreshAll(); };
     engine.onRecordingFinished = [this] { refreshAll(); milestones::reach (settings, "recorded"); gettingstarted::tick (settings, "recorded"); };
 
+    host.onFavouritesChanged = [this]
+    {
+        if (browserWindow != nullptr && browserWindow->isVisible())
+            browserWindow->getBrowser().refreshSoon();
+    };
     host.onScanProgress = [this] { statusRight.setText (host.getScanStatus(), dontSendNotification); };
     host.onScanFinished = [this]
     {

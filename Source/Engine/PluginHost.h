@@ -49,7 +49,22 @@ public:
     StringArray getExtraFolders() const;
     void setExtraFolders (const StringArray&);
 
-    /** Builds a menu of installed plug-ins. Item ids are 1-based indexes into `results`. */
+    // --- favourites: the plug-ins someone uses most, marked in the Plug-in Browser. Kept in this
+    // computer's settings ("favouritePlugins"), so they survive a rescan. A favourite whose plug-in
+    // isn't installed any more stays saved but isn't listed. Message thread.
+
+    /** What a favourite is saved as: a built-in device's "lathe:<id>", else the plug-in's identifier string. */
+    static String favouriteKey (const PluginDescription&);
+    bool isFavourite (const PluginDescription&) const;
+    /** Returns false if it already was (or wasn't) one. */
+    bool setFavourite (const PluginDescription&, bool favourite);
+    /** Every saved favourite's key, installed or not. */
+    StringArray getFavouriteKeys() const;
+    /** The installed favourites (Lathe's own included), by name. */
+    Array<PluginDescription> favourites() const;
+    std::function<void()> onFavouritesChanged;   // message thread
+
+    /** Builds a menu of installed plug-ins, favourites first. Item ids are 1-based indexes into `results`. */
     PopupMenu buildMenu (bool instrumentsFirst, std::vector<PluginDescription>& results) const;
 
     /** How long one plug-in may take to scan before it's treated as hung. */

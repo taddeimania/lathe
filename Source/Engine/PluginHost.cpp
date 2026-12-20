@@ -264,6 +264,72 @@ Array<PluginDescription> PluginHost::allTypes() const
     return types;
 }
 
+//==============================================================================
+String PluginHost::favouriteKey (const PluginDescription& d)
+{
+    return devices::isBuiltIn (d) ? d.fileOrIdentifier : d.createIdentifierString();
+}
+
+StringArray PluginHost::getFavouriteKeys() const
+{
+    StringArray keys;
+    if (auto xml = props.getXmlValue ("favouritePlugins"))
+        for (auto* e : xml->getChildWithTagNameIterator ("PLUGIN"))
+            keys.addIfNotAlreadyThere (e->getStringAttribute ("id"));
+    keys.removeEmptyStrings();
+    return keys;
+}
+
+bool PluginHost::isFavourite (const PluginDescription& d) const
+{
+    return getFavouriteKeys().contains (favouriteKey (d));
+}
+
+bool PluginHost::setFavourite (const PluginDescription& d, bool favourite)
+{
+    auto keys = getFavouriteKeys();
+    const auto key = favouriteKey (d);
+    if (keys.contains (key) == favourite)
+        return false;
+    if (favourite)
+        keys.add (key);
+    else
+        keys.removeString (key);
+
+    XmlElement xml ("FAVOURITES");
+    for (auto& k : keys)
+        xml.createNewChildElement ("PLUGIN")->setAttribute ("id", k);
+    props.setValue ("favouritePlugins", &xml);
+    props.saveIfNeeded();
+
+    if (onFavouritesChanged)
+        onFavouritesChanged();
+    return true;
+}
+
+Array<PluginDescription> PluginHost::favourites() const
+{
+    const auto keys = getFavouriteKeys();
+    Array<PluginDescription> found;
+    if (keys.isEmpty())
+        return found;
+    StringArray seen;
+    for (auto& d : allTypes())
+    {
+        const auto key = favouriteKey (d);
+        if (keys.contains (key) && ! seen.contains (key))
+        {
+            seen.add (key);
+            found.add (d);
+        }
+    }
+    std::stable_sort (found.begin(), found.end(), [] (const PluginDescription& a, const PluginDescription& b)
+    {
+        return a.name.compareIgnoreCase (b.name) < 0;
+    });
+    return found;
+}
+
 std::optional<PluginDescription> PluginHost::resolve (const PluginDescription& saved) const
 {
     if (devices::isBuiltIn (saved))
@@ -444,6 +510,25 @@ PopupMenu PluginHost::buildMenu (bool instrumentsFirst, std::vector<PluginDescri
     auto effects = makeGroup (false);
 
     PopupMenu menu;
+
+    // Favourites, instruments or effects, straight on the menu.
+    auto favs = favourites();
+    if (! favs.isEmpty())
+    {
+        std::stable_sort (favs.begin(), favs.end(), [instrumentsFirst] (const PluginDescription& a, const PluginDescription& b)
+        {
+            const bool ai = a.isInstrument || devices::isNoteGenerator (a), bi = b.isInstrument || devices::isNoteGenerator (b);
+            return ai != bi && ai == instrumentsFirst;
+        });
+        menu.addSectionHeader ("Favourites");
+        for (auto& d : favs)
+        {
+            results.push_back (d);
+            menu.addItem ((int) results.size(), d.name);
+        }
+        menu.addSeparator();
+    }
+
     if (instrumentsFirst)
     {
         menu.addSubMenu ("Instruments", instruments, instruments.getNumItems() > 0);

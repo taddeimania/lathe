@@ -435,10 +435,22 @@ var toolDefinitions()
     tools.add (tool ("list_plugins", "List installed plug-ins",
                      "The plug-ins Lathe can load on this computer: Lathe's own built-in devices first (instruments such as "
                      "Multi Synth and Drums, the Random Notes generator, and effects such as Reverb and Mastering), then the installed ones, with name, maker, kind (instrument, note "
-                     "generator or effect) and format. Use the names with edit_session's add_plugin and add_track's plugins.",
+                     "generator or effect) and format. The person's favourites (starred in Lathe's Plug-in Browser, or with "
+                     "favourite_plugin) are marked \"favourite\": true; they're the ones they reach for first. Use the names "
+                     "with edit_session's add_plugin and add_track's plugins.",
                      schema ({ { "kind", prop ("string", "Only this kind: \"instrument\", \"note generator\" or \"effect\"") },
-                               { "search", prop ("string", "Only plug-ins whose name or maker contains this") } }),
+                               { "search", prop ("string", "Only plug-ins whose name or maker contains this") },
+                               { "favourites", prop ("boolean", "true: only the person's favourites") } }),
                      true));
+    tools.add (tool ("favourite_plugin", "Favourite a plug-in",
+                     "Adds a plug-in to the person's favourites, or takes it off, like the star in Lathe's Plug-in Browser. "
+                     "Favourites come first in the device panel's add menu and have their own Favourites view in the browser. "
+                     "They belong to this computer, not the project, so this isn't an undo step. Lathe's own devices can be "
+                     "favourites too.",
+                     schema ({ { "plugin", prop ("string", "The plug-in's name (list_plugins)") },
+                               { "favourite", prop ("boolean", "false takes it off the favourites. Default true") } },
+                             { "plugin" }),
+                     false));
 
     {
         auto change = schema ({

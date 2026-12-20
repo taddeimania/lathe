@@ -93,6 +93,8 @@ private:
     var stop (String& status);
     var setLoop (const var& args, String& status);
     var listPlugins (const var& args) const;
+    /** Stars or unstars a plug-in in this computer's favourites (not an undo step). */
+    var favouritePlugin (const var& args, String& status);
     var editSession (const var& args, String& status);
     var newProject (const var& args, String& status);
     var openProject (const var& args, String& status);

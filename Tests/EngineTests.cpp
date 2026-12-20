@@ -8888,6 +8888,101 @@ int main (int argc, char** argv)
                 check (hasRandomNotes, "Lathe's own Random Notes is listed as a note generator");
             }
 
+            // --- favourites: saved in this computer's settings, marked and filtered by list_plugins
+            {
+                check (host.getFavouriteKeys().isEmpty() && host.favourites().isEmpty(), "no favourites to start with");
+                auto favs = [&] { return JSON::parse (text (tx.call ("list_plugins", args2 ({ { "favourites", true } }), status))); };
+                auto none = favs();
+                check (none["plugins"].size() == 0 && none["note"].toString().contains ("No favourites yet"),
+                       "list_plugins favourites: none yet, and it says how to add one");
+
+                int changes = 0;
+                host.onFavouritesChanged = [&] { ++changes; };
+                status.clear();
+                auto r = tx.call ("favourite_plugin", args2 ({ { "plugin", "bigverb" } }), status);
+                check (! (bool) r["isError"] && JSON::parse (text (r))["favourite"] == var (true) && status == "BigVerb added to Favourites"
+                       && changes == 1, "favourite_plugin stars a plug-in by name, any case, and says so (" + text (r) + ")");
+                r = tx.call ("favourite_plugin", args2 ({ { "plugin", "Reverb" } }), status);
+                check (! (bool) r["isError"] && text (r).contains ("Reverb is now a favourite"), "Lathe's own devices can be favourites");
+                r = tx.call ("favourite_plugin", args2 ({ { "plugin", "BigVerb" } }), status);
+                check (! (bool) r["isError"] && text (r).contains ("already a favourite") && changes == 2, "starring it again changes nothing");
+                check ((bool) tx.call ("favourite_plugin", args2 ({ { "plugin", "Nope" } }), status)["isError"]
+                           && (bool) tx.call ("favourite_plugin", var (new DynamicObject()), status)["isError"],
+                       "favourite_plugin: an unknown plug-in or no name is an error");
+                check (ex.getUndoDepth() == 0, "favourites aren't undo steps (they aren't the project's)");
+
+                auto listedFavs = favs();
+                StringArray favNames;
+                for (auto& p : *listedFavs["plugins"].getArray())
+                    if ((bool) p["favourite"])
+                        favNames.add (p["name"].toString());
+                check (listedFavs["plugins"].size() == 2 && favNames.joinIntoString (",") == "Reverb,BigVerb",
+                       "list_plugins favourites: only those two, marked, Lathe's own first (" + JSON::toString (listedFavs, true) + ")");
+                StringArray marked;
+                const auto all = JSON::parse (text (tx.call ("list_plugins", var (new DynamicObject()), status)));
+                for (auto& p : *all["plugins"].getArray())
+                    if (p.hasProperty ("favourite"))
+                        marked.add (p["name"].toString());
+                check (marked.joinIntoString (",") == "Reverb,BigVerb", "the full list marks the favourites and nothing else (" + marked.joinIntoString (",") + ")");
+                check (JSON::parse (text (tx.call ("list_plugins", args2 ({ { "favourites", true }, { "kind", "instrument" } }), status)))["plugins"].size() == 0,
+                       "favourites combine with kind");
+
+                // Keys: Lathe's own by device id, the rest by the identifier string.
+                PluginDescription reverb;
+                for (auto& info : devices::all())
+                    if (info.id == "reverb")
+                        reverb = devices::describe (info);
+                check (PluginHost::favouriteKey (reverb) == "lathe:reverb" && host.getFavouriteKeys().contains ("lathe:reverb")
+                       && host.isFavourite (reverb), "Lathe's own are saved by device id");
+                auto favList = host.favourites();
+                check (favList.size() == 2 && favList[0].name == "BigVerb" && favList[1].name == "Reverb", "favourites() gives the installed ones by name");
+
+                // The add menu puts them first, in their own section.
+                std::vector<PluginDescription> results;
+                auto menu = host.buildMenu (false, results);
+                PopupMenu::MenuItemIterator it (menu);
+                StringArray top;
+                String firstPicked;
+                while (it.next() && top.size() < 4)
+                {
+                    auto& item = it.getItem();
+                    top.add (item.isSectionHeader ? "[" + item.text + "]" : item.text);
+                    if (firstPicked.isEmpty() && item.itemID > 0 && (size_t) item.itemID <= results.size())
+                        firstPicked = results[(size_t) item.itemID - 1].name;
+                }
+                check (top.joinIntoString (",") == "[Favourites],BigVerb,Reverb," && firstPicked == "BigVerb",
+                       "the add menu starts with the favourites (" + top.joinIntoString (",") + ")");
+
+                // They're saved: another PluginHost on the same settings has them, and one that
+                // isn't installed there is kept but not listed.
+                props.saveIfNeeded();
+                {
+                    PropertiesFile::Options o;
+                    PropertiesFile again (props.getFile(), o);
+                    PluginHost other (again);
+                    other.known.clear();
+                    check (other.getFavouriteKeys().size() == 2 && other.isFavourite (reverb),
+                           "favourites survive a restart (read back from the settings file)");
+                    check (other.favourites().size() == 1 && other.favourites()[0].name == "Reverb",
+                           "a favourite that isn't installed is kept but not shown");
+                }
+                // ... and a rescan, which rebuilds the known list: the same plug-in has the same key.
+                {
+                    auto types = host.known.getTypes();
+                    host.known.clear();
+                    for (auto& t : types)
+                        host.known.addType (t);
+                    check (host.favourites().size() == 2, "favourites survive the plug-in list being rebuilt");
+                }
+
+                r = tx.call ("favourite_plugin", args2 ({ { "plugin", "BigVerb" }, { "favourite", false } }), status);
+                check (! (bool) r["isError"] && text (r).contains ("no longer a favourite") && status == "BigVerb removed from Favourites",
+                       "favourite_plugin with favourite false takes it off");
+                tx.call ("favourite_plugin", args2 ({ { "plugin", "Reverb" }, { "favourite", false } }), status);
+                check (host.getFavouriteKeys().isEmpty() && favs()["note"].toString().contains ("No favourites yet"), "all gone again");
+                host.onFavouritesChanged = nullptr;
+            }
+
             // One track: the generator goes before the instrument, whatever order it's given in.
             auto r = tx.call ("edit_session", batchOf ({ change ({ { "action", "add_track" }, { "kind", "midi" }, { "name", "Drums" },
                                                                    { "plugins", Array<var> { "DrumSynth", "arpeggiator" } } }) }), status);
@@ -9139,7 +9234,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 27 && listed["id"].toString() == "a", "tools/list has the twenty-seven tools");
+        check (listed["result"]["tools"].size() == 28 && listed["id"].toString() == "a", "tools/list has the twenty-eight tools");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);

@@ -119,6 +119,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return setLoop (args, status);
     if (name == "list_plugins")
         return listPlugins (args);
+    if (name == "favourite_plugin")
+        return favouritePlugin (args, status);
     if (name == "edit_session")
         return editSession (args, status);
     if (name == "new_project")
@@ -1584,8 +1586,10 @@ var Tools::listPlugins (const var& args) const
 {
     const auto kindFilter = args.getProperty ("kind", {}).toString().trim().toLowerCase();
     const auto search = args.getProperty ("search", {}).toString().trim();
+    const bool onlyFavourites = (bool) args.getProperty ("favourites", false);
+    auto& host = engine.getPluginHost();
 
-    auto types = engine.getPluginHost().allTypes();
+    auto types = host.allTypes();
     std::stable_sort (types.begin(), types.end(), [] (const PluginDescription& a, const PluginDescription& b)
     {
         // Lathe's own first, then the rest by name.
@@ -1603,6 +1607,9 @@ var Tools::listPlugins (const var& args) const
             continue;
         if (search.isNotEmpty() && ! d.name.containsIgnoreCase (search) && ! d.manufacturerName.containsIgnoreCase (search))
             continue;
+        const bool favourite = host.isFavourite (d);
+        if (onlyFavourites && ! favourite)
+            continue;
         const auto key = d.name.toLowerCase() + "|" + d.pluginFormatName;
         if (seen.contains (key))
             continue;
@@ -1617,15 +1624,43 @@ var Tools::listPlugins (const var& args) const
             set (o, "about", d.descriptiveName);
         if (d.version.isNotEmpty())
             set (o, "version", d.version);
+        if (favourite)
+            set (o, "favourite", true);
         list.add (o);
     }
 
     var o = obj();
     set (o, "plugins", list);
-    if (engine.getPluginHost().isScanning())
+    if (onlyFavourites && list.isEmpty())
+        set (o, "note", host.getFavouriteKeys().isEmpty() ? "No favourites yet. favourite_plugin adds one (or the star in the Plug-in Browser)."
+                                                          : "None of the favourites match (a favourite that isn't installed any more isn't listed).");
+    if (host.isScanning())
         set (o, "note", "Lathe is scanning for plug-ins right now; the list may grow.");
     set (o, "how_they_go", "Instruments and note generators go on MIDI tracks: a note generator goes before the "
                            "instrument it drives. Effects go on any track, return or the master.");
+    return toolText (JSON::toString (o, true, 4));
+}
+
+var Tools::favouritePlugin (const var& args, String& status)
+{
+    const auto wanted = args.getProperty ("plugin", {}).toString().trim();
+    if (wanted.isEmpty())
+        return toolText ("Give \"plugin\": its name (list_plugins).", true);
+    String error;
+    const auto d = findInstalledPlugin (wanted, error);
+    if (! d)
+        return toolText (error, true);
+
+    const bool favourite = (bool) args.getProperty ("favourite", true);
+    const bool changed = engine.getPluginHost().setFavourite (*d, favourite);
+    if (changed)
+        status = d->name + (favourite ? " added to Favourites" : " removed from Favourites");
+
+    var o = obj();
+    set (o, "plugin", d->name);
+    set (o, "favourite", favourite);
+    set (o, "result", ! changed ? d->name + (favourite ? " was already a favourite." : " wasn't a favourite.")
+                                : d->name + (favourite ? " is now a favourite." : " is no longer a favourite."));
     return toolText (JSON::toString (o, true, 4));
 }
 

@@ -10,7 +10,7 @@ Click a track to see its plug-ins and channel EQ in the panel under the song, in
 
 ![The Keys track's device panel: Poly Synth, then Compressor and Saturator, then the channel EQ.](https://getlathe.app/img/daw/daw-devices.jpg)
 
-- **+ Add plug-in** picks one from a list. **Browse...** opens the [plug-in browser](#the-plug-in-browser).
+- **+ Add plug-in** picks one from a list, your [favourites](#favourites) first. **Browse...** opens the [plug-in browser](#the-plug-in-browser).
 - **Drag a card by its name** to move it in the chain. A line shows where it will land; Escape leaves it where it was.
 - **Right-click a card** for **Open** (its own window), **Bypass**, **Move earlier**, **Move later**, **Remove** and, for VST3 plug-ins, **Run Separately**.
 - On a MIDI track, the instrument comes first and the effects after it. A note generator goes before the instrument it drives.
@@ -184,13 +184,21 @@ Finishes a mix to a loudness target (streaming, download, CD or vinyl) in one of
 
 ## The plug-in browser
 
-**Options > Plug-in Browser** (Cmd/Ctrl+B), or **Browse...** in the device panel, lists Lathe's own devices and then every plug-in Lathe has found on this computer, with a search box and **Effects** and **Instruments** filters. Note generators such as Random Notes are listed with the instruments.
+**Options > Plug-in Browser** (Cmd/Ctrl+B), or **Browse...** in the device panel, lists Lathe's own devices and then every plug-in Lathe has found on this computer, with a search box and **Effects**, **Instruments** and **Favourites** filters. Note generators such as Random Notes are listed with the instruments.
 
 ![The plug-in browser, listing Lathe's own devices.](https://getlathe.app/img/docs/docs-browser.jpg)
 
 - **Add** (or double-click) puts an effect on the selected track (or the master), and an instrument on the selected MIDI track, or on a new MIDI track if that one already has an instrument. A note generator goes before the instrument.
 - Right-click an installed plug-in to show it in the Finder or Explorer.
 - To use a plug-in you've just installed, choose **Options > Scan for New Plug-ins**.
+
+### Favourites
+
+Click the star on a plug-in (or right-click it > **Add to Favourites**) to make it a favourite. Lathe's own devices can be favourites too.
+
+- **Favourites** at the top of the browser lists only your favourites, by name. Click a star again to take it off.
+- **+ Add plug-in** in the device panel, and **+** on a mixer strip, list your favourites first, so the plug-ins you use most are one click away.
+- Favourites belong to this computer, not the song, and stay after a plug-in scan. A favourite you've uninstalled is remembered but not listed, and comes back if you install it again.
 
 ## Plug-ins that crash
 
