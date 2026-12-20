@@ -9153,9 +9153,15 @@ int main (int argc, char** argv)
                 const auto heavyPct = res["per_track"].size() > 0 ? (double) res["per_track"][0]["pct_of_deadline"] : 0.0;
                 check (! (bool) job->result["isError"] && (double) res["result"]["mean_load_pct"] > 0.0
                        && (int) res["result"]["blocks_measured"] > 100, "it measures real blocks (" + text (job->result).substring (0, 400) + ")");
-                check (res["per_track"].size() == 2 && res["per_track"].size() > 0 && res["per_track"][0]["track"].toString() == "Heavy"
-                       && std::abs (heavyPct - 600.0 / 5333.3 * 100.0) < 6.0,
-                       "per-track cost: the heavy track first, at about its real cost (" + String (heavyPct, 1) + "% of the deadline, want ~11.3%)");
+                // A busy machine (a CI runner sharing its cores) pauses the audio thread mid-block, and
+                // those pauses count towards the track that was playing. The spin itself is never
+                // shorter, so the lower bound always holds; the upper one only when every block kept up.
+                const double wantPct = 600.0 / 5333.3 * 100.0;
+                const bool keptUp = (int) res["result"]["blocks_over_deadline"] == 0;
+                check (res["per_track"].size() == 2 && res["per_track"][0]["track"].toString() == "Heavy"
+                       && heavyPct > wantPct - 6.0 && (! keptUp || heavyPct < wantPct + 6.0),
+                       "per-track cost: the heavy track first, at about its real cost (" + String (heavyPct, 1) + "% of the deadline, want ~11.3%"
+                       + (keptUp ? String() : String (", or more: the machine was too busy to keep up")) + ")");
                 check (res["conditions"]["audio"]["buffer_samples"].toString() == "256" && res.hasProperty ("to_compare_elsewhere"),
                        "it reports the conditions and how to compare");
                 check (! engine.isPlaying() && em.insertMarker == 2.0 && ! engine.isMeasuring(), "Lathe is stopped afterwards, insert marker untouched");
