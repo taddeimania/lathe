@@ -3,6 +3,18 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.22.0
+
+- **Favourite plug-ins.** Click the star on a plug-in in the Plug-in Browser (or right-click it > **Add to
+  Favourites**) and it's a favourite. **Favourites**, next to Effects and Instruments, lists only those. Lathe's
+  own devices can be favourites too.
+- **One click away.** **+ Add plug-in** in the device panel, and **+** on a mixer strip, list your favourites
+  first.
+- Favourites belong to your computer, not the song, and stay after a plug-in scan. One you uninstall is
+  remembered, and comes back if you install it again.
+- **The assistant can use them too:** `list_plugins` marks your favourites and can list only those, and
+  `favourite_plugin` adds or removes one.
+
 ## New in 0.21.1
 
 - **Fixed a crash when quitting.** If a MIDI keyboard or controller sent something at the moment Lathe was
