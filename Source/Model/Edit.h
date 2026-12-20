@@ -545,6 +545,9 @@ public:
     /** ...and one with audio clips that have a tempo, pitch or key (older Lathes play them as
         recorded, and drop the settings when they save). */
     static constexpr const char* kTempoPitchAppVersion = "0.21.0";
+    /** ...and one with a Keys Sampler (older Lathes don't have it, so they'd save it without its
+        sample and play nothing). */
+    static constexpr const char* kKeysSamplerAppVersion = "0.23.0";
 
     // --- clip editing helpers (all positions in beats)
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */

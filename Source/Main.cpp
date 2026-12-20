@@ -5,6 +5,7 @@
 #include "Cloud/CrashReports.h"
 #include "Devices/Device.h"
 #include "Devices/Sampler.h"
+#include "Devices/KeysSampler.h"
 
 #include <iostream>
 
@@ -99,6 +100,8 @@ public:
                 device->prepareToPlay (48000.0, 256);
                 if (auto* ds = dynamic_cast<devices::DrumSampler*> (device.get()))
                     devices::loadShowcaseKit (*ds);   // a kit on its pads, not sixteen empty ones
+                if (auto* ks = dynamic_cast<devices::KeysSampler*> (device.get()))
+                    devices::loadShowcaseSample (*ks);   // a piano note on it, not an empty waveform
                 std::unique_ptr<AudioProcessorEditor> editor (device->createEditor());
                 const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
                 const auto file = dir.getChildFile (info.id + ".png");

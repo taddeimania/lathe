@@ -87,13 +87,13 @@ String checkFile (const File& f, const Limits& limits)
     const auto tail = String (". Trim it first, or put it on an audio track.");
     const int64 bytes = f.getSize();
     if (bytes > limits.maxBytes)
-        return String (limits.takes) + " take samples up to " + sizeText (limits.maxBytes) + " (this one is " + sizeText (bytes) + ")" + tail;
+        return String (limits.takes) + " " + limits.verb + " samples up to " + sizeText (limits.maxBytes) + " (this one is " + sizeText (bytes) + ")" + tail;
     std::unique_ptr<AudioFormatReader> r (formats().createReaderFor (f));
     if (r == nullptr || r->sampleRate <= 0.0 || r->numChannels == 0)
         return "Lathe can't read " + f.getFileName() + " as audio.";
     const double seconds = (double) r->lengthInSamples / r->sampleRate;
     if (seconds > limits.maxSeconds + 1.0e-6)
-        return String (limits.takes) + " take samples up to " + String (roundToInt (limits.maxSeconds)) + " seconds (this one is "
+        return String (limits.takes) + " " + limits.verb + " samples up to " + String (roundToInt (limits.maxSeconds)) + " seconds (this one is "
                + lengthText (seconds) + ")" + tail;
     if (r->lengthInSamples < 2)
         return f.getFileName() + " has no audio in it.";

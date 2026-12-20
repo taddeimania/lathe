@@ -10,6 +10,7 @@
 #include "../Assistant/AssistantShared.h"
 #include "../Devices/Device.h"
 #include "../Devices/Sampler.h"
+#include "../Devices/KeysSampler.h"
 #include "../Model/PluginFiles.h"
 #include "../Demo/DemoSong.h"
 #include "../Demo/Welcome.h"
@@ -282,6 +283,16 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
         };
         sh.showStatus = [this] (const String& m) { setStatus (m); };
         sh.showInSequencer = [this] (devices::DrumSampler& d, int pad) { showPadInSequencer (d, pad); };
+
+        // The Keys Sampler's sample comes in the same way, and its changes are undo steps too.
+        auto& kh = devices::keysSamplerHooks();
+        kh.importSample = sh.importSample;
+        kh.edited = [this] (devices::KeysSampler&, const String& label)
+        {
+            edit.labelNextStep (label, false);
+            edit.touched();
+        };
+        kh.showStatus = sh.showStatus;
     }
     ctx.openPluginBrowser = [this] { openPluginBrowser(); };
     ctx.showDevices = [this] { if (! detailShown || pianoRollShown) showDetail (false); };
@@ -2968,6 +2979,8 @@ void MainComponent::runDocShots (const File& outDir, const File& song, std::func
         device->prepareToPlay (48000.0, 256);
         if (auto* ds = dynamic_cast<devices::DrumSampler*> (device.get()))
             devices::loadShowcaseKit (*ds);   // a kit on its pads, not sixteen empty ones
+        if (auto* ks = dynamic_cast<devices::KeysSampler*> (device.get()))
+            devices::loadShowcaseSample (*ks);   // a piano note on it, not an empty waveform
         std::unique_ptr<AudioProcessorEditor> editor (device->createEditor());
         if (editor == nullptr)
             continue;

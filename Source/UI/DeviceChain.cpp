@@ -1,6 +1,7 @@
 #include "DeviceChain.h"
 #include "../Devices/Device.h"
 #include "../Devices/Sampler.h"
+#include "../Devices/KeysSampler.h"
 
 namespace lathe
 {
@@ -97,11 +98,13 @@ public:
         openPluginEditor (ctx, slot, track->name);
     }
 
-    // A Drum Sampler's card takes samples: they go onto its empty pads.
+    // A Drum Sampler's card takes samples: they go onto its empty pads. A Keys Sampler's takes
+    // its sample.
     devices::DrumSampler* sampler() const   { return dynamic_cast<devices::DrumSampler*> (slot->instance.get()); }
+    devices::KeysSampler* keysSampler() const   { return dynamic_cast<devices::KeysSampler*> (slot->instance.get()); }
     bool isInterestedInFileDrag (const StringArray& files) override
     {
-        if (sampler() == nullptr)
+        if (sampler() == nullptr && keysSampler() == nullptr)
             return false;
         for (auto& f : files)
             if (devices::sampler::isAudioFile (File (f)))
@@ -120,6 +123,8 @@ public:
                 list.add (File (f));
         if (auto* s = sampler())
             ctx.showStatus (devices::dropOntoDrumSampler (*s, list));
+        else if (auto* k = keysSampler())
+            ctx.showStatus (devices::dropOntoKeysSampler (*k, list));
     }
     void paintOverChildren (Graphics& g) override
     {

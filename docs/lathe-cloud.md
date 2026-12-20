@@ -53,7 +53,7 @@ Lathe can share a song with the people you make music with, through Lathe Cloud.
 
 ## Push
 - Uploads what you have open as a new revision, with your description and an automatic summary of what changed (faders, pans, mutes, sends, EQ bands, plug-in knobs, clips, new or removed tracks, tempo, monitor mixes).
-- Audio files are stored once under their content hash, so a take is never uploaded twice. A [Drum Sampler](devices.md#drum-sampler)'s samples go the same way, so a bandmate who pulls the song gets your kick and snare.
+- Audio files are stored once under their content hash, so a take is never uploaded twice. A [Drum Sampler](devices.md#drum-sampler)'s samples and a [Keys Sampler](devices.md#keys-sampler)'s sample go the same way, so a bandmate who pulls the song gets your kick, your snare and your sampled keys.
 - Takes are compressed before they go up, losslessly (FLAC): a recorded take is typically about half the size, and the file you pull back is identical, byte for byte, to the one that was recorded (every download is checked). Compressing runs several hundred times faster than real time, so it saves more upload time than it takes. Files FLAC can't hold (32-bit float) go up as they are.
 - Up to 4 files (or 64 MB pieces of a big file) move at once, in both directions, and a dropped connection is retried. Change this under **Cloud > Transfers at Once**: 1 sends one file at a time, which is gentler on a slow connection.
 
@@ -95,6 +95,7 @@ Open History from the Cloud menu, or click the cloud label in the status bar.
 - Automation lanes merge one lane at a time: their volume lane and your pan lane on the same track both stay. Changing the same lane differently is a conflict like any other.
 - A song with automation needs Lathe 0.17 or newer. An older Lathe would drop the lanes, so Lathe Cloud turns away its pushes to that song and tells the person to update. Their changes stay on their computer until they do.
 - A song with samples on a [Drum Sampler](devices.md#drum-sampler) needs Lathe 0.18 or newer to push, for the same reason: an older Lathe doesn't have the Drum Sampler and would save it without its samples.
+- A song with a [Keys Sampler](devices.md#keys-sampler) needs Lathe 0.23 or newer to push: an older Lathe doesn't have it.
 
 ## Other things to know
 - While a shared song is open, Lathe checks every two minutes for new revisions, friend requests and notices, and the status bar tells you when something is waiting.

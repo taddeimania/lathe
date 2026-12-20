@@ -42,6 +42,9 @@ Source/
                         Reverb/, Delay/ and Master/; Instruments.* (Bass Synth, Poly Synth, Drums);
                         Sampler.* (Drum Sampler, and the sample engine under it: loading and the
                         30 s / 25 MB cap, a voice, kits) and SamplerPanel.cpp (its pads panel);
+                        KeysSampler.* (Keys Sampler: one sample across the keys on that engine, its
+                        own voice with a loop, envelopes, filter and glide, the 60 s / 50 MB cap,
+                        the root guess) and KeysSamplerPanel.cpp (waveform, keyboard, knobs);
                         Piano.cpp (the modelled piano: waveguide strings, hammer, soundboard);
                         Tuner.* (the Tuner: YIN pitch detection, its own panel);
                         Mutable.* (Multi Synth, Resonator, Grains, Random Notes, and CoreRate, which

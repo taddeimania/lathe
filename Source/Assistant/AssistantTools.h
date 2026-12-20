@@ -3,7 +3,7 @@
 #include "../Engine/Engine.h"
 
 namespace lathe { class Compare; }
-namespace lathe::devices { class DrumSampler; }
+namespace lathe::devices { class DrumSampler; class KeysSampler; }
 
 namespace lathe::assistant
 {
@@ -113,6 +113,9 @@ private:
     /** A Drum Sampler's pads, samples, controls and kits. */
     var drumSampler (const var& args, String& status);
     var describeDrumSampler (const devices::DrumSampler&) const;
+    /** A Keys Sampler's sample and controls. */
+    var keysSampler (const var& args, String& status);
+    var describeKeysSampler (const devices::KeysSampler&) const;
     /** The Drum Sequencer: a clip's drum part as steps by lane, and which editor a track opens in. */
     var drumPattern (const var& args, String& status);
 

@@ -104,6 +104,31 @@ The General MIDI kit's other drums play the nearest pad: 43, 47 and 50 the toms,
 
 ![Drum Sampler](https://getlathe.app/img/docs/docs-device-drumsampler.jpg)
 
+### Keys Sampler
+
+One sample, played across the keyboard: a piano note, a choir "ah", a bass you recorded, a synth you sampled. Each note plays the sample faster or slower, from its **root note** (the note it plays as recorded).
+
+- **Load a sample:** drop a WAV, AIFF, FLAC, MP3 or Ogg file from the Finder or Explorer onto the Keys Sampler, its card in the device panel, or its track in the arrangement. Or click **Load Sample...**.
+- **The root** is guessed from the sample's pitch when it loads, using the [Tuner](#the-tuner)'s pitch detection, and the panel says what it heard. A sample with no one clear pitch (noise, a chord) starts at C3. Change it with the **Root** knob, or right-click a key > **Make ... the Root**. Right-click the waveform > **Guess the Root Again** listens again.
+- **The keyboard** under the waveform shows the root (the dot) and the keys it plays, brighter. Click a key to hear it: harder at the bottom of the key. Right-click a key to make it the root, the lowest key or the highest key.
+- **The waveform** shows Start and End (the white lines) and the loop (shaded, with its crossfade). Drag a line to move it.
+- The sample is copied into the song's `Audio` folder, like an imported clip. Save, Save As and [Lathe Cloud](lathe-cloud.md) keep it with the song.
+- It takes samples **up to 60 seconds or 50 MB**. A longer recording belongs on an audio track, and Lathe says so instead of loading it.
+
+The controls:
+
+- **Sample:** Start and End: the part of the sample notes play.
+- **Loop:** turn it on and a held note plays the loop round and round until you let go, so a short sample can hold a long chord. Start and End set the loop, and **Crossfade** fades its end into its start so the jump doesn't click.
+- **Keys:** Root, and the Lowest and Highest keys it plays. Notes outside them are silent, so two Keys Samplers can split the keyboard.
+- **Pitch:** Tune (semitones) and Fine (cents) move every note. **Voices:** Poly plays chords; Mono plays one note at a time, and a note played while another is held slides over without starting again. **Glide** (Mono) is how long the slide takes.
+- **Amp:** Attack, Decay, Sustain and Release shape each note's level. **Velocity** is how much harder notes play louder: at 0% every note plays at the same level.
+- **Filter:** a low-pass with Cutoff (Open: no filter) and Resonance, and its own envelope: **Envelope** says how far it moves the cutoff (up to six octaves up, or down with a minus), and its Attack, Decay, Sustain and Release how it moves.
+- **Output:** Level.
+
+It follows the sustain pedal. Every knob can be [automated](automation.md). Loading or clearing a sample, picking a preset and letting go of a knob (or a line on the waveform) are undo steps. The presets (Init, Keys, Pad, Pluck, Swell, Mono Lead and Mono Bass) set the sound, never the sample, its root, keys or loop.
+
+![Keys Sampler](https://getlathe.app/img/docs/docs-device-keyssampler.jpg)
+
 ### Multi Synth
 
 Eight voices, each one of 24 models: analog, waveshaped, FM (two-op, and six-op keys, bells and basses), phase distortion, wavetables, wave terrain, harmonics, formants, chords, string ensemble, chiptune, speech, swarm, filtered noise, particles, plucked string, struck bell, kick, snare and hi-hat.

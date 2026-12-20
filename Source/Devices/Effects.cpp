@@ -9,6 +9,7 @@
 #include "Master/Master.h"
 #include "Tuner.h"
 #include "Sampler.h"
+#include "KeysSampler.h"
 
 #include <juce_dsp/juce_dsp.h>
 
@@ -769,6 +770,7 @@ const std::vector<Info>& all()
         { "resonator", "Resonator", Kind::instrument, "Strings, bells and struck bars that ring when you play them.", [] { return makeResonator(); } },
         { "drums", "Drums", Kind::instrument, "Synthesized kits in the style of the classic drum machines: Simple 909, 808, 606 and 707.", [] { return makeDrums(); } },
         { "drumsampler", "Drum Sampler", Kind::instrument, "16 pads, one sample each, on the usual drum notes: your own kick, snare and hats.", [] { return makeDrumSampler(); } },
+        { "keyssampler", "Keys Sampler", Kind::instrument, "One sample across the keyboard: a loop to hold notes, envelopes, a filter and glide.", [] { return makeKeysSampler(); } },
         { "reverb", "Reverb", Kind::effect, "Rooms, a chamber, a hall, a plate and a spring.", [] { return std::unique_ptr<Device> (new Reverb()); } },
         { "delay", "Delay", Kind::effect, "Clean, tape, analog and lo-fi echoes, in time with the song.", [] { return std::unique_ptr<Device> (new Delay()); } },
         { "grains", "Grains", Kind::effect, "Chops what goes through it into grains, then smears, scatters, pitches and freezes them.", [] { return makeGrains(); } },

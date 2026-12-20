@@ -132,8 +132,9 @@ void diffPluginParams (const String& name, const var& a, const var& b, StringArr
     changes.add (c);
 }
 
-/** A sampler's pads (a plug-in's "samples"): which sample went on or came off which pad. */
-void diffSamples (const String& name, const var& a, const var& b, StringArray& changes)
+/** A sampler's pads (a plug-in's "samples"): which sample went on or came off which pad. A
+    sampler with one sample (the Keys Sampler) says which sample it plays now. */
+void diffSamples (const String& name, const var& a, const var& b, StringArray& changes, bool oneSample = false)
 {
     auto byPad = [] (const var& list)
     {
@@ -152,14 +153,15 @@ void diffSamples (const String& name, const var& a, const var& b, StringArray& c
     {
         const auto x = before.find (p), y = after.find (p);
         if (y == after.end())
-            moved.add ("pad " + String (p) + " cleared");
+            moved.add (oneSample ? String ("sample cleared") : "pad " + String (p) + " cleared");
         else if (x == before.end() || x->second.first != y->second.first
                  || (x->second.second.isNotEmpty() && y->second.second.isNotEmpty() && x->second.second != y->second.second))
         {
             // Already a bare file name; drop the extension as text (a File built from "/Snare.wav"
             // isn't absolute on Windows, and kept the slash).
             const auto& file = y->second.first;
-            moved.add ((file.containsChar ('.') ? file.upToLastOccurrenceOf (".", false, false) : file) + " on pad " + String (p));
+            const auto bare = file.containsChar ('.') ? file.upToLastOccurrenceOf (".", false, false) : file;
+            moved.add (oneSample ? "sample " + bare : bare + " on pad " + String (p));
         }
     }
     if (moved.isEmpty())
@@ -196,7 +198,7 @@ void diffPlugins (const var& a, const var& b, StringArray& changes)
             if ((bool) x["bypassed"] != (bool) y["bypassed"])
                 changes.add (namesB[i] + ((bool) y["bypassed"] ? " bypassed" : " back on"));
             const int before = changes.size();
-            diffSamples (namesB[i], x["samples"], y["samples"], changes);
+            diffSamples (namesB[i], x["samples"], y["samples"], changes, y["description"].toString().contains ("\"lathe:keyssampler\""));
             // A new sample isn't also "settings changed" unless a knob moved too.
             if (x["state"].toString() != y["state"].toString()
                 && (changes.size() == before || JSON::toString (x["params"]) != JSON::toString (y["params"])))

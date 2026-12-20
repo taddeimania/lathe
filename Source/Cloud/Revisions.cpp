@@ -472,10 +472,15 @@ String requiredAppVersion (const var& project)
             }
         // 3: samples on a plug-in (a Drum Sampler's pads, 0.18.0): older Lathes don't know the
         // device, so they'd save it without its samples.
+        // 6: a Keys Sampler (0.23.0): older Lathes don't have it.
         if (auto* plugins = ch["plugins"].getArray())
             for (auto& p : *plugins)
+            {
+                if (p["description"].toString().contains ("\"lathe:keyssampler\""))
+                    return 6;
                 if (p["samples"].size() > 0)
                     n = jmax (n, 3);
+            }
         // 4: notes that play by chance (0.19.0): older Lathes would save them as always.
         // 5: audio clips with a tempo, pitch or key (0.21.0): older Lathes would play them as
         // recorded and save them without.
@@ -497,7 +502,7 @@ String requiredAppVersion (const var& project)
         if (auto* list = project[key].getArray())
             for (auto& ch : *list)
                 n = jmax (n, need (ch));
-    return n == 5 ? String (Edit::kTempoPitchAppVersion) : n == 4 ? String (Edit::kChanceAppVersion) : n == 3 ? String (Edit::kSamplerAppVersion) : n == 2 ? String (Edit::kParamAutomationAppVersion)
+    return n == 6 ? String (Edit::kKeysSamplerAppVersion) : n == 5 ? String (Edit::kTempoPitchAppVersion) : n == 4 ? String (Edit::kChanceAppVersion) : n == 3 ? String (Edit::kSamplerAppVersion) : n == 2 ? String (Edit::kParamAutomationAppVersion)
          : n == 1 ? String (Edit::kAutomationAppVersion) : String();
 }
 

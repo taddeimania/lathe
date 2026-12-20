@@ -6,6 +6,7 @@
 #include "Devices/Instruments.h"
 #include "Devices/Tuner.h"
 #include "Devices/Sampler.h"
+#include "Devices/KeysSampler.h"
 #include "Devices/Reverb/Types.h"
 #include "Engine/ClipJoin.h"
 #include "Engine/Stretch.h"
@@ -2442,6 +2443,606 @@ void drumSamplerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props,
     DrumSampler::kitsFolderOverride() = dir.getChildFile ("Kits");
 }
 
+/** A Keys Sampler on its own: MIDI at absolute sample positions, in blocks of `block`, at `rate`. */
+Played renderKeys (devices::KeysSampler& k, const std::vector<std::pair<int, MidiMessage>>& events, int total, int block = 256,
+                   double rate = 48000.0)
+{
+    k.prepareToPlay (rate, block);
+    Played out;
+    AudioBuffer<float> buf (2, block);
+    for (int at = 0; at < total; at += block)
+    {
+        MidiBuffer midi;
+        for (auto& [pos, m] : events)
+            if (pos >= at && pos < at + block)
+                midi.addEvent (m, pos - at);
+        k.processBlock (buf, midi);
+        out.l.insert (out.l.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+        out.r.insert (out.r.end(), buf.getReadPointer (1), buf.getReadPointer (1) + block);
+    }
+    out.l.resize ((size_t) total);
+    out.r.resize ((size_t) total);
+    return out;
+}
+
+/** The frequency of a stretch of a signal, from its rising zero crossings (interpolated). */
+double frequencyOf (const std::vector<float>& v, int from, int to, double rate)
+{
+    double first = -1.0, last = -1.0;
+    int crossings = 0;
+    for (int i = jmax (1, from); i < jmin (to, (int) v.size()); ++i)
+        if (v[(size_t) i - 1] < 0.0f && v[(size_t) i] >= 0.0f)
+        {
+            const double at = (i - 1) + (double) v[(size_t) i - 1] / ((double) v[(size_t) i - 1] - (double) v[(size_t) i]);
+            if (first < 0.0)
+                first = at;
+            last = at;
+            ++crossings;
+        }
+    return crossings > 1 && last > first ? (crossings - 1) * rate / (last - first) : 0.0;
+}
+
+/** How loud one frequency is in a stretch of a signal (its amplitude, by correlation). */
+double amplitudeAt (const std::vector<float>& v, int from, int to, double hz, double rate)
+{
+    double re = 0.0, im = 0.0;
+    for (int i = from; i < to; ++i)
+    {
+        const double ph = MathConstants<double>::twoPi * hz * i / rate;
+        re += v[(size_t) i] * std::cos (ph);
+        im += v[(size_t) i] * std::sin (ph);
+    }
+    return 2.0 * std::sqrt (re * re + im * im) / jmax (1, to - from);
+}
+
+void keysSamplerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    using devices::KeysSampler;
+    namespace keys = devices::keys;
+    std::cout << "Keys Sampler" << std::endl;
+
+    const auto kdir = dir.getChildFile ("keys");
+    kdir.deleteRecursively();
+    kdir.createDirectory();
+    auto& hooks = devices::keysSamplerHooks();
+    hooks = {};
+
+    auto near = [] (float a, float b, float tol = 1.0e-4f) { return std::abs (a - b) <= tol; };
+    auto sounding = [] (const std::vector<float>& v, size_t from = 0)
+    {
+        int n = 0;
+        for (size_t i = from; i < v.size(); ++i)
+            if (std::abs (v[i]) > 1.0e-6f)
+                ++n;
+        return n;
+    };
+    auto sine = [] (double hz, double rate, int n, float amp = 0.5f)
+    {
+        std::vector<float> v ((size_t) n);
+        for (int i = 0; i < n; ++i)
+            v[(size_t) i] = amp * (float) std::sin (MathConstants<double>::twoPi * hz * i / rate);
+        return v;
+    };
+    auto rms = [] (const std::vector<float>& v, int from, int to)
+    {
+        double s = 0.0;
+        for (int i = from; i < to; ++i)
+            s += (double) v[(size_t) i] * v[(size_t) i];
+        return std::sqrt (s / jmax (1, to - from));
+    };
+    auto biggestStep = [] (const std::vector<float>& v, int from, int to)
+    {
+        float most = 0.0f;
+        for (int i = from + 1; i < to; ++i)
+            most = jmax (most, std::abs (v[(size_t) i] - v[(size_t) i - 1]));
+        return most;
+    };
+    auto cents = [] (double f, double expected) { return 1200.0 * std::log2 (f / expected); };
+    auto on = [] (int note, float vel = 1.0f) { return MidiMessage::noteOn (1, note, vel); };
+    auto off = [] (int note) { return MidiMessage::noteOff (1, note); };
+
+    const auto a220 = writeSampleWav (kdir.getChildFile ("In/A220.wav"), sine (220.0, 44100.0, 44100 * 3), nullptr, 44100.0);
+    const auto c3 = writeSampleWav (kdir.getChildFile ("In/Middle C.wav"), sine (261.6256, 48000.0, 48000 * 2));
+    const auto loop500 = writeSampleWav (kdir.getChildFile ("In/Loop500.wav"), sine (500.0, 48000.0, 24000));
+    const auto tone375 = writeSampleWav (kdir.getChildFile ("In/Tone375.wav"), sine (375.0, 48000.0, 48000));
+    const auto tone4k = writeSampleWav (kdir.getChildFile ("In/Tone4k.wav"), sine (4000.0, 48000.0, 48000));
+    const auto dcWav = writeSampleWav (kdir.getChildFile ("In/Flat.wav"), std::vector<float> (48000, 0.5f));
+    std::vector<float> noise (48000);
+    {
+        Random rng (3);
+        for (auto& x : noise)
+            x = 0.4f * (rng.nextFloat() * 2.0f - 1.0f);
+    }
+    const auto noiseWav = writeSampleWav (kdir.getChildFile ("In/Noise.wav"), noise);
+
+    // It's one of Lathe's instruments, and reads notes as the piano roll names them.
+    {
+        const auto* info = [] { for (auto& i : devices::all()) if (i.id == "keyssampler") return &i; return (const devices::Info*) nullptr; }();
+        check (info != nullptr && info->kind == devices::Kind::instrument && info->name == "Keys Sampler",
+               "Keys Sampler is one of Lathe's built-in instruments");
+        check (keys::noteFrom ("C3") == 60 && keys::noteFrom ("a2") == 57 && keys::noteFrom ("F#3") == 66 && keys::noteFrom ("F#4") == 78 && keys::noteFrom ("Bb1") == 46
+                   && keys::noteFrom ("C-2") == 0 && keys::noteFrom ("G8") == 127 && keys::noteFrom ("60") == 60 && keys::noteFrom ("H3") < 0
+                   && keys::noteFrom ("C9") < 0 && keys::noteFrom ("") < 0 && keys::noteName (60) == "C3",
+               "notes by name, C3 = middle C (60)");
+    }
+
+    std::cout << "Keys Sampler: the root" << std::endl;
+    {
+        KeysSampler k;
+        check (k.loadSample (a220).isEmpty() && roundToInt (k.control ("root")) == 57 && k.rootGuess.note == 57 && std::abs (k.rootGuess.cents) < 3.0f,
+               "a 220 Hz tone's root is guessed as A2 (" + keys::noteName (roundToInt (k.control ("root"))) + ")");
+        check (k.rootGuessText().startsWith ("Root A2, guessed from its pitch"), "and it says so: " + k.rootGuessText());
+        check (k.loadSample (c3).isEmpty() && roundToInt (k.control ("root")) == 60, "middle C's is C3");
+        check (k.loadSample (noiseWav).isEmpty() && k.rootGuess.note < 0 && roundToInt (k.control ("root")) == 60
+                   && k.rootGuessText().contains ("couldn't hear one clear pitch"),
+               "noise has no root to guess: it starts at C3, and says why: " + k.rootGuessText());
+        k.setControl ("root", 50.0f);
+        check (k.loadSample (c3).isEmpty() && k.guessRootAgain() && roundToInt (k.control ("root")) == 60, "the root can be guessed again");
+    }
+
+    std::cout << "Keys Sampler: in tune" << std::endl;
+    {
+        KeysSampler k;
+        k.loadSample (a220);   // root A2, 44.1 kHz
+        k.setControl ("attack", 0.0f);
+        for (const double rate : { 44100.0, 48000.0 })
+        {
+            double worst = 0.0;
+            String where;
+            for (const int note : { 33, 45, 52, 57, 60, 69, 76, 81 })
+            {
+                const auto out = renderKeys (k, { { 0, on (note) } }, (int) (rate * 0.7), 256, rate);
+                const double expected = 220.0 * std::pow (2.0, (note - 57) / 12.0);
+                const double c = std::abs (cents (frequencyOf (out.l, (int) (rate * 0.05), (int) (rate * 0.6), rate), expected));
+                if (c > worst)
+                {
+                    worst = c;
+                    where = keys::noteName (note);
+                }
+            }
+            check (worst < 0.5, "every note is in tune from A0 to A5 at " + String (rate / 1000.0, 1) + " kHz (worst "
+                                    + String (worst, 3) + " cents, " + where + ")");
+        }
+        k.setControl ("tune", 12.0f);
+        k.setControl ("fine", 50.0f);
+        auto out = renderKeys (k, { { 0, on (57) } }, 30000);
+        check (std::abs (cents (frequencyOf (out.l, 2400, 28000, 48000.0), 440.0 * std::pow (2.0, 50.0 / 1200.0))) < 0.5,
+               "tune +12 and fine +50 move every note an octave and a quarter tone up");
+        k.setControl ("tune", 0.0f);
+        k.setControl ("fine", 0.0f);
+
+        k.setControl ("low", 48.0f);
+        k.setControl ("high", 72.0f);
+        check (sounding (renderKeys (k, { { 0, on (47) } }, 4800).l) == 0 && sounding (renderKeys (k, { { 0, on (48) } }, 4800).l) > 4000
+                   && sounding (renderKeys (k, { { 0, on (72) } }, 4800).l) > 4000 && sounding (renderKeys (k, { { 0, on (73) } }, 4800).l) == 0,
+               "it plays just the keys in its range (C2 to C4 here)");
+        k.setControl ("low", 0.0f);
+        k.setControl ("high", 127.0f);
+    }
+
+    std::cout << "Keys Sampler: the loop" << std::endl;
+    {
+        KeysSampler k;
+        k.loadSample (loop500);   // half a second of 500 Hz: 96 samples a cycle
+        k.setControl ("root", 71.0f);
+        k.setControl ("attack", 0.0f);
+        const int total = 48000 * 3;
+        auto out = renderKeys (k, { { 0, on (71) } }, total);
+        check (sounding (out.l, 25000) == 0, "without the loop, a held note stops at the end of the sample");
+        k.setControl ("loop", 1.0f);
+        k.setControl ("loopstart", 0.2f);   // 4800: 50 cycles in
+        k.setControl ("loopend", 0.8f);     // 19200
+        out = renderKeys (k, { { 0, on (71) } }, total);
+        const float smoothest = 0.5f * (float) (MathConstants<double>::twoPi * 500.0 / 48000.0) * 1.02f;
+        check (std::abs (rms (out.l, 120000, 140000) - 0.5 / std::sqrt (2.0)) < 0.01 && biggestStep (out.l, 100, total) <= smoothest,
+               "with a loop on whole cycles, a held note holds for as long as it's held, seamlessly (rms "
+                   + String (rms (out.l, 120000, 140000), 3) + ", biggest step " + String (biggestStep (out.l, 100, total), 4) + ")");
+        // A loop that doesn't meet itself: the crossfade smooths the jump.
+        k.setControl ("loopstart", 0.2013f);
+        k.setControl ("loopend", 0.7987f);
+        out = renderKeys (k, { { 0, on (71) } }, total);
+        const float clicky = biggestStep (out.l, 100, total);
+        k.setControl ("xfade", 0.3f);
+        out = renderKeys (k, { { 0, on (71) } }, total);
+        const float faded = biggestStep (out.l, 100, total);
+        check (clicky > 0.2f && faded < 0.05f && rms (out.l, 120000, 140000) > 0.2,
+               "a loop that doesn't meet itself clicks (" + String (clicky, 3) + "); with a crossfade it doesn't (" + String (faded, 3) + ")");
+        out = renderKeys (k, { { 0, on (71) }, { 48000, off (71) } }, total);
+        check (sounding (out.l, 48000 + 48000 * 3 / 10) == 0 && rms (out.l, 40000, 47000) > 0.2, "letting go ends the loop with the release");
+    }
+
+    std::cout << "Keys Sampler: envelopes" << std::endl;
+    {
+        KeysSampler k;
+        k.loadSample (dcWav);   // a flat 0.5: the envelope is what comes out
+        check (roundToInt (k.control ("root")) == 60, "no pitch to hear: the root is C3");
+        k.setControl ("attack", 0.0f);
+        k.setControl ("release", 100.0f);
+        auto out = renderKeys (k, { { 0, on (60) }, { 4800, off (60) } }, 24000);
+        check (near (out.l[100], 0.5f) && near (out.l[4799], 0.5f) && out.l[4800 + 4790] < 0.5f * 0.0015f && out.l[4800 + 4790] > 0.0f
+                   && sounding (out.l, 4800 + 7000) == 0,
+               "held at full level, then the release fades it (-60 dB at 100 ms) and the note ends");
+        k.setControl ("attack", 50.0f);
+        out = renderKeys (k, { { 0, on (60) } }, 6000);
+        check (near (out.l[1200], 0.25f, 0.002f) && near (out.l[3000], 0.5f), "attack fades it in");
+        k.setControl ("attack", 0.0f);
+        k.setControl ("decay", 100.0f);
+        k.setControl ("sustain", 0.5f);
+        out = renderKeys (k, { { 0, on (60) } }, 20000);
+        check (out.l[10] > 0.49f && near (out.l[4800], 0.25f, 0.001f) && near (out.l[19000], 0.25f), "decay falls to the sustain level and holds there");
+        k.setControl ("sustain", 0.0f);
+        k.setControl ("decay", 50.0f);
+        out = renderKeys (k, { { 0, on (60) } }, 20000);
+        check (sounding (out.l, 6000) == 0, "with no sustain, a held note ends once it has decayed (a pluck)");
+        k.setControl ("sustain", 1.0f);
+        out = renderKeys (k, { { 0, on (60, 0.5f) } }, 2000);
+        check (near (out.l[500], 0.5f * std::pow (64.0f / 127.0f, 1.5f), 1.0e-3f), "velocity scales the level");
+        k.setControl ("velocity", 0.0f);
+        out = renderKeys (k, { { 0, on (60, 0.2f) } }, 2000);
+        check (near (out.l[500], 0.5f), "with velocity at 0%, every note plays at the same level");
+        k.setControl ("velocity", 1.0f);
+        out = renderKeys (k, { { 0, MidiMessage::controllerEvent (1, 64, 127) }, { 0, on (60) }, { 2400, off (60) },
+                               { 12000, MidiMessage::controllerEvent (1, 64, 0) } }, 24000);
+        check (near (out.l[11000], 0.5f) && sounding (out.l, 12000 + 7000) == 0, "the sustain pedal holds notes until it comes up");
+        k.setControl ("level", -6.0206f);
+        out = renderKeys (k, { { 0, on (60) } }, 2000);
+        check (near (out.l[1500], 0.25f, 1.0e-3f), "the output level");
+        k.setControl ("level", 0.0f);
+
+        k.loadSample (tone4k);
+        k.setControl ("root", 60.0f);
+        auto peak = [] (const std::vector<float>& v) { float p = 0.0f; for (int i = 6000; i < 20000; ++i) p = jmax (p, std::abs (v[(size_t) i])); return p; };
+        out = renderKeys (k, { { 0, on (60) } }, 24000);
+        const float open = peak (out.l);
+        k.setControl ("cutoff", 250.0f);
+        out = renderKeys (k, { { 0, on (60) } }, 24000);
+        const float shut = peak (out.l);
+        k.setControl ("fenv", 1.0f);
+        k.setControl ("fattack", 0.0f);
+        k.setControl ("fsustain", 1.0f);
+        out = renderKeys (k, { { 0, on (60) } }, 24000);
+        const float opened = peak (out.l);
+        k.setControl ("cutoff", 16000.0f);
+        k.setControl ("fenv", -1.0f);
+        out = renderKeys (k, { { 0, on (60) } }, 24000);
+        const float closed = peak (out.l);
+        check (open > 0.45f && shut < 0.01f && opened > 0.4f && closed < 0.01f,
+               "the filter: open passes 4 kHz, 250 Hz shuts it, its envelope opens it six octaves (or shuts it from above) ("
+                   + String (open, 3) + ", " + String (shut, 4) + ", " + String (opened, 3) + ", " + String (closed, 4) + ")");
+    }
+
+    std::cout << "Keys Sampler: glide and mono" << std::endl;
+    {
+        KeysSampler k;
+        k.loadSample (tone375);   // 128 samples a cycle
+        k.setControl ("root", 66.0f);
+        k.setControl ("attack", 0.0f);
+        k.setControl ("loop", 1.0f);
+        k.setControl ("loopstart", 0.256f);   // 12288: whole cycles
+        k.setControl ("loopend", 0.768f);
+        const std::vector<std::pair<int, MidiMessage>> legato { { 0, on (66) }, { 24000, on (78) }, { 48000, off (78) }, { 72000, off (66) } };
+        auto out = renderKeys (k, legato, 80000);
+        check (amplitudeAt (out.l, 30000, 46000, 375.0, 48000.0) > 0.4 && amplitudeAt (out.l, 30000, 46000, 750.0, 48000.0) > 0.4,
+               "Poly: a second note plays with the first");
+        k.setControl ("voices", 1.0f);
+        out = renderKeys (k, legato, 80000);
+        check (amplitudeAt (out.l, 30000, 46000, 375.0, 48000.0) < 0.01 && std::abs (cents (frequencyOf (out.l, 30000, 46000, 48000.0), 750.0)) < 1.0
+                   && std::abs (cents (frequencyOf (out.l, 52000, 70000, 48000.0), 375.0)) < 1.0 && rms (out.l, 20000, 70000) > 0.34,
+               "Mono: one note at a time, legato (no new attack), and back to the note still held");
+        k.setControl ("glide", 100.0f);
+        out = renderKeys (k, legato, 80000);
+        const double mid = frequencyOf (out.l, 24000 + 2400 - 300, 24000 + 2400 + 300, 48000.0);
+        check (std::abs (cents (mid, 375.0 * std::sqrt (2.0))) < 40.0 && std::abs (cents (frequencyOf (out.l, 32000, 46000, 48000.0), 750.0)) < 1.0,
+               "glide slides from one note to the next: halfway there at half the time (" + String (mid, 1) + " Hz)");
+        k.setControl ("voices", 0.0f);
+        out = renderKeys (k, legato, 80000);
+        check (amplitudeAt (out.l, 24000 + 2000, 24000 + 2800, 375.0, 48000.0) > 0.4, "glide is for Mono: Poly plays each note where it is");
+        check (! k.isControlActive ("glide"), "and the panel greys Glide out in Poly");
+
+        // The same in any size of block: chords, mono lines and the pedal, blocks of 256 and of 61.
+        k.setControl ("voices", 0.0f);
+        k.setControl ("fenv", 0.4f);
+        k.setControl ("cutoff", 3000.0f);
+        k.setControl ("resonance", 0.3f);
+        k.setControl ("release", 300.0f);
+        std::vector<std::pair<int, MidiMessage>> pattern;
+        for (int i = 0; i < 24; ++i)
+        {
+            pattern.push_back ({ i * 1700, on (48 + (i * 5) % 24, 0.3f + 0.025f * (float) i) });
+            pattern.push_back ({ i * 1700 + 1200 + (i % 3) * 300, off (48 + (i * 5) % 24) });
+            if (i % 8 == 3) pattern.push_back ({ i * 1700 + 100, MidiMessage::controllerEvent (1, 64, 127) });
+            if (i % 8 == 6) pattern.push_back ({ i * 1700 + 100, MidiMessage::controllerEvent (1, 64, 0) });
+        }
+        auto a = renderKeys (k, pattern, 48000, 256), b = renderKeys (k, pattern, 48000, 61);
+        check (sounding (a.l) > 30000 && sameSamples (a.l, b.l) && sameSamples (a.r, b.r), "it plays the same in any size of block (Poly)");
+        k.setControl ("voices", 1.0f);
+        k.setControl ("glide", 60.0f);
+        a = renderKeys (k, pattern, 48000, 256);
+        b = renderKeys (k, pattern, 48000, 61);
+        check (sounding (a.l) > 30000 && sameSamples (a.l, b.l) && sameSamples (a.r, b.r), "and in Mono, with glide");
+    }
+
+    std::cout << "Keys Sampler: the cap" << std::endl;
+    {
+        check (keys::kLimits.maxSeconds == 60.0 && keys::kLimits.maxBytes == 50000000, "its cap is its own: 60 seconds or 50 MB");
+        KeysSampler k;
+        const auto longWav = writeSampleWav (kdir.getChildFile ("In/Long take.wav"), std::vector<float> ((size_t) 48000 * 134, 0.1f));
+        const auto why = k.loadSample (longWav);
+        check (why == "The Keys Sampler takes samples up to 60 seconds (this one is 2:14). Trim it first, or put it on an audio track."
+                   && k.file() == File(), "it refuses a sample over 60 seconds, and says why: " + why);
+        longWav.deleteFile();
+        const auto sixty = writeSampleWav (kdir.getChildFile ("In/Sixty.wav"), std::vector<float> ((size_t) 48000 * 60, 0.1f));
+        check (k.loadSample (sixty).isEmpty(), "60 seconds exactly is fine (more than a Drum Sampler pad takes)");
+        sixty.deleteFile();
+        std::vector<float> big ((size_t) (192000 * 40), 0.1f);
+        const auto bigWav = writeSampleWav (kdir.getChildFile ("In/Big.wav"), big, &big, 192000.0, 32);
+        big = {};
+        const auto why2 = k.loadSample (bigWav);
+        check (why2.startsWith ("The Keys Sampler takes samples up to 50 MB (this one is 61 MB)") && k.file().getFileName() == "Sixty.wav",
+               "and one over 50 MB: " + why2);
+        bigWav.deleteFile();
+        check (k.loadSample (kdir.getChildFile ("In/nothing.wav")).isNotEmpty() && k.loadSample (dir.getChildFile ("test.settings")).contains ("isn't an audio file"),
+               "a missing file or one that isn't audio is refused");
+    }
+
+    std::cout << "Keys Sampler: in a song" << std::endl;
+    {
+        const auto songDir = kdir.getChildFile ("Song");
+        Edit e;
+        e.projectFile = songDir.getChildFile ("Song.lathe");
+        e.workDir = songDir;
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;
+        hooks.importSample = [&pool, &e] (const File& f, String& error)
+        {
+            e.ensureWorkDir();
+            return pool.importOnce (f, e.getAudioDir(), 48000.0, error);
+        };
+        hooks.edited = [&e] (KeysSampler&, const String& label)
+        {
+            e.labelNextStep (label, false);
+            e.touched();
+        };
+        Engine eng (host, pool, props);
+        const auto* info = [] { for (auto& i : devices::all()) if (i.id == "keyssampler") return &i; return (const devices::Info*) nullptr; }();
+        String err;
+        auto slot = eng.makeSlot (devices::describe (*info), {}, err);
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        t->plugins.push_back (slot);
+        auto* kp = dynamic_cast<KeysSampler*> (slot->instance.get());
+        check (kp != nullptr, "the engine makes a Keys Sampler from its description");
+        auto& k = *kp;
+        e.commitUndoStep();
+        e.clearUndo();
+
+        check (k.loadSample (tone375).isEmpty() && k.file() == e.getAudioDir().getChildFile ("Tone375.wav") && k.file().hasIdenticalContentTo (tone375),
+               "its sample is copied into the project's Audio folder, like an imported clip");
+        k.edited ("Keys Sampler: Tone375.wav");
+        e.commitUndoStep();
+        k.loadSample (a220);
+        k.edited ("Keys Sampler: A220.wav");
+        e.commitUndoStep();
+        check (e.getDoneSteps().size() == 2 && e.getDoneSteps()[0].label == "Keys Sampler: Tone375.wav", "loading a sample is an undo step");
+        e.undo();
+        check (k.file().getFileName() == "Tone375.wav" && k.sample() != nullptr && k.sample()->name == "Tone375", "undo puts the last sample back");
+        e.redo();
+        check (k.file().getFileName() == "A220.wav" && roundToInt (k.control ("root")) == 57, "redo the new one (and its root)");
+        {
+            auto* p = k.state.getParameter ("release");
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (900.0f));
+            p->endChangeGesture();
+            e.commitUndoStep();
+            check (e.getDoneSteps().back().label.startsWith ("Keys Sampler: Release"), "letting go of a knob is an undo step: " + e.getDoneSteps().back().label);
+            e.undo();
+            check (std::abs (k.control ("release") - 200.0f) < 0.5f, "undo puts the knob back");
+            e.redo();
+            check (std::abs (k.control ("release") - 900.0f) < 0.5f, "and redo");
+            k.setCurrentProgram (2);   // Pad
+            e.commitUndoStep();
+            check (e.getDoneSteps().back().label == "Keys Sampler: Pad preset" && std::abs (k.control ("attack") - 650.0f) < 0.5f
+                       && roundToInt (k.control ("root")) == 57, "a preset is an undo step, and leaves the root alone");
+            e.undo();
+            check (std::abs (k.control ("attack") - 1.0f) < 0.01f, "undo takes it off");
+            const int depth = e.getUndoDepth();
+            k.state.getRawParameterValue ("cutoff")->store (500.0f);   // what automation does while it plays
+            e.commitUndoStep();
+            check (e.getUndoDepth() == depth, "automation moving a knob isn't an undo step");
+            k.state.getRawParameterValue ("cutoff")->store (20000.0f);
+        }
+        k.setControl ("loop", 1.0f);
+        k.setControl ("loopstart", 0.3f);
+        k.setControl ("loopend", 0.7f);
+        k.setControl ("xfade", 0.2f);
+        k.setControl ("fenv", 0.3f);
+        k.setControl ("cutoff", 4000.0f);
+
+        // Chords, live (two block sizes, one and four cores) and offline: the same samples.
+        Clip c;
+        c.id = e.newId();
+        c.kind = ClipKind::midi;
+        c.start = 0.0;
+        c.length = 8.0;
+        for (int i = 0; i < 8; ++i)
+            for (const int n : { 45, 52, 57, 61 })
+                c.notes.push_back ({ n + (i % 3) * 2, i * 1.0, 0.75, 0.5f + 0.05f * (float) i });
+        t->clips.push_back (c);
+        auto* cutoff = k.state.getParameter ("cutoff");
+        auto& lane = e.laneFor (*t, Edit::parameterTarget (*slot, *cutoff));
+        automation::addPoint (lane, { 0.0, 0.9f });
+        automation::addPoint (lane, { 8.0, 0.3f });
+        e.automationChanged();
+        const int total = 24000 * 8;
+        const auto a = renderLive (host, pool, props, e, 256, total, 1);
+        const auto b = renderLive (host, pool, props, e, 64, total, 4);
+        const auto m = renderMix (host, pool, props, e, 512, 0.0, 8.0);
+        check (sounding (a.l) > 100000 && sameSamples (a.l, b.l) && sameSamples (a.r, b.r),
+               "chords play the same, sample for sample, in blocks of 256 on one core and of 64 on four (with an automation lane on Cutoff)");
+        check (sameSamples (a.l, m.l) && sameSamples (a.r, m.r), "and offline (export) the same");
+
+        // Saving: the sample by its place in the project, like a clip's audio.
+        const auto json = JSON::toString (e.toVar (false));
+        const auto samples = JSON::parse (json)["tracks"][0]["plugins"][0]["samples"];
+        check (samples.size() == 1 && samples[0]["file"].toString() == "Audio/A220.wav" && ! json.contains (songDir.getFullPathName())
+                   && ! json.contains (kdir.getFullPathName()),
+               "the project keeps the sample relative to its folder (no full paths)");
+        k.setControl ("low", 40.0f);
+        auto factory = [&eng] (const PluginDescription& desc, const MemoryBlock& state, bool separate)
+        {
+            String error;
+            return eng.makeSlot (desc, state, error, separate);
+        };
+        {
+            const auto moved = kdir.getChildFile ("Moved");
+            songDir.copyDirectoryTo (moved);
+            Edit back;
+            back.workDir = moved;
+            back.loadFrom (JSON::parse (JSON::toString (e.toVar (false))), moved, factory);
+            auto* k2 = back.tracks.empty() || back.tracks[0]->plugins.empty() ? nullptr : dynamic_cast<KeysSampler*> (back.tracks[0]->plugins[0]->instance.get());
+            check (k2 != nullptr && k2->file() == moved.getChildFile ("Audio/A220.wav") && k2->sample() != nullptr
+                       && roundToInt (k2->control ("root")) == 57 && roundToInt (k2->control ("low")) == 40 && k2->control ("loop") >= 0.5f
+                       && std::abs (k2->control ("release") - 900.0f) < 0.5f && k2->rootGuess.note == 57,
+                   "saved and opened again (in a moved folder): the sample, its root and every control");
+            k.reset();
+            k2->reset();
+            const auto first = renderLive (host, pool, props, e, 256, total, 1);
+            const auto second = renderLive (host, pool, props, back, 256, total, 1);
+            check (sameSamples (first.l, second.l) && sameSamples (first.r, second.r), "and it plays the same");
+            moved.getChildFile ("Audio/A220.wav").deleteFile();
+            Edit missing;
+            missing.workDir = moved;
+            missing.loadFrom (JSON::parse (JSON::toString (back.toVar (false))), moved, factory);
+            auto* k3 = dynamic_cast<KeysSampler*> (missing.tracks[0]->plugins[0]->instance.get());
+            check (k3->sample() == nullptr && k3->file() == moved.getChildFile ("Audio/A220.wav")
+                       && JSON::toString (missing.toVar (false)).contains ("Audio/A220.wav"),
+                   "a missing sample is silent but kept, so saving doesn't lose it");
+        }
+        {
+            // Save As copies the project's audio into the new folder; the sample follows its copy.
+            KeysSampler s2;
+            s2.loadSample (k.file());
+            const auto copy = kdir.getChildFile ("Saved As/Audio/A220.wav");
+            copy.getParentDirectory().createDirectory();
+            k.file().copyFileTo (copy);
+            check (s2.audioFiles().size() == 1 && s2.audioFiles()[0] == k.file(), "a Keys Sampler lists the audio it plays (for Save As)");
+            s2.relinkAudioFiles ({ { k.file().getFullPathName(), copy } });
+            MemoryBlock st;
+            s2.getStateInformation (st);
+            const auto files = takeStateFiles (st);
+            check (s2.file() == copy && s2.sample() != nullptr && files.size() == 1 && File (files[0].path) == copy,
+                   "and plays (and saves) the copy after Save As");
+        }
+
+        // Lathe Cloud: the sample goes in the push with the clips' audio.
+        {
+            cloud::LocalStore store (e.projectFile);
+            auto snap = cloud::Snapshot::capture (e);
+            check (snap.finish (store).wasOk(), "a song with a Keys Sampler can be pushed");
+            const auto list = snap.project["tracks"][0]["plugins"][0]["samples"];
+            const auto hash = cloud::sha256OfFile (k.file());
+            check (list[0]["hash"].toString() == hash && list[0]["file"].toString() == "Audio/A220.wav"
+                       && std::any_of (snap.audio.begin(), snap.audio.end(), [&] (const cloud::Snapshot::Audio& x) { return x.file == k.file(); }),
+                   "its sample is a content-hashed blob in the push, like a clip's audio");
+            const auto rev = cloud::keepWorkingCopy (store, snap, "me", "with keys");
+            check (rev.blobs.contains (hash), "the revision keeps the sample");
+            check (cloud::requiredAppVersion (snap.project) == "0.23.0" && String (Edit::kKeysSamplerAppVersion) == "0.23.0",
+                   "a song with a Keys Sampler needs Lathe 0.23 to push (older ones don't have it)");
+            {
+                Edit bare;
+                auto bt = bare.addTrack (TrackKind::midi, "Empty Keys");
+                bt->plugins.push_back (eng.makeSlot (devices::describe (*info), {}, err));
+                check (cloud::requiredAppVersion (bare.toVar (false)) == "0.23.0", "even with no sample on it yet");
+            }
+            Edit other;
+            other.workDir = songDir;
+            other.loadFrom (JSON::parse (JSON::toString (e.toVar (false))), songDir, factory);
+            auto* ok2 = dynamic_cast<KeysSampler*> (other.tracks[0]->plugins[0]->instance.get());
+            ok2->loadSample (c3);
+            const auto changes = cloud::describeChanges (snap.project, cloud::Snapshot::capture (other).project).joinIntoString (" / ");
+            check (changes.contains ("Keys Sampler: sample Middle C") && ! changes.contains ("on pad"),
+                   "the change summary names the sample: " + changes);
+            ok2->clearSample();
+            const auto cleared = cloud::describeChanges (snap.project, cloud::Snapshot::capture (other).project).joinIntoString (" / ");
+            check (cleared.contains ("Keys Sampler: sample cleared"), "and says when it's taken off: " + cleared);
+            k.file().moveFileTo (k.file().getSiblingFile ("gone.tmp"));
+            auto broken = cloud::Snapshot::capture (e);
+            check (broken.finish (store).getErrorMessage().contains ("A220.wav"), "a missing sample stops a push, like a missing clip");
+            k.file().getSiblingFile ("gone.tmp").moveFileTo (k.file());
+        }
+
+        // The assistant: one tool to load, clear, set and read it; describe_track shows it too.
+        {
+            assistant::Tools tools (e, eng);
+            String status;
+            auto call = [&] (const String& json) { return tools.call ("keys_sampler", JSON::parse (json), status); };
+            auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+            auto q = [] (const File& f) { return JSON::toString (f.getFullPathName()); };
+            e.commitUndoStep();
+            const int before = e.getUndoDepth();
+            auto r = call (R"({"track":"Keys","action":"load_sample","path":)" + q (c3) + "}");
+            check (! (bool) r["isError"] && k.file() == e.getAudioDir().getChildFile ("Middle C.wav") && text (r).contains ("Root C3, guessed from its pitch"),
+                   "load_sample puts a file on it, copied into the project, and says the root it guessed: " + text (r));
+            check (e.getUndoDepth() == before + 1 && e.getDoneSteps().back().byAssistant, "as one undo step, the assistant's");
+            r = call (R"({"track":"Keys","action":"set","controls":{"root":"A2","low":"C2","high":"C5","loop":true,"loop_start":"20%","loop_end":0.9,"crossfade":"10%","release":"1.2 s","sustain":0.7,"cutoff":"2 kHz","filter_env":"-50%","filter_decay":400,"tune":-12,"fine":15,"velocity":"50%","glide":50,"voices":"mono","level":"-3 dB"}})");
+            check (! (bool) r["isError"] && roundToInt (k.control ("root")) == 57 && roundToInt (k.control ("low")) == 48 && roundToInt (k.control ("high")) == 84
+                       && k.control ("loop") >= 0.5f && near (k.control ("loopstart"), 0.2f, 0.001f) && near (k.control ("loopend"), 0.9f, 0.001f)
+                       && near (k.control ("xfade"), 0.1f, 0.001f) && std::abs (k.control ("release") - 1200.0f) < 1.0f && near (k.control ("sustain"), 0.7f, 0.001f)
+                       && std::abs (k.control ("cutoff") - 2000.0f) < 5.0f && near (k.control ("fenv"), -0.5f, 0.001f) && std::abs (k.control ("fdecay") - 400.0f) < 1.0f
+                       && near (k.control ("tune"), -12.0f) && near (k.control ("fine"), 15.0f) && near (k.control ("velocity"), 0.5f, 0.001f)
+                       && std::abs (k.control ("glide") - 50.0f) < 0.5f && k.control ("voices") >= 0.5f && near (k.control ("level"), -3.0f, 0.01f),
+                   "set sets any control in its own units, the root by name: " + text (r));
+            check (e.getUndoDepth() == before + 2, "as one undo step");
+            r = call (R"({"track":"Keys","action":"set","controls":{"tune":5,"wobble":3}})");
+            check ((bool) r["isError"] && near (k.control ("tune"), -12.0f), "an unknown control changes nothing");
+            r = call (R"({"track":"Keys","action":"set","controls":{"root":"H9"}})");
+            check ((bool) r["isError"] && text (r).contains ("isn't a note") && roundToInt (k.control ("root")) == 57, "nor a note that isn't one");
+            r = call (R"({"track":"Keys","action":"set","controls":{"low":"C6"}})");
+            check ((bool) r["isError"] && roundToInt (k.control ("low")) == 48, "nor a key range upside down");
+            r = call (R"({"track":"Keys","action":"set","controls":{"root":"guess","cutoff":"open","glide":"off"}})");
+            check (! (bool) r["isError"] && roundToInt (k.control ("root")) == 60 && k.control ("cutoff") >= 19999.0f && k.control ("glide") < 0.5f,
+                   "root \"guess\" guesses it again; words for the ends: open, off");
+            r = call (R"({"track":"Keys","action":"set","preset":"pluck"})");
+            check (! (bool) r["isError"] && k.getCurrentProgram() == 3 && near (k.control ("sustain"), 0.0f) && roundToInt (k.control ("root")) == 60,
+                   "set takes a preset (the sound, not the root)");
+            r = call (R"({"track":"Keys","action":"set","preset":"Nope"})");
+            check ((bool) r["isError"] && text (r).contains ("Mono Bass"), "an unknown preset is refused, naming them");
+
+            r = call (R"({"track":"Keys","action":"get"})");
+            const auto got = JSON::parse (text (r));
+            check (got["sample"].toString() == "Middle C.wav" && got["root"].toString() == "C3 (60)" && got["keys"].toString() == "C2 to C5"
+                       && got["controls"]["loop_start"].toString() == "20%" && got["controls"]["voices"].toString() == "Poly"   // Pluck plays chords
+                       && got["limits"].toString().contains ("60 seconds"),
+                   "get reads it all back: " + text (r).substring (0, 160));
+            auto desc = JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"Keys"})"), status)));
+            const auto ks = desc["plugins"][0]["keys_sampler"];
+            check (ks["sample"].toString() == "Middle C.wav" && std::abs ((double) ks["seconds"] - 2.0) < 0.001 && ks["controls"]["release"].toString() == "250 ms"
+                       && ks["root"].toString() == "C3 (60)", "describe_track shows it");
+
+            const auto longWav = writeSampleWav (kdir.getChildFile ("In/Whole song.wav"), std::vector<float> ((size_t) 48000 * 75, 0.1f));
+            r = call (R"({"track":"Keys","action":"load_sample","path":)" + q (longWav) + "}");
+            check ((bool) r["isError"] && text (r).contains ("up to 60 seconds (this one is 1:15)") && k.file().getFileName() == "Middle C.wav"
+                       && ! e.getAudioDir().getChildFile ("Whole song.wav").exists(),
+                   "the cap applies to the assistant too: " + text (r));
+            longWav.deleteFile();
+            r = call (R"({"track":"Keys","action":"clear"})");
+            check (! (bool) r["isError"] && k.file() == File() && k.sample() == nullptr, "clear takes the sample off");
+            e.undo();
+            check (k.file().getFileName() == "Middle C.wav" && k.sample() != nullptr, "and undo puts it back");
+            r = call (R"({"track":"Keys","action":"wiggle"})");
+            check ((bool) r["isError"] && text (r).contains ("load_sample, clear, set or get"), "an unknown action says which there are");
+            auto other = e.addTrack (TrackKind::midi, "Bass");
+            r = call (R"({"track":"Bass","action":"get"})");
+            check ((bool) r["isError"] && text (r).contains ("add_plugin \"Keys Sampler\""), "a track without one says how to add it");
+            e.removeTrack (other->id);
+            Array<int> ids;
+            check (tools.channelsTouched ("keys_sampler", JSON::parse (R"({"track":"Keys","action":"clear"})"), ids) && ids.size() == 1,
+                   "the tool changes just its track");
+            check (assistant::SessionWatch::changesSong ("keys_sampler"), "and counts as changing the song");
+        }
+        hooks = {};
+    }
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI juce;
@@ -4097,7 +4698,7 @@ int main (int argc, char** argv)
         StringArray ids;
         for (auto& info : all())
             ids.add (info.id);
-        check (ids.joinIntoString (",") == "bass,poly,piano,multi,resonator,drums,drumsampler,reverb,delay,grains,compressor,saturator,tuner,mastering,randomnotes", "the built-in devices (" + ids.joinIntoString (",") + ")");
+        check (ids.joinIntoString (",") == "bass,poly,piano,multi,resonator,drums,drumsampler,keyssampler,reverb,delay,grains,compressor,saturator,tuner,mastering,randomnotes", "the built-in devices (" + ids.joinIntoString (",") + ")");
 
         // Noise for half a second, then silence; instruments get a chord (or a drum hit
         // every eighth note) for that half second instead.
@@ -4166,6 +4767,14 @@ int main (int argc, char** argv)
             check (device.getNumPrograms() >= (sampler ? 2 : 5), info.name + ": has presets (" + String (device.getNumPrograms()) + ")");
             if (sampler)
                 device.setCurrentProgram (0);
+            // The Keys Sampler plays a sample: a tone, as anyone would drop on it.
+            if (auto* keysSampler = dynamic_cast<devices::KeysSampler*> (&device))
+            {
+                std::vector<float> tone (48000 * 2);
+                for (size_t i = 0; i < tone.size(); ++i)
+                    tone[i] = 0.5f * (float) std::sin (MathConstants<double>::twoPi * 220.0 * (double) i / 48000.0);
+                check (keysSampler->loadSample (writeSampleWav (dir.getChildFile ("keys-tone.wav"), tone)).isEmpty(), info.name + ": takes a sample");
+            }
 
             std::vector<float> out;
             runDevice (device, 2, out);
@@ -8878,7 +9487,7 @@ int main (int argc, char** argv)
             check (listed["plugins"].size() == 5 + (int) devices::all().size() && diceyKind == "note generator"
                    && listed["plugins"][0]["format"].toString() == "built into Lathe",
                    "list_plugins lists Lathe's own first, then these, Arpeggiator as a note generator");
-            check (JSON::parse (text (tx.call ("list_plugins", args2 ({ { "kind", "instrument" } }), status)))["plugins"].size() == 2 + 7,   // + Lathe's own seven
+            check (JSON::parse (text (tx.call ("list_plugins", args2 ({ { "kind", "instrument" } }), status)))["plugins"].size() == 2 + 8,   // + Lathe's own eight
                    "list_plugins filters by kind");
             {
                 const auto gens = JSON::parse (text (tx.call ("list_plugins", args2 ({ { "kind", "note generator" } }), status)));
@@ -9240,7 +9849,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 28 && listed["id"].toString() == "a", "tools/list has the twenty-eight tools");
+        check (listed["result"]["tools"].size() == 29 && listed["id"].toString() == "a", "tools/list has the twenty-nine tools");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);
@@ -10021,6 +10630,7 @@ int main (int argc, char** argv)
 
     automationTests (host, pool, props, dir);
     drumSamplerTests (host, pool, props, dir);
+    keysSamplerTests (host, pool, props, dir);
     midiInputChannelTests (host, pool, props);
     midiInputCloseTests (host, pool, props);
     drumSequencerTests (host, pool, props, dir);

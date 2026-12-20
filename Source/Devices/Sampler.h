@@ -10,8 +10,8 @@ std::unique_ptr<Device> makeDrumSampler();
 
 //==============================================================================
 /** The sample engine: what a sample is, how it's loaded and checked, and a voice that plays one.
-    The Drum Sampler is built from these; a sampler that plays one sample across the keyboard
-    would be too (with its own Limits). */
+    The Drum Sampler is built from these, and so is the Keys Sampler (KeysSampler.h: loading, the
+    check with its own Limits, and the files in the saved state; it has its own voice). */
 namespace sampler
 {
 /** How long and how big a sample an instrument takes, whichever is hit first. A longer
@@ -21,6 +21,7 @@ struct Limits
     double maxSeconds;
     int64 maxBytes;
     const char* takes;   // "Drum Sampler pads": the start of the message
+    const char* verb = "take";   // "Drum Sampler pads take", "The Keys Sampler takes"
 };
 /** Drum Sampler pads: up to 30 seconds or 25 MB. */
 inline constexpr Limits kPadLimits { 30.0, 25'000'000, "Drum Sampler pads" };

@@ -8,6 +8,7 @@
 #include "AssistantShared.h"
 #include "../Devices/Device.h"
 #include "../Devices/Sampler.h"
+#include "../Devices/KeysSampler.h"
 #include "../Model/DrumGrid.h"
 #include "../Devices/Master/Loudness.h"
 #include "MixAnalysis.h"
@@ -135,6 +136,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return setPluginParams (args, status);
     if (name == "drum_sampler")
         return drumSampler (args, status);
+    if (name == "keys_sampler")
+        return keysSampler (args, status);
     if (name == "drum_pattern")
         return drumPattern (args, status);
     if (name == "getting_started")
@@ -468,14 +471,23 @@ var Tools::automationOf (const Track& t, bool full) const
 var Tools::describeTrack (const Track& t) const
 {
     auto o = trackSummary (t);
-    // A Drum Sampler's pads: what's on each, and how it's set.
+    // A Drum Sampler's pads, or a Keys Sampler's sample: what's on it, and how it's set.
     if (auto* list = o["plugins"].getArray())
+    {
         for (size_t i = 0; i < t.plugins.size() && (int) i < list->size(); ++i)
+        {
             if (auto* d = dynamic_cast<devices::DrumSampler*> (t.plugins[i]->instance.get()))
             {
                 var entry = list->getReference ((int) i);
                 set (entry, "drum_sampler", describeDrumSampler (*d));
             }
+            else if (auto* k = dynamic_cast<devices::KeysSampler*> (t.plugins[i]->instance.get()))
+            {
+                var entry = list->getReference ((int) i);
+                set (entry, "keys_sampler", describeKeysSampler (*k));
+            }
+        }
+    }
     if (auto a = automationOf (t, true); ! a.isVoid())
         set (o, "automation", a);
 
@@ -1340,7 +1352,8 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         return true;
     };
 
-    if (tool == "write_notes" || tool == "set_plugin_params" || tool == "drum_sampler" || tool == "drum_pattern" || tool == "clip_tempo_pitch")
+    if (tool == "write_notes" || tool == "set_plugin_params" || tool == "drum_sampler" || tool == "keys_sampler" || tool == "drum_pattern"
+        || tool == "clip_tempo_pitch")
         return add (args.getProperty ("track", {}));
     if (tool == "import_midi")
         return args.hasProperty ("track") && ! args["track"].isVoid() && add (args["track"]);   // new tracks: song-wide
@@ -2986,7 +2999,7 @@ var Tools::setPluginParams (const var& args, String& status)
 
     status = "AI assistant: " + slot->getName() + " on " + t->name + ": "
              + (done.size() == 1 ? done[0] : String (done.size()) + " settings changed");
-    const bool undoable = dynamic_cast<UndoableSettings*> (slot->instance.get()) != nullptr;   // the Drum Sampler's are
+    const bool undoable = dynamic_cast<UndoableSettings*> (slot->instance.get()) != nullptr;   // the Drum and Keys Samplers' are
     String text = "Changed " + slot->getName() + " on " + quoted (t->name)
                   + (undoable ? String (". Each change is an undo step in Lathe; the old values are on the left.\n")
                               : String (". Like turning a knob in Lathe, this isn't an undo step; the old values are on the left.\n"));
@@ -4371,6 +4384,289 @@ var Tools::drumSampler (const var& args, String& status)
     return toolText ("\"action\" is one of load_sample, clear_pad, set_pad, copy_pad, load_kit, save_kit or list_kits.", true);
 }
 
+
+//==============================================================================
+// The Keys Sampler: one sample across the keyboard, and its controls.
+
+namespace
+{
+using devices::KeysSampler;
+
+/** A Keys Sampler control's id from what the tool takes ("loop_start", "filter attack",
+    "crossfade"...), or empty. */
+String keysControlFrom (const String& raw)
+{
+    const auto c = raw.trim().toLowerCase().removeCharacters (" _-");
+    static const std::map<String, String> aliases {
+        { "rootnote", "root" }, { "lowest", "low" }, { "lowkey", "low" }, { "lowestkey", "low" }, { "highest", "high" },
+        { "highkey", "high" }, { "highestkey", "high" }, { "crossfade", "xfade" }, { "loopcrossfade", "xfade" },
+        { "cents", "fine" }, { "semitones", "tune" }, { "transpose", "tune" }, { "res", "resonance" }, { "q", "resonance" },
+        { "filter", "cutoff" }, { "filterenv", "fenv" }, { "filterenvelope", "fenv" }, { "envamount", "fenv" },
+        { "filterattack", "fattack" }, { "filterdecay", "fdecay" }, { "filtersustain", "fsustain" }, { "filterrelease", "frelease" },
+        { "veltolevel", "velocity" }, { "vel", "velocity" }, { "portamento", "glide" }, { "mode", "voices" },
+        { "volume", "level" }, { "gain", "level" }, { "output", "level" }, { "outputlevel", "level" } };
+    if (devices::keys::controlNames().contains (c))
+        return c;
+    if (auto it = aliases.find (c); it != aliases.end())
+        return it->second;
+    return {};
+}
+
+/** The tool's names for the controls, as it lists them. */
+String keysControlList()
+{
+    return "root, low, high (notes: \"C3\" = middle C, or 0-127), start, end (0 to 1 or \"25%\"), loop (true/false), loop_start, "
+           "loop_end (0 to 1), crossfade (0 to 0.5 of the loop), attack, decay, release (ms or \"1.5 s\"), sustain (0 to 1), cutoff "
+           "(Hz, \"2 kHz\" or \"open\"), resonance (0 to 1), filter_env (-1 to 1: how far the filter envelope moves the cutoff, up to "
+           "6 octaves), filter_attack, filter_decay, filter_release (ms), filter_sustain (0 to 1), tune (semitones, -48 to 48), fine "
+           "(cents), velocity (0 to 1: how much harder notes play louder), glide (ms or \"off\", in Mono), voices (\"poly\" or \"mono\"), "
+           "level (dB, -24 to +6)";
+}
+
+/** The names describe_track and get use, by control id. */
+String keysToolName (const String& id)
+{
+    static const std::map<String, String> names { { "loopstart", "loop_start" }, { "loopend", "loop_end" }, { "xfade", "crossfade" },
+        { "fenv", "filter_env" }, { "fattack", "filter_attack" }, { "fdecay", "filter_decay" }, { "fsustain", "filter_sustain" },
+        { "frelease", "filter_release" } };
+    auto it = names.find (id);
+    return it != names.end() ? it->second : id;
+}
+
+KeysSampler* keysSamplerOn (Track& t, const var& key, std::shared_ptr<PluginSlot>& slot, String& error)
+{
+    if (! key.isVoid() && key.toString().isNotEmpty())
+    {
+        slot = findPluginOn (t, key, error);
+        if (slot == nullptr)
+            return nullptr;
+        if (auto* k = dynamic_cast<KeysSampler*> (slot->instance.get()))
+            return k;
+        error = slot->getName() + " on " + quoted (t.name) + " isn't a Keys Sampler.";
+        return nullptr;
+    }
+    for (auto& p : t.plugins)
+        if (auto* k = dynamic_cast<KeysSampler*> (p->instance.get()))
+        {
+            slot = p;
+            return k;
+        }
+    error = quoted (t.name) + " has no Keys Sampler. Add one first: edit_session, add_plugin \"Keys Sampler\" (on a MIDI track).";
+    return nullptr;
+}
+} // namespace
+
+var Tools::describeKeysSampler (const KeysSampler& kconst) const
+{
+    namespace keys = devices::keys;
+    auto& k = const_cast<KeysSampler&> (kconst);
+    var o = obj();
+    const auto sample = k.sample();
+    const auto file = k.file();
+    if (file == File())
+        set (o, "sample", var());
+    else
+    {
+        set (o, "sample", file.getFileName());
+        if (sample != nullptr)
+        {
+            set (o, "seconds", rounded (sample->seconds(), 0.001));
+            set (o, "channels", sample->audio.getNumChannels());
+            set (o, "sample_rate", rounded (sample->rate, 1.0));
+        }
+        else
+            set (o, "missing", "the file isn't there (not pulled yet, or moved): it's silent");
+    }
+    const int root = roundToInt (k.control ("root"));
+    set (o, "root", keys::noteName (root) + " (" + String (root) + ")");
+    if (k.rootGuess.note >= 0)
+        set (o, "root_guessed", keys::noteName (k.rootGuess.note) + " (from its pitch)");
+    set (o, "keys", keys::noteName (roundToInt (k.control ("low"))) + " to " + keys::noteName (roundToInt (k.control ("high"))));
+    set (o, "preset", k.getProgramName (k.getCurrentProgram()));
+    var controls = obj();
+    for (auto& c : keys::controlNames())
+        if (auto* param = k.state.getParameter (c))
+            set (controls, keysToolName (c).toRawUTF8(), currentText (*param));
+    set (o, "controls", controls);
+    StringArray presetNames;
+    for (auto& p : k.presets())
+        presetNames.add (p.name);
+    set (o, "presets", presetNames.joinIntoString (", "));
+    set (o, "limits", "a sample up to " + String (roundToInt (keys::kLimits.maxSeconds)) + " seconds or "
+                      + String (keys::kLimits.maxBytes / 1000000) + " MB");
+    return o;
+}
+
+var Tools::keysSampler (const var& args, String& status)
+{
+    namespace keys = devices::keys;
+    auto t = findTrack (args.getProperty ("track", {}));
+    if (t == nullptr)
+        return toolText ("No track called \"" + args.getProperty ("track", {}).toString() + "\". describe_session lists them.", true);
+    const auto action = args.getProperty ("action", {}).toString().trim().toLowerCase();
+
+    String error;
+    std::shared_ptr<PluginSlot> slot;
+    auto* k = keysSamplerOn (*t, args.getProperty ("plugin", {}), slot, error);
+    if (k == nullptr)
+        return toolText (error, true);
+
+    auto finish = [&] (const String& label)
+    {
+        k->edited (label);
+        edit.touched();
+        edit.labelNextStep (label, true);
+        edit.commitUndoStep();
+        status = "AI assistant: " + label;
+    };
+
+    if (action == "get")
+        return toolText (JSON::toString (describeKeysSampler (*k), true, 4));
+
+    if (action == "load_sample")
+    {
+        const auto path = args.getProperty ("path", {}).toString().trim();
+        if (path.isEmpty() || ! File::isAbsolutePath (path))
+            return toolText ("Give \"path\": the sample's full path (WAV, AIFF, FLAC, MP3 or Ogg, up to "
+                             + String (roundToInt (keys::kLimits.maxSeconds)) + " seconds).", true);
+        const File file (path);
+        edit.commitUndoStep();   // what was done before this call stays a step of its own
+        if (auto why = k->loadSample (file); why.isNotEmpty())
+            return toolText ("Nothing was changed. " + why, true);
+        finish ("Keys Sampler: " + file.getFileName());
+        const auto s = k->sample();
+        return toolText (file.getFileName() + " is on the Keys Sampler on " + quoted (t->name) + ": "
+                         + devices::sampler::lengthText (s != nullptr ? s->seconds() : 0.0) + ". " + k->rootGuessText()
+                         + " It was copied into the project's Audio folder, so it saves and shares with the song. Notes from "
+                         + keys::noteName (roundToInt (k->control ("low"))) + " to " + keys::noteName (roundToInt (k->control ("high")))
+                         + " play it. One undo step in Lathe.");
+    }
+
+    if (action == "clear")
+    {
+        if (k->file() == File())
+            return toolText ("The Keys Sampler on " + quoted (t->name) + " has no sample already.");
+        edit.commitUndoStep();
+        const auto name = k->file().getFileName();
+        k->clearSample();
+        finish ("Keys Sampler: cleared the sample");
+        return toolText ("Took " + name + " off the Keys Sampler on " + quoted (t->name) + ". One undo step in Lathe.");
+    }
+
+    if (action == "set")
+    {
+        auto* controls = args.getProperty ("controls", {}).getDynamicObject();
+        const auto presetName = args.getProperty ("preset", {}).toString().trim();
+        if ((controls == nullptr || controls->getProperties().isEmpty()) && presetName.isEmpty())
+            return toolText ("Give \"controls\": an object of control -> value, e.g. {\"root\": \"A2\", \"loop\": true, \"release\": \"1.2 s\"}, "
+                             "or \"preset\". Controls: " + keysControlList() + ".", true);
+        int preset = -1;
+        if (presetName.isNotEmpty())
+        {
+            const auto list = k->presets();
+            StringArray names;
+            for (int i = 0; i < (int) list.size(); ++i)
+            {
+                names.add (list[(size_t) i].name);
+                if (presetName.equalsIgnoreCase (list[(size_t) i].name))
+                    preset = i;
+            }
+            if (preset < 0)
+                return toolText ("Nothing was changed. There's no preset called " + quoted (presetName) + ". They are: "
+                                 + names.joinIntoString (", ") + ".", true);
+        }
+        // Work out every value first, so a mistake in one changes nothing.
+        struct Planned { AudioProcessorParameter* param; float value; String note; };
+        std::vector<Planned> plan;
+        bool guess = false;
+        if (controls != nullptr)
+            for (auto& prop : controls->getProperties())
+            {
+                const auto name = keysControlFrom (prop.name.toString());
+                auto* param = name.isNotEmpty() ? k->state.getParameter (name) : nullptr;
+                if (param == nullptr)
+                    return toolText ("Nothing was changed. " + quoted (prop.name.toString()) + " isn't a Keys Sampler control. They are: "
+                                     + keysControlList() + ".", true);
+                const auto& v = prop.value;
+                const auto text = v.toString().trim().toLowerCase();
+                std::optional<float> value;
+                String why, note;
+                if (name == "root" && text == "guess")
+                {
+                    if (k->sample() == nullptr)
+                        return toolText ("Nothing was changed. There's no sample to guess the root of.", true);
+                    guess = true;
+                    continue;
+                }
+                if (name == "root" || name == "low" || name == "high")
+                {
+                    const int n = v.isString() ? keys::noteFrom (text) : (v.isInt() || v.isInt64() || v.isDouble()) ? roundToInt ((double) v) : -1;
+                    if (n < 0 || n > 127)
+                        return toolText ("Nothing was changed. " + keysToolName (name) + ": " + quoted (v.toString())
+                                         + " isn't a note. Give a name like \"C3\" (middle C), \"F#2\" or \"Bb4\", or a number 0 to 127.", true);
+                    value = param->convertTo0to1 ((float) n);
+                }
+                else if (name == "cutoff" && (text == "open" || text == "off"))
+                    value = 1.0f;
+                else if (name == "glide" && (text == "off" || text == "none"))
+                    value = 0.0f;
+                else
+                    value = parseValue (*param, v, why, note);
+                if (! value.has_value())
+                    return toolText ("Nothing was changed. " + keysToolName (name) + ": " + why, true);
+                plan.push_back ({ param, *value, note });
+            }
+        // The key range can't be upside down.
+        {
+            float lo = k->control ("low"), hi = k->control ("high");
+            for (auto& step : plan)
+            {
+                auto* rp = dynamic_cast<RangedAudioParameter*> (step.param);
+                if (rp != nullptr && rp->paramID == "low")  lo = rp->convertFrom0to1 (step.value);
+                if (rp != nullptr && rp->paramID == "high") hi = rp->convertFrom0to1 (step.value);
+            }
+            if (lo > hi)
+                return toolText ("Nothing was changed. The lowest key (" + keys::noteName (roundToInt (lo)) + ") would be above the highest ("
+                                 + keys::noteName (roundToInt (hi)) + ").", true);
+        }
+        edit.commitUndoStep();
+        StringArray done;
+        if (preset >= 0)
+        {
+            k->Device::setCurrentProgram (preset);   // its settings; the undo step is this call's
+            done.add ("preset: " + k->getProgramName (preset) + " (attack, decay, sustain, release, filter, tune, velocity, glide, voices, level)");
+        }
+        for (auto& step : plan)
+        {
+            auto& p = *step.param;
+            const auto before = currentText (p);
+            const auto target = Edit::parameterTarget (*slot, p);
+            const bool wasAutomated = edit.isAutomated (*t, target);
+            p.setValueNotifyingHost (step.value);   // no gesture: the whole call is one undo step
+            if (wasAutomated)
+                edit.overrideAutomation (*t, target);
+            String line = p.getName (64).trim() + ": " + before + " -> " + currentText (p);
+            if (step.note.isNotEmpty())
+                line << " (" << step.note << ")";
+            if (wasAutomated)
+                line << " (it has an automation lane: that's overridden now, so this value plays)";
+            done.add (line);
+        }
+        if (guess)
+        {
+            const auto before = keys::noteName (roundToInt (k->control ("root")));
+            k->guessRootAgain();
+            done.add ("Root: " + before + " -> " + keys::noteName (roundToInt (k->control ("root"))) + " (" + k->rootGuessText() + ")");
+        }
+        finish ("Keys Sampler: " + (done.size() == 1 ? done[0].upToFirstOccurrenceOf (":", false, false) : String ("controls")));
+        String text = "Changed the Keys Sampler on " + quoted (t->name) + ". One undo step in Lathe.\n";
+        for (auto& line : done)
+            text << "- " << line << "\n";
+        return toolText (text);
+    }
+
+    return toolText ("\"action\" is one of load_sample, clear, set or get.", true);
+}
 
 //==============================================================================
 // The Drum Sequencer: a MIDI clip's drum part as a step grid, one lane per drum (a Drum

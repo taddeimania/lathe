@@ -3,6 +3,24 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.23.0
+
+- **Keys Sampler.** A new instrument that plays one sample across the keyboard: a piano note, a choir "ah",
+  a bass you recorded. Drop a sample on it (or its card, or its track) and play: each note plays the sample
+  repitched from its root note.
+- **It hears the root.** When a sample loads, Lathe listens for its pitch (as the Tuner does) and sets the
+  root note, then says what it heard. Change it with a knob, or right-click a key on its keyboard.
+- **Notes that hold.** Turn on the loop and a held note plays round it until you let go, with a crossfade
+  so the jump doesn't click. Start and end points, a key range, an amp envelope, a filter with its own
+  envelope, tune and fine, velocity, and Poly or Mono with glide. It follows the sustain pedal.
+- Every knob can be automated, and loading a sample, picking a preset or letting go of a knob is an undo
+  step. Seven presets to start from: Init, Keys, Pad, Pluck, Swell, Mono Lead and Mono Bass.
+- The sample is copied into the song's `Audio` folder, so Save As and Lathe Cloud keep it. It takes samples
+  up to 60 seconds or 50 MB; a longer recording belongs on an audio track.
+- **The assistant can use it too:** `keys_sampler` loads a sample, sets any control (the root by name,
+  C3 = middle C), picks a preset and reads it back, and `describe_track` shows it.
+- Songs with a Keys Sampler need Lathe 0.23.0 to push to Lathe Cloud (older Lathes don't have it).
+
 ## New in 0.22.0
 
 - **Favourite plug-ins.** Click the star on a plug-in in the Plug-in Browser (or right-click it > **Add to

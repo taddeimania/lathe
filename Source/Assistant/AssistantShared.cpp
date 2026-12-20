@@ -728,6 +728,33 @@ var toolDefinitions()
                                        "off, or 0 for none: the hats are in group 1)" } }) } },
                                  { "track", "action" }),
                          false));
+        tools.add (tool ("keys_sampler", "Load a sample on a Keys Sampler and set it up",
+                         "Lathe's Keys Sampler (a built-in instrument; add it with edit_session add_plugin \"Keys Sampler\" on a MIDI "
+                         "track) plays one sample across the keyboard: each note is the sample repitched from its root note (the note "
+                         "it plays as recorded), between the lowest and highest keys. It has start and end points, a loop (so held "
+                         "notes sustain) with a crossfade, an amp envelope, a low-pass filter with its own envelope, tune and fine, how "
+                         "much velocity changes the level, glide and Poly or Mono, and an output level. Actions: load_sample (path: a "
+                         "WAV, AIFF, FLAC, MP3 or Ogg file up to 60 seconds or 50 MB; Lathe copies it into the project so it saves and "
+                         "shares with the song, and guesses its root note from its pitch), clear, set (controls, and/or preset: Init, "
+                         "Keys, Pad, Pluck, Swell, Mono Lead or Mono Bass, which set the sound but not the sample, root, keys or loop) "
+                         "and get (the sample, root, keys and every control). Each change is one undo step; every control is also a "
+                         "plug-in parameter, so set_automation works on it. describe_track shows it too.",
+                         schema ({ { "track", prop ("string", "The MIDI track with the Keys Sampler: name or id") },
+                                   { "action", prop ("string", "load_sample, clear, set or get") },
+                                   { "plugin", any ("Which Keys Sampler, if the track has more than one: its name or 1-based position. Default: the first") },
+                                   { "path", prop ("string", "load_sample: the sample's full path") },
+                                   { "preset", prop ("string", "set: a preset to start from (Init, Keys, Pad, Pluck, Swell, Mono Lead, Mono Bass)") },
+                                   { "controls", object ({ { "type", "object" }, { "description",
+                                       "set: control -> value, in its own units. root, low, high: notes by name, C3 = middle C (\"A2\", "
+                                       "\"F#4\") or number 0-127; root \"guess\" guesses it again from the sample's pitch. start, end, "
+                                       "loop_start, loop_end: where in the sample, 0 to 1 or \"25%\". loop: true/false. crossfade: 0 to 0.5 "
+                                       "of the loop. attack, decay, release: ms or \"1.5 s\". sustain: 0 to 1. cutoff: Hz, \"2 kHz\" or "
+                                       "\"open\". resonance: 0 to 1. filter_env: -1 to 1 (how far the filter envelope moves the cutoff, up "
+                                       "to six octaves down or up). filter_attack, filter_decay, filter_release: ms. filter_sustain: 0 to 1. "
+                                       "tune: semitones, -48 to 48. fine: cents, -100 to 100. velocity: 0 to 1 (0: every note at the same "
+                                       "level). glide: ms or \"off\" (Mono only). voices: \"poly\" or \"mono\". level: dB, -24 to +6." } }) } },
+                                 { "track", "action" }),
+                         false));
         tools.add (tool ("drum_pattern", "Read and write a drum part as steps",
                          "A MIDI clip's drum part as a step grid, as Lathe's Drum Sequencer shows it: one lane per drum, one character "
                          "per step (. rest, x hit at velocity 100, X accent 120, o ghost 45, 1-9 velocity 14 to 127). On a track whose "
