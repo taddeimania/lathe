@@ -36,6 +36,89 @@ struct MidiEvent
 
 enum class ClipKind { audio, midi };
 
+//==============================================================================
+// The Session view (docs/session.md): a grid of clips to launch live. Columns are the tracks,
+// rows are scenes. A track's session clips (Track::slots) are separate from its arrangement
+// clips; while one plays, the track's arrangement clips are silent until Back to Arrangement.
+
+/** When a launch lands: on the song's setting (Edit::launchQuantize), or right away, or on the
+    next 1/16, 1/8, 1/4, 1/2 note, or the next 1, 2, 4 or 8 bars (counted from the song's start). */
+enum class LaunchQuantize { song = -1, none = 0, sixteenth, eighth, quarter, half, bar, bars2, bars4, bars8 };
+
+/** What a session clip does when its "after" time is up (always on its own track). */
+enum class FollowAction
+{
+    none,       // keep playing (looping, or stop at its end if it doesn't loop)
+    stop,
+    again,      // play it again from the start
+    next,       // the next filled slot down (empty ones are skipped; wraps round)
+    previous,   // the next filled slot up (wraps round)
+    first,      // the first filled slot
+    last,       // the last filled slot
+    clip        // the slot in row `target` (1-based); the track stops if that slot is empty
+};
+
+/** How a session clip launches and what it does next. Arrangement clips carry it too (unused),
+    so a clip dragged between the views keeps it. Saved only when it differs from the default. */
+struct ClipLaunch
+{
+    LaunchQuantize quantize = LaunchQuantize::song;
+    bool loop = true;
+    /** How long the clip plays before its follow action, in beats; 0 = its own length (so
+        "after it has played once"). */
+    double followAfter = 0.0;
+    FollowAction actionA = FollowAction::none, actionB = FollowAction::none;
+    /** How likely A is, 0..100; the rest of the time B happens. */
+    int chanceA = 100;
+    /** For FollowAction::clip: the row (1-based) each action jumps to. */
+    int targetA = 1, targetB = 1;
+    /** Its own colour in the grid; transparent (the default) = the track's. */
+    Colour colour;
+
+    bool hasFollow() const noexcept   { return actionA != FollowAction::none || (actionB != FollowAction::none && chanceA < 100); }
+    bool isDefault() const noexcept   { return *this == ClipLaunch(); }
+    bool operator== (const ClipLaunch& o) const noexcept
+    {
+        return quantize == o.quantize && loop == o.loop && exactlyEqual (followAfter, o.followAfter) && actionA == o.actionA
+            && actionB == o.actionB && chanceA == o.chanceA && targetA == o.targetA && targetB == o.targetB && colour == o.colour;
+    }
+    bool operator!= (const ClipLaunch& o) const noexcept   { return ! (*this == o); }
+};
+
+/** A row of the session grid. */
+struct Scene
+{
+    /** A permanent tag ("s-" and 16 hex digits): slots point at it, so they stay in their row
+        when rows move, and Lathe Cloud merges by it. */
+    String uid;
+    /** May be empty: the grid shows the row number. */
+    String name;
+    /** Properties from the file that this Lathe doesn't know, written back as they were. */
+    NamedValueSet extras;
+
+    static String newUid()
+    {
+        return "s-" + String::toHexString (Random::getSystemRandom().nextInt64()).paddedLeft ('0', 16).getLastCharacters (16);
+    }
+    bool operator== (const Scene& o) const noexcept   { return uid == o.uid && name == o.name && extras == o.extras; }
+};
+
+namespace session
+{
+    /** "song", "none", "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars", "8 bars". */
+    String quantizeName (LaunchQuantize);
+    /** The other way (also "1", "bar", "2", "off"...); nothing if it isn't one. */
+    std::optional<LaunchQuantize> parseQuantize (const String&);
+    /** The quantize's length in beats (0: none). `song` isn't a length: give the song's setting. */
+    double quantizeBeats (LaunchQuantize, double beatsPerBar);
+    /** "none", "stop", "again", "next", "previous", "first", "last", "clip". */
+    String actionName (FollowAction);
+    std::optional<FollowAction> parseAction (const String&);
+    /** A plain sentence for a clip's launch settings: "After 4 bars, play the next clip (75%) or
+        play this one again (25%)." `lengthBeats`: the clip's own length. */
+    String describeFollow (const ClipLaunch&, double lengthBeats, double beatsPerBar);
+}
+
 struct Clip
 {
     int id = 0;
@@ -97,6 +180,9 @@ struct Clip
         a 16-step kick. The notes are all there as usual; this is what the sequencer keeps in step
         when the lane is edited. */
     std::map<int, double> laneLoops;
+
+    /** Session view: how it launches (ClipLaunch). Arrangement clips keep it but don't use it. */
+    ClipLaunch launch;
 
     double end() const noexcept { return start + length; }
 };
@@ -275,6 +361,10 @@ struct Track
     std::vector<std::shared_ptr<Send>> sends;
     std::vector<std::shared_ptr<PluginSlot>> plugins;
     std::vector<Clip> clips;
+    /** Session view: the track's session clips, by scene tag (Scene::uid); a missing entry is an
+        empty slot. Separate from `clips`; a slot clip's `start` is unused (always 0). Audio and
+        MIDI tracks only. */
+    std::map<String, Clip> slots;
     ChannelEq eq;                 // among the plug-ins (eqPosition), before the fader
     /** Where the channel EQ sits: after this many plug-ins. -1, the default (and every song from
         before the EQ could move): after all of them, and it stays last when plug-ins are added at
@@ -363,6 +453,47 @@ public:
     std::vector<std::shared_ptr<TrackGroup>> groups;
     std::vector<std::shared_ptr<CueMix>> cues;      // monitor mixes
     std::atomic<bool> clickInMain { true };         // metronome in the main outputs
+
+    // --- the Session view (docs/session.md)
+    /** The rows of the session grid, in order. Empty in a song that has never used the session
+        (ensureScenes makes the first 8), so such a song saves as it always did. */
+    std::vector<Scene> scenes;
+    /** When launches land, unless a clip has its own setting (never `song`). Default: 1 bar. */
+    LaunchQuantize launchQuantize = LaunchQuantize::bar;
+    static constexpr int kDefaultScenes = 8, kMaxScenes = 256;
+    /** Makes the 8 empty scenes a new song starts with, if there are none yet. No undo step. */
+    void ensureScenes();
+    /** A scene's row (0-based), or -1. */
+    int sceneIndex (const String& uid) const;
+    /** The clip in a slot (track, row), or null for an empty slot or a row that isn't there. */
+    Clip* slotClip (Track&, int row);
+    const Clip* slotClip (const Track&, int row) const;
+    /** Puts a clip in a slot (a copy, with a new id, start 0), replacing what was there. False
+        for a return or the master, a row that isn't there, or a clip of the wrong kind. Call
+        changed() after. */
+    bool setSlotClip (Track&, int row, Clip);
+    /** Empties a slot. Returns whether there was a clip. Call changed() after. */
+    bool clearSlot (Track&, int row);
+    /** Adds an empty scene at row `at` (-1: the end). Returns its row, or -1 at kMaxScenes. */
+    int addScene (int at = -1, const String& name = {});
+    /** Removes a scene and every clip in its row. */
+    bool removeScene (int row);
+    /** Moves a scene (with its clips: they go by its tag) to row `to`. */
+    bool moveScene (int row, int to);
+    /** A copy of a scene and its clips, just below it. Returns the new row, or -1. */
+    int duplicateScene (int row);
+    /** "Chorus", or "Scene 3" for a scene with no name. */
+    String sceneName (int row) const;
+    /** Does any track have a session clip? */
+    bool hasSessionClips() const;
+    /** Is there anything of the session to save (clips, named or added scenes, the quantize)? */
+    bool hasSession() const;
+    /** Copies an arrangement clip into a slot (keeping its launch settings). Returns the slot
+        clip's id, or -1. Call changed() after. */
+    int copyClipToSlot (Track&, int clipId, int row);
+    /** Copies a slot's clip onto the arrangement at `beat`, clearing what's under it there.
+        Returns the new clip's id, or -1. Call changed() after. */
+    int copySlotToArrangement (Track&, int row, double beat);
 
     // --- where the project lives
     File projectFile;   // empty until saved
@@ -548,6 +679,9 @@ public:
     /** ...and one with a Keys Sampler (older Lathes don't have it, so they'd save it without its
         sample and play nothing). */
     static constexpr const char* kKeysSamplerAppVersion = "0.23.0";
+    /** ...and one with a session (scenes or session clips): older Lathes keep them (unknown
+        properties are written back) but can't play them, and wouldn't share their audio. */
+    static constexpr const char* kSessionAppVersion = "0.24.0";
 
     // --- clip editing helpers (all positions in beats)
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */
@@ -577,7 +711,8 @@ public:
     NamedValueSet extras;
 
     // --- undo
-    // Covers tracks, returns, groups, cue mixes, routing, sends, automation lanes, plug-ins (added, removed,
+    // Covers tracks, returns, groups, cue mixes, routing, sends, automation lanes, session clips, scenes and
+    // the launch quantize (launching and stopping aren't steps), plug-ins (added, removed,
     // moved, bypassed), names, colours, tempo, time signature, key changes, clips and notes, and the mix
     // controls: faders, pans, send levels and the channel EQ (a drag is one step). Not
     // plug-in settings, cue mix levels, mute/solo/arm, the loop or the playhead: those keep
@@ -632,7 +767,8 @@ public:
     // --- files
     // (PluginFactory, which makes plug-in slots from saved state, is declared with the tracks above.)
 
-    /** Serialises the project. Templates leave out clips and the playhead. */
+    /** Serialises the project. Templates leave out arrangement clips and the playhead (they keep
+        session clips and scenes). */
     var toVar (bool asTemplate) const;
     /** Loads from a parsed project file. baseDir resolves relative audio paths. */
     Result loadFrom (const var& data, const File& baseDir, const PluginFactory& makePlugin);

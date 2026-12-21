@@ -148,6 +148,9 @@ void collectIds (const var& p, std::set<int>& out)
                 if (auto* clips = t["clips"].getArray())
                     for (auto& c : *clips)
                         out.insert ((int) c["id"]);
+                if (auto* slots = t["slots"].getArray())
+                    for (auto& sl : *slots)
+                        out.insert ((int) sl["clip"]["id"]);
             }
     for (auto* key : { "groups", "cues" })
         if (auto* a = p[key].getArray())
@@ -192,6 +195,9 @@ var renumberYours (const var& base, const var& yours, const var& theirs)
         if (auto* clips = c["clips"].getArray())
             for (auto& clip : *clips)
                 fix (clip, "id");
+        if (auto* slots = c["slots"].getArray())
+            for (auto& sl : *slots)
+                fix (sl["clip"], "id");
     };
     for (auto* key : { "tracks", "returns" })
         if (auto* a = out[key].getArray())
@@ -305,6 +311,11 @@ public:
             return r;
 
         mergeSongSettings (*out);
+        // The Session view's scenes, one at a time by uid (a slot goes by its scene's uid too).
+        mergeByKey (*out, "scenes", base["scenes"], yours["scenes"], theirs["scenes"],
+                    [] (const var& sc) { return sc["uid"].toString(); },
+                    [] (const var& sc) { return sc["name"].toString().isNotEmpty() ? "Scene \"" + sc["name"].toString() + "\"" : String ("A scene"); },
+                    [] (var& p) { return p.getDynamicObject(); });
         mergeChannels (*out, "tracks");
         mergeChannels (*out, "returns");
         mergeMaster (*out);
@@ -325,7 +336,7 @@ private:
     // --- tempo, time signature, loop...
     void mergeSongSettings (DynamicObject& out)
     {
-        static const StringArray lists { "tracks", "returns", "master", "groups", "cues", "notes", "insertMarker" };
+        static const StringArray lists { "tracks", "returns", "master", "groups", "cues", "notes", "insertMarker", "scenes" };
         StringArray keys;
         for (auto* v : { &base, &yours, &theirs })
             if (auto* o = v->getDynamicObject())
@@ -342,7 +353,8 @@ private:
             else if (side == Side::conflict)
             {
                 const auto mine = copyOf (yours[k]);
-                conflict (key == "timeSignature" ? String ("Time signature") : key == "tempo" ? String ("Tempo") : key == "keys" ? String ("Key changes") : key,
+                conflict (key == "timeSignature" ? String ("Time signature") : key == "tempo" ? String ("Tempo") : key == "keys" ? String ("Key changes")
+                                                : key == "launchQuantize" ? String ("Launch quantize") : key,
                           songWords (base, yours, key), songWords (base, theirs, key),
                           [k, mine] (var& p) { setOrRemove (p.getDynamicObject(), k, mine); });
             }
@@ -367,6 +379,14 @@ private:
             if (key == "clips")
             {
                 mergeClips (out, b[k], y[k], t[k], label, locate);
+                continue;
+            }
+            if (key == "slots")
+            {
+                mergeByKey (out, k, b[k], y[k], t[k],
+                            [] (const var& sl) { return sl["scene"].toString(); },
+                            [label] (const var& sl) { return label + ": session clip \"" + sl["clip"]["name"].toString() + "\""; },
+                            locate);
                 continue;
             }
             if (key == "automation")
@@ -548,6 +568,125 @@ private:
                           [clipsOf, id, mine] (var& p) { if (auto* l = clipsOf (p)) l->set (indexOfId (*l, id), mine); });
             }
         }
+    }
+
+    /** A list of objects that go by a string key (scenes by uid, slots by their scene's uid), each
+        as a whole: changed on one side takes that side's; changed differently on both, you choose.
+        Theirs' order, with what you added where you put it. */
+    void mergeByKey (DynamicObject& container, const Identifier& key, const var& bl, const var& yl, const var& tl,
+                     std::function<String (const var&)> keyOf, std::function<String (const var&)> label, Locate locate)
+    {
+        if (! bl.isArray() && ! yl.isArray() && ! tl.isArray())
+            return;
+        auto find = [&keyOf] (const var& list, const String& k) -> var
+        {
+            if (auto* a = list.getArray())
+                for (auto& x : *a)
+                    if (keyOf (x) == k)
+                        return x;
+            return {};
+        };
+        auto indexIn = [keyOf] (const Array<var>& list, const String& k)   // a copy: conflicts call it later
+        {
+            for (int i = 0; i < list.size(); ++i)
+                if (keyOf (list[i]) == k)
+                    return i;
+            return -1;
+        };
+        StringArray yourOrder;
+        if (auto* a = yl.getArray())
+            for (auto& x : *a)
+                yourOrder.add (keyOf (x));
+        // Puts an item after the nearest one before it in your order that's in the list.
+        auto insert = [indexIn, yourOrder] (Array<var>& list, const var& item, const String& k)
+        {
+            for (int i = yourOrder.indexOf (k); --i >= 0;)
+                if (const int at = indexIn (list, yourOrder[i]); at >= 0)
+                {
+                    list.insert (at + 1, item);
+                    return;
+                }
+            list.insert (yourOrder.indexOf (k) < 0 ? list.size() : 0, item);
+        };
+        StringArray keys;
+        for (auto* v : { &bl, &yl, &tl })
+            if (auto* a = v->getArray())
+                for (auto& x : *a)
+                    keys.addIfNotAlreadyThere (keyOf (x));
+
+        auto* list = listIn (&container, key);
+        auto listOf = [locate, key] (var& p) { return listIn (locate (p), key); };
+        for (auto& k : keys)
+        {
+            const auto b = find (bl, k), y = find (yl, k), t = find (tl, k);
+            if (! b.isObject())
+            {
+                if (y.isObject() && ! t.isObject())
+                    insert (*list, copyOf (y), k);   // one you added
+                else if (y.isObject() && t.isObject() && ! same (y, t))
+                {
+                    const auto mine = copyOf (y);
+                    conflict (label (t), "added one", "added one too",
+                              [listOf, indexIn, k, mine] (var& p) { if (auto* l = listOf (p)) if (const int i = indexIn (*l, k); i >= 0) l->set (i, mine); });
+                }
+                continue;
+            }
+            if (! y.isObject() && ! t.isObject())
+                continue;
+            if (! y.isObject())   // you removed it
+            {
+                if (same (t, b))
+                    list->remove (indexIn (*list, k));
+                else
+                    conflict (label (t), "removed it", "changed it",
+                              [listOf, indexIn, k] (var& p) { if (auto* l = listOf (p)) if (const int i = indexIn (*l, k); i >= 0) l->remove (i); });
+                continue;
+            }
+            if (! t.isObject())   // they removed it
+            {
+                if (! same (y, b))
+                {
+                    const auto mine = copyOf (y);
+                    conflict (label (y), "changed it", "removed it",
+                              [listOf, insert, k, mine] (var& p) { if (auto* l = listOf (p)) insert (*l, mine, k); });
+                }
+                continue;
+            }
+            const auto side = pick (b, y, t);
+            if (side == Side::yours)
+                list->set (indexIn (*list, k), copyOf (y));
+            else if (side == Side::conflict)
+            {
+                const auto mine = copyOf (y);
+                conflict (label (t), "changed it", "changed it too",
+                          [listOf, indexIn, k, mine] (var& p) { if (auto* l = listOf (p)) if (const int i = indexIn (*l, k); i >= 0) l->set (i, mine); });
+            }
+        }
+
+        // If you reordered them and they didn't, your order wins.
+        StringArray baseOrder, theirOrder, now;
+        if (auto* a = bl.getArray()) for (auto& x : *a) baseOrder.add (keyOf (x));
+        if (auto* a = tl.getArray()) for (auto& x : *a) theirOrder.add (keyOf (x));
+        auto reordered = [] (const StringArray& before, const StringArray& after)
+        {
+            StringArray x, y;
+            for (auto& k : before) if (after.contains (k)) x.add (k);
+            for (auto& k : after)  if (before.contains (k)) y.add (k);
+            return x != y;
+        };
+        if (reordered (baseOrder, yourOrder) && ! reordered (baseOrder, theirOrder))
+        {
+            Array<var> sorted;
+            for (auto& k : yourOrder)
+                if (const int i = indexIn (*list, k); i >= 0)
+                    sorted.add (list->getReference (i));
+            for (auto& item : *list)
+                if (indexIn (sorted, keyOf (item)) < 0)
+                    sorted.add (item);
+            *list = sorted;
+        }
+        if (list->isEmpty())
+            container.removeProperty (key);
     }
 
     // --- tracks and returns

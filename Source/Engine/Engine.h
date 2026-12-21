@@ -13,6 +13,7 @@ struct AutomationSet;
 struct RecordSession;
 struct RecordTake;
 struct MidiTake;
+struct SlotTake;
 
 /** Tempo and position for plug-ins (tempo-synced delays, arpeggiators, ...). */
 struct HostPlayHead : public AudioPlayHead
@@ -85,6 +86,50 @@ public:
     double getAutoStopBeats() const;
     /** Loop passes left (this one included) before playback stops at the loop end; 0 = no limit. */
     int getLoopPassesLeft() const noexcept  { return loopPassesLeft.load(); }
+
+    // --- the Session view (docs/session.md): launching session clips
+    // Any thread (the UI, a control surface's MIDI, the assistant): each call puts a command on a
+    // lock-free queue that the audio thread takes at the start of its next block, and works out
+    // the exact sample from the song's bar grid. Launching while stopped starts the transport
+    // from the insert marker (as Play does) with the clip right away. Not undo steps.
+    /** Launches the clip in a slot (row 0-based) at its quantize point; launching a playing clip
+        starts it again there. An empty slot stops the track, or on an armed track records into
+        it (launching it again stops the recording at the next quantize point, and the take loops
+        from there). Recording needs the take file opened on the message thread: from another
+        thread, an empty slot is handed to the message thread. */
+    void launchSlot (int trackId, int row);
+    /** Launches every track's clip in the row; tracks with an empty slot there stop. */
+    void launchScene (int row);
+    /** Stops the track's session clip at the next quantize point (the song's). Its arrangement
+        stays silent until Back to Arrangement. */
+    void stopTrackClips (int trackId);
+    /** Stops every track's session clip at the next quantize point. */
+    void stopAllClips();
+    /** Right away: every track stops its session clip and plays its arrangement again. */
+    void backToArrangement();
+
+    /** What a track is doing in the session, for the UI and control surfaces' lights. Any
+        thread, lock-free (the audio thread writes it every block). Rows are 0-based. */
+    struct SessionStatus
+    {
+        int playing = -1;            // the row playing, or -1
+        int queued = -1;             // the row that launches at the next quantize point, or -1
+        bool stopQueued = false;     // ...or the track stops there
+        int recording = -1;          // the row being recorded into, or -1
+        bool recordQueued = false;   // queued is a recording that hasn't started yet
+        bool overriding = false;     // the arrangement is silent (until Back to Arrangement)
+        double beats = 0.0;          // how far into the current pass, in beats
+    };
+    SessionStatus getSessionStatus (int trackId) const;
+    /** Is any track playing the session, or kept off its arrangement? (Back to Arrangement lit.) */
+    bool isSessionActive() const;
+    /** The seed for follow actions' chance, from the next rebuild: 0 (the usual) rolls
+        differently every time; tests set one to get the same rolls. */
+    std::atomic<int64> followSeed { 0 };
+    /** Puts finished slot recordings into the song (one undo step each). Message thread; the
+        engine's timer calls it, tests call it themselves. Returns how many it added. */
+    int finishSlotRecordings();
+    static constexpr int kMaxSessionTracks = 256;
 
     // --- multi-core (docs/multicore.md)
     /** How many threads render tracks: 1 = only the audio thread (the old engine), 0 = auto
@@ -260,6 +305,7 @@ private:
     std::unique_ptr<RenderGraph> buildGraph();
     std::unique_ptr<AutomationSet> compileAutomation (Edit&, double sampleRate);
     void installGraph (std::unique_ptr<RenderGraph>);
+    void handOnSession (RenderGraph* from, RenderGraph* to);
     MidiOutput* getMidiOutput (const String& name);
     void startRecording();
     void finishRecording();
@@ -293,6 +339,17 @@ private:
     /** Adds the track's sends of one kind (pre- or post-fader) into their returns. */
     void mixSends (RenderGraph&, RenderTrack&, int len, bool pre, double at);
     void renderClips (RenderGraph&, RenderTrack&, int64 pos, int len);
+    // the session (audio thread): advanceSession works out, once per chunk and in order, what
+    // each track plays when (RenderTrack's segments); the tracks then render from them in parallel.
+    struct SessionCommand { int type = 0, trackId = -1, row = -1; SlotTake* take = nullptr; };
+    void pushSessionCommand (const SessionCommand&);
+    void advanceSession (RenderGraph&, int64 pos, int len, bool rolling);
+    void applySessionCommand (RenderGraph&, const SessionCommand&, int64 pos, bool immediate);
+    void arrangementAudio (RenderGraph&, RenderTrack&, int64 pos, int len);
+    void arrangementMidi (RenderTrack&, int64 pos, int len);
+    void sessionAudio (RenderTrack&, int len);
+    void sessionMidi (RenderTrack&, int len);
+    std::unique_ptr<SlotTake> makeSlotTake (Track&, int row);
     void renderMetronome (RenderGraph&, int64 pos, int len);   // into RenderGraph::click
     static void addToOutput (const AudioBuffer<float>&, int len, int offset, int channel, bool stereo, float* const* outDev, int numOut);
 
@@ -334,6 +391,20 @@ private:
     std::array<PreviewEvent, 256> previewQueue;
     std::array<PreviewEvent, 64> previewBlock;
     int previewCount = 0;
+
+    // the session's commands: any thread pushes (producers take the spin lock among themselves),
+    // the audio thread takes them into `sessionPending` at the start of each block
+    AbstractFifo sessionFifo { 256 };
+    std::array<SessionCommand, 256> sessionQueue;
+    SpinLock sessionPushLock;
+    std::array<SessionCommand, 256> sessionPending;   // audio thread
+    int sessionPendingCount = 0;
+    int64 sessionClock = 0;          // audio thread: samples the transport has rolled (session time)
+    bool sessionWasRolling = false;
+    struct SessionCell;
+    std::unique_ptr<SessionCell[]> sessionCells;      // kMaxSessionTracks, by the graph's track order
+    std::vector<std::unique_ptr<SlotTake>> slotTakes;  // message thread owns; the audio thread uses them
+    int timerTicks = 0;
 
     // measuring: the message thread sets it up and reads it; the audio thread records
     std::atomic<bool> measuring { false };

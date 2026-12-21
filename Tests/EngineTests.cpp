@@ -43,6 +43,7 @@
 #include "Engine/Bounce.h"
 #include "Compare/Compare.h"
 #include <thread>
+#include <bitset>
 #include "Host/RemotePlugin.h"
 #if ! JUCE_WINDOWS
  #include <sys/stat.h>
@@ -3040,6 +3041,1085 @@ void keysSamplerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props,
             check (assistant::SessionWatch::changesSong ("keys_sampler"), "and counts as changing the song");
         }
         hooks = {};
+    }
+}
+
+//==============================================================================
+// The Session view, part 1 (PLAN-session-view.md): scenes and slots in the model, launching and
+// follow actions in the engine, recording into a slot, saving, undo, Lathe Cloud and the
+// assistant's session tool.
+
+/** A "synth" that logs the notes it gets, by song sample, and sounds the notes it holds as a
+    level (so a render shows them too). */
+class NoteLog : public NoteEater
+{
+public:
+    struct Event { int64 at; int pitch; bool on; };
+
+    void processBlock (AudioBuffer<float>& b, MidiBuffer& midi) override
+    {
+        auto* head = getPlayHead();
+        const auto pos = head != nullptr ? head->getPosition() : Optional<AudioPlayHead::PositionInfo>();
+        const int64 start = pos.hasValue() && pos->getTimeInSamples().hasValue() ? *pos->getTimeInSamples() : -1;
+        int at = 0;
+        auto fill = [&] (int to)
+        {
+            float level = 0.0f;
+            for (int p = 0; p < 128; ++p)
+                if (held[(size_t) p])
+                    level += (float) p * 0.001f;
+            for (int ch = 0; ch < b.getNumChannels(); ++ch)
+                for (int i = at; i < to; ++i)
+                    b.setSample (ch, i, level);
+            at = jmax (at, to);
+        };
+        for (const auto m : midi)
+        {
+            const auto msg = m.getMessage();
+            fill (m.samplePosition);
+            if (msg.isNoteOn())
+            {
+                held.set ((size_t) msg.getNoteNumber());
+                events.push_back ({ start + m.samplePosition, msg.getNoteNumber(), true });
+            }
+            else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+                held.reset();
+            else if (msg.isNoteOff())
+            {
+                held.reset ((size_t) msg.getNoteNumber());
+                events.push_back ({ start + m.samplePosition, msg.getNoteNumber(), false });
+            }
+        }
+        fill (b.getNumSamples());
+        midi.clear();
+    }
+
+    /** (sample, pitch) of every note-on, or of every note-off. */
+    std::vector<std::pair<int64, int>> list (bool on, int pitch = -1) const
+    {
+        std::vector<std::pair<int64, int>> out;
+        for (auto& e : events)
+            if (e.on == on && (pitch < 0 || e.pitch == pitch))
+                out.push_back ({ e.at, e.pitch });
+        return out;
+    }
+
+    std::vector<Event> events;
+    std::bitset<128> held;
+};
+
+String eventsText (const std::vector<std::pair<int64, int>>& v, size_t most = 8)
+{
+    StringArray s;
+    for (size_t i = 0; i < v.size() && i < most; ++i)
+        s.add (String (v[i].second) + "@" + String (v[i].first));
+    return s.joinIntoString (" ") + (v.size() > most ? " ..." : "");
+}
+
+void sessionTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    std::cout << "Session view" << std::endl;
+    const auto noPlugins = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+    const double spb = 24000.0;   // 120 BPM at 48 kHz
+    const int64 bar = 96000;
+
+    auto newEdit = [] (Edit& e)
+    {
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;
+        e.ensureScenes();
+    };
+    auto addLog = [] (Track& t) -> NoteLog*
+    {
+        auto p = std::make_unique<NoteLog>();
+        auto* raw = p.get();
+        auto slot = makeTestSlot (std::move (p), "Log");
+        slot->description.isInstrument = true;
+        t.plugins.push_back (slot);
+        return raw;
+    };
+    auto midiClip = [] (double beats, std::vector<Note> notes, const String& name = "Clip")
+    {
+        Clip c;
+        c.kind = ClipKind::midi;
+        c.name = name;
+        c.length = beats;
+        c.notes = std::move (notes);
+        return c;
+    };
+    auto audioClip = [] (const File& f, double beats)
+    {
+        Clip c;
+        c.kind = ClipKind::audio;
+        c.file = f;
+        c.name = f.getFileNameWithoutExtension();
+        c.length = beats;
+        return c;
+    };
+    auto clearLogs = [] (Edit& e)
+    {
+        for (auto& t : e.tracks)
+            for (auto& p : t->plugins)
+                if (auto* l = dynamic_cast<NoteLog*> (p->instance.get()))
+                {
+                    l->events.clear();
+                    l->held.reset();
+                }
+    };
+
+    /** Like renderLive, with a follow-action seed, optional input (a function of the song
+        sample) and `each` before every block (launches, rebuilds). */
+    auto run = [&] (Edit& e, int block, int64 total, const std::function<void (Engine&, int64)>& each = {}, int threads = 1,
+                    int64 seed = 1, const std::function<float (int64)>& input = {}) -> Played
+    {
+        clearLogs (e);
+        Engine eng (host, pool, props);
+        eng.followSeed = seed;
+        eng.setProcessingThreads (threads);
+        eng.setAlwaysShareWork (threads != 1);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, block);
+        eng.audioDeviceAboutToStart (&dev);
+        for (auto& t : e.allTracks())
+            for (auto& p : t->plugins)
+                eng.prepareSlot (*p);
+        eng.rebuild();
+        for (auto& t : e.allTracks())
+            t->rtGainValid = false;
+        e.insertMarker = 0.0;
+        eng.play();
+        Played out;
+        AudioBuffer<float> outs (2, block), ins (2, block);
+        for (int64 done = 0; done < total; done += block)
+        {
+            if (each)
+                each (eng, done);
+            ins.clear();
+            if (input)
+                for (int i = 0; i < block; ++i)
+                    ins.setSample (0, i, input (done + i));
+            eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, block, {});
+            out.l.insert (out.l.end(), outs.getReadPointer (0), outs.getReadPointer (0) + block);
+            out.r.insert (out.r.end(), outs.getReadPointer (1), outs.getReadPointer (1) + block);
+        }
+        out.l.resize ((size_t) total);
+        out.r.resize ((size_t) total);
+        // What the last block played past `total` isn't part of the run.
+        for (auto& t : e.tracks)
+            for (auto& p : t->plugins)
+                if (auto* l = dynamic_cast<NoteLog*> (p->instance.get()))
+                    l->events.erase (std::remove_if (l->events.begin(), l->events.end(), [total] (const NoteLog::Event& ev) { return ev.at >= total; }),
+                                     l->events.end());
+        eng.stop();
+        eng.audioDeviceStopped();
+        eng.finishSlotRecordings();
+        eng.setEdit (nullptr);
+        return out;
+    };
+
+    //==========================================================================
+    // The model: scenes and slots.
+    {
+        Edit e;
+        check (e.scenes.empty() && ! e.hasSession(), "a new song has no scenes until the session is used");
+        e.ensureScenes();
+        check ((int) e.scenes.size() == Edit::kDefaultScenes && e.scenes[0].uid.startsWith ("s-") && e.scenes[0].uid != e.scenes[1].uid,
+               "the session starts with 8 scenes, each with its own tag");
+        check (! e.hasSession() && ! e.toVar (false).hasProperty ("scenes"), "8 empty scenes aren't saved: the song saves as it always did");
+        check (e.sceneName (2) == "Scene 3", "a scene with no name is called by its number");
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto vox = e.addTrack (TrackKind::audio, "Vox");
+        check (e.setSlotClip (*keys, 0, midiClip (4.0, { { 60, 0.0, 1.0, 0.8f } })) && e.slotClip (*keys, 0) != nullptr,
+               "a MIDI clip goes in a MIDI track's slot");
+        check (e.slotClip (*keys, 0)->start == 0.0 && e.slotClip (*keys, 0)->id > 0, "a slot clip has its own id and starts at 0");
+        check (! e.setSlotClip (*vox, 0, midiClip (4.0, {})) && e.slotClip (*vox, 0) == nullptr, "...but not in an audio track's");
+        check (! e.setSlotClip (*e.master, 0, midiClip (4.0, {})) && ! e.setSlotClip (*keys, 8, midiClip (4.0, {})),
+               "nor on the master, nor in a row that isn't there");
+        check (e.hasSessionClips() && e.hasSession(), "a song with a session clip has a session to save");
+
+        const auto rowUid = e.scenes[0].uid;
+        check (e.addScene (0, "Intro") == 0 && e.scenes.size() == 9 && e.slotClip (*keys, 1) != nullptr && e.sceneIndex (rowUid) == 1,
+               "a scene added above moves the clip down with its scene");
+        check (e.moveScene (1, 4) && e.slotClip (*keys, 4) != nullptr && e.slotClip (*keys, 1) == nullptr, "moving a scene takes its clips along");
+        const int copyRow = e.duplicateScene (4);
+        check (copyRow == 5 && e.slotClip (*keys, 5) != nullptr && e.slotClip (*keys, 5)->id != e.slotClip (*keys, 4)->id,
+               "duplicating a scene copies its clips, with new ids");
+        check (e.removeScene (5) && e.scenes.size() == 9 && keys->slots.size() == 1, "removing a scene removes its clips");
+        while (e.addScene() >= 0) {}
+        check ((int) e.scenes.size() == Edit::kMaxScenes, "a song can have up to 256 scenes");
+        while (e.scenes.size() > 9)
+            e.removeScene ((int) e.scenes.size() - 1);
+
+        Clip arr = midiClip (8.0, { { 62, 1.0, 1.0, 0.5f } });
+        arr.id = e.newId();
+        arr.start = 16.0;
+        keys->clips.push_back (arr);
+        const int copied = e.copyClipToSlot (*keys, arr.id, 2);
+        check (copied > 0 && e.slotClip (*keys, 2)->start == 0.0 && e.slotClip (*keys, 2)->notes.size() == 1, "an arrangement clip copies into a slot");
+        const int placed = e.copySlotToArrangement (*keys, 4, 32.0);
+        check (placed > 0 && std::any_of (keys->clips.begin(), keys->clips.end(), [&] (const Clip& c) { return c.id == placed && c.start == 32.0; }),
+               "a slot's clip copies onto the arrangement");
+
+        ClipLaunch l;
+        check (session::describeFollow (l, 4.0, 4.0).contains ("Loops"), "a plain clip loops: " + session::describeFollow (l, 4.0, 4.0));
+        l.actionA = FollowAction::next;
+        l.actionB = FollowAction::again;
+        l.chanceA = 75;
+        l.followAfter = 8.0;
+        check (session::describeFollow (l, 4.0, 4.0) == "After 2 bars, play the next clip (75%) or play this one again (25%).",
+               "follow actions read as a plain sentence: " + session::describeFollow (l, 4.0, 4.0));
+        check (session::parseQuantize ("1/4") == LaunchQuantize::quarter && session::parseQuantize ("2 bars") == LaunchQuantize::bars2
+                   && ! session::parseQuantize ("soon").has_value() && session::quantizeBeats (LaunchQuantize::bar, 3.0) == 3.0,
+               "launch quantize names and lengths");
+    }
+
+    //==========================================================================
+    // Launching: on the quantize grid, whatever the block size.
+    {
+        Edit e;
+        newEdit (e);
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        auto* log = addLog (*t);
+        e.setSlotClip (*t, 0, midiClip (4.0, { { 60, 0.0, 1.0, 0.8f } }));
+        bool allBar = true, allBeat = true, allNone = true, allStart = true;
+        String why;
+        for (int block : { 64, 256, 997 })
+            for (auto q : { LaunchQuantize::bar, LaunchQuantize::quarter, LaunchQuantize::none })
+            {
+                e.launchQuantize = q;
+                int64 launchedAt = -1;
+                run (e, block, 120000, [&] (Engine& eng, int64 done)
+                {
+                    if (launchedAt < 0 && done >= 30000)
+                    {
+                        launchedAt = done;
+                        eng.launchSlot (t->id, 0);
+                    }
+                });
+                const auto ons = log->list (true);
+                const int64 want = q == LaunchQuantize::bar ? bar : q == LaunchQuantize::quarter ? (int64) (2 * spb) : launchedAt;
+                const bool ok = ! ons.empty() && ons[0].first == want;
+                if (! ok)
+                    why << " [block " << block << " " << session::quantizeName (q) << ": " << eventsText (ons) << "]";
+                (q == LaunchQuantize::bar ? allBar : q == LaunchQuantize::quarter ? allBeat : allNone) &= ok;
+            }
+        check (allBar, "a launch lands on the next bar, in blocks of 64, 256 and 997" + why);
+        check (allBeat, "...on the next beat with 1/4");
+        check (allNone, "...and right away with none");
+
+        e.launchQuantize = LaunchQuantize::bar;
+        for (int block : { 64, 997 })
+        {
+            run (e, block, 30000, [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (t->id, 0); });
+            allStart &= ! log->list (true).empty() && log->list (true)[0].first == 0;
+        }
+        check (allStart, "launched as the transport starts, it plays from the first sample");
+
+        // The clip's own quantize beats the song's.
+        e.slotClip (*t, 0)->launch.quantize = LaunchQuantize::half;
+        run (e, 256, 120000, [&] (Engine& eng, int64 done) { if (done == 30208) eng.launchSlot (t->id, 0); });
+        check (! log->list (true).empty() && log->list (true)[0].first == 48000, "a clip's own quantize (1/2) beats the song's: " + eventsText (log->list (true)));
+        e.slotClip (*t, 0)->launch.quantize = LaunchQuantize::song;
+    }
+
+    //==========================================================================
+    // Looping, with note-offs at the loop's end and on stop.
+    {
+        Edit e;
+        newEdit (e);
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        auto* log = addLog (*t);
+        // A note on the downbeat, and one that rings past the clip's end.
+        e.setSlotClip (*t, 0, midiClip (4.0, { { 60, 0.0, 1.0, 0.8f }, { 64, 3.5, 1.0, 0.8f } }));
+        run (e, 997, 3 * bar, [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (t->id, 0); });
+        const std::vector<std::pair<int64, int>> wantOns { { 0, 60 }, { 84000, 64 }, { 96000, 60 }, { 180000, 64 }, { 192000, 60 }, { 276000, 64 } };
+        check (log->list (true) == wantOns, "a clip loops seamlessly, pass after pass: " + eventsText (log->list (true)));
+        const auto offs64 = log->list (false, 64);
+        check (offs64.size() == 2 && offs64[0].first == 96000 && offs64[1].first == 192000,
+               "a note ringing past the end ends at the loop point: " + eventsText (offs64));
+        const auto offs60 = log->list (false, 60);
+        check (offs60.size() == 3 && offs60[0].first == 24000 && offs60[2].first == 216000, "notes inside the clip end where they end");
+
+        // Stop: at the next bar, its held notes end there and nothing more plays.
+        e.setSlotClip (*t, 0, midiClip (4.0, { { 60, 0.0, 4.0, 0.8f } }));
+        int64 stoppedAt = -1;
+        bool stopQueued = false, overridingAfter = false;
+        run (e, 256, 3 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0)
+                eng.launchSlot (t->id, 0);
+            if (stoppedAt < 0 && done >= 100000)
+            {
+                stoppedAt = done;
+                eng.stopTrackClips (t->id);
+            }
+            if (done == 120064)
+                stopQueued = eng.getSessionStatus (t->id).stopQueued;
+            if (done == 250112)
+                overridingAfter = eng.getSessionStatus (t->id).overriding && eng.getSessionStatus (t->id).playing < 0;
+        });
+        const auto ons = log->list (true);
+        check (ons.size() == 2 && ons.back().first == bar, "a whole-clip note plays once a pass: " + eventsText (ons));
+        check (log->list (false, 60).size() == 2 && log->list (false, 60).back().first == 2 * bar && log->held.none(),
+               "stopped: its note ends on the next bar, and nothing is left hanging: " + eventsText (log->list (false)));
+        check (stopQueued && overridingAfter, "the status says the stop is queued, then that the track is stopped (still off its arrangement)");
+
+        // Switching to another clip ends the first one's notes as the second starts.
+        e.setSlotClip (*t, 1, midiClip (4.0, { { 67, 0.0, 4.0, 0.8f } }));
+        run (e, 997, 3 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchSlot (t->id, 0);
+            if (done == 99700) eng.launchSlot (t->id, 1);
+        });
+        check (log->list (false, 60).size() == 2 && log->list (false, 60)[1].first == 2 * bar && log->list (true, 67).size() == 1
+                   && log->list (true, 67)[0].first == 2 * bar,
+               "launching another clip on the track switches at the bar, the old notes ending there");
+
+        // Stopping the transport ends everything.
+        run (e, 256, bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchSlot (t->id, 0);
+            if (done == 50176) eng.stop();
+        });
+        check (log->held.none(), "stopping the transport ends the session's notes");
+    }
+
+    //==========================================================================
+    // Follow actions.
+    {
+        Edit e;
+        newEdit (e);
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        auto* log = addLog (*t);
+        // Rows 1, 2 and 4 (row 3 empty): pitches 60, 61, 63, each a beat long.
+        for (int row : { 0, 1, 3 })
+            e.setSlotClip (*t, row, midiClip (1.0, { { 60 + row, 0.0, 0.5, 0.8f } }));
+        e.launchQuantize = LaunchQuantize::none;
+
+        auto setAll = [&] (FollowAction a, int target = 1, bool loop = true)
+        {
+            for (int row : { 0, 1, 3 })
+            {
+                auto& l = e.slotClip (*t, row)->launch;
+                l = ClipLaunch();
+                l.actionA = a;
+                l.targetA = target;
+                l.loop = loop;
+            }
+        };
+        auto pitches = [&] (int from, int beats, int64 seed = 1, int block = 997)
+        {
+            run (e, block, (int64) (beats * spb), [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (t->id, from); }, 1, seed);
+            Array<int> p;
+            for (auto& on : log->list (true))
+                p.add (on.second);
+            return p;
+        };
+        auto onBeats = [&]
+        {
+            bool ok = true;
+            const auto ons = log->list (true);
+            for (size_t i = 0; i < ons.size(); ++i)
+                ok = ok && ons[i].first == (int64) i * (int64) spb;
+            return ok;
+        };
+
+        setAll (FollowAction::next);
+        check (pitches (0, 5) == Array<int> { 60, 61, 63, 60, 61 } && onBeats(),
+               "next: plays down the column, skipping the empty slot and wrapping, each exactly on its beat");
+        setAll (FollowAction::previous);
+        check (pitches (0, 4) == Array<int> { 60, 63, 61, 60 }, "previous: up the column, wrapping to the bottom");
+        setAll (FollowAction::first);
+        check (pitches (1, 3) == Array<int> { 61, 60, 60 }, "first: the top clip");
+        setAll (FollowAction::last);
+        check (pitches (0, 3) == Array<int> { 60, 63, 63 }, "last: the bottom clip");
+        setAll (FollowAction::again, 1, false);
+        check (pitches (1, 3) == Array<int> { 61, 61, 61 } && onBeats(), "again: plays it again (even a clip that doesn't loop)");
+        setAll (FollowAction::stop);
+        int playingAfter = 0;
+        run (e, 997, (int64) (3 * spb), [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchSlot (t->id, 0);
+            if (done >= 50000) playingAfter = eng.getSessionStatus (t->id).playing;
+        });
+        check (log->list (true).size() == 1 && playingAfter == -1 && log->held.none(), "stop: plays once, then the track stops");
+        setAll (FollowAction::clip, 4);
+        check (pitches (0, 3) == Array<int> { 60, 63, 63 }, "clip 4: row 4 on the same track");
+        setAll (FollowAction::clip, 3);
+        check (pitches (0, 3) == Array<int> { 60 }, "clip 3 (an empty slot): the track stops");
+        setAll (FollowAction::none, 1, false);
+        check (pitches (0, 3) == Array<int> { 60 }, "a clip that doesn't loop and has no follow action plays once");
+
+        // "After": exactly there, not on the clip's own boundary.
+        setAll (FollowAction::none);
+        {
+            auto& l = e.slotClip (*t, 0)->launch;
+            l.actionA = FollowAction::next;
+            l.followAfter = 2.5;
+        }
+        run (e, 256, (int64) (5 * spb), [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (t->id, 0); });
+        const std::vector<std::pair<int64, int>> wantAfter { { 0, 60 }, { 24000, 60 }, { 48000, 60 }, { 60000, 61 }, { 84000, 61 }, { 108000, 61 } };
+        check (log->list (true) == wantAfter, "a follow action after 2.5 beats lands on exactly that sample: " + eventsText (log->list (true)));
+
+        // Chance: then next (75%) or again; row 2 goes back to the top.
+        setAll (FollowAction::first);
+        {
+            auto& l = e.slotClip (*t, 0)->launch;
+            l.actionA = FollowAction::next;
+            l.actionB = FollowAction::again;
+            l.chanceA = 75;
+        }
+        const auto a = pitches (0, 800, 7, 4096);
+        int moved = 0, stayed = 0;
+        for (int i = 0; i + 1 < a.size(); ++i)
+            if (a[i] == 60)
+                (a[i + 1] == 61 ? moved : stayed) += 1;
+        const double share = (double) moved / (double) jmax (1, moved + stayed);
+        check (moved + stayed > 300 && share > 0.68 && share < 0.82,
+               "chance 75: it moves on about 3 times in 4 (" + String (moved) + " of " + String (moved + stayed) + ")");
+        check (pitches (0, 800, 7, 4096) == a, "the same seed plays the same choices (tests can count on it)");
+        check (pitches (0, 800, 8, 4096) != a, "another seed, other choices");
+
+        // "or" alone with no "then": none, re-rolled every time.
+        setAll (FollowAction::none);
+        {
+            auto& l = e.slotClip (*t, 0)->launch;
+            l.actionB = FollowAction::clip;
+            l.targetB = 2;
+            l.chanceA = 50;
+        }
+        const auto b = pitches (0, 40);
+        check (b[0] == 60 && b.contains (61), "\"none\" by chance re-rolls each time: it leaves for row 2 sooner or later");
+    }
+
+    //==========================================================================
+    // Scenes: a whole row, stopping tracks with nothing in it.
+    {
+        Edit e;
+        newEdit (e);
+        auto a = e.addTrack (TrackKind::midi, "A");
+        auto b = e.addTrack (TrackKind::midi, "B");
+        auto* la = addLog (*a);
+        auto* lb = addLog (*b);
+        e.setSlotClip (*a, 0, midiClip (4.0, { { 60, 0.0, 4.0, 0.8f } }));
+        e.setSlotClip (*b, 0, midiClip (4.0, { { 70, 0.0, 4.0, 0.8f } }));
+        e.setSlotClip (*a, 1, midiClip (4.0, { { 62, 0.0, 4.0, 0.8f } }));
+        Engine::SessionStatus sb;
+        run (e, 997, 3 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchScene (0);
+            if (done == 99700) eng.launchScene (1);
+            if (done >= 250000) sb = eng.getSessionStatus (b->id);
+        });
+        check (la->list (true, 60).size() == 2 && lb->list (true, 70).size() == 2 && la->list (true, 60)[0].first == 0 && lb->list (true, 70)[0].first == 0,
+               "launching a scene starts every clip in its row together");
+        check (la->list (true, 62).size() == 1 && la->list (true, 62)[0].first == 2 * bar, "the next scene switches A on the bar");
+        check (lb->list (false, 70).size() == 2 && lb->list (false, 70)[1].first == 2 * bar && lb->list (true, 70).size() == 2 && lb->held.none(),
+               "...and stops B, whose slot in that row is empty");
+        check (sb.playing == -1 && sb.overriding, "B is stopped, and stays off its arrangement");
+
+        // Stop all.
+        run (e, 997, 3 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchScene (0);
+            if (done == 99700) eng.stopAllClips();
+        });
+        check (la->list (true).size() == 2 && lb->list (true).size() == 2 && la->held.none() && lb->held.none(), "stop all stops every clip on the bar");
+    }
+
+    //==========================================================================
+    // The arrangement goes quiet on a track playing the session, and comes back.
+    {
+        Edit e;
+        newEdit (e);
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        auto* log = addLog (*t);
+        Clip arr = midiClip (32.0, {});
+        for (int beat = 0; beat < 32; ++beat)
+            arr.notes.push_back ({ 40, (double) beat, 0.5, 0.8f });
+        arr.notes.push_back ({ 41, 3.0, 2.0, 0.8f });   // held across the launch
+        arr.id = e.newId();
+        t->clips.push_back (arr);
+        e.setSlotClip (*t, 0, midiClip (4.0, { { 60, 0.0, 4.0, 0.8f } }));
+        int64 backAt = -1;
+        bool lit = false, unlit = true;
+        run (e, 256, 3 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 30208) eng.launchSlot (t->id, 0);
+            if (done == 150016) lit = eng.isSessionActive();
+            if (backAt < 0 && done >= 200000)
+            {
+                backAt = done;
+                eng.backToArrangement();
+            }
+            if (done == 230144) unlit = eng.isSessionActive();
+        });
+        const auto ons40 = log->list (true, 40);
+        bool quiet = true;
+        for (auto& on : ons40)
+            quiet = quiet && (on.first < bar || on.first > backAt);
+        check (quiet && ons40.size() == 4 + 3, "the track's arrangement is silent while its session clip plays: " + eventsText (ons40, 12));
+        check (log->list (false, 41).size() == 1 && log->list (false, 41)[0].first == bar, "an arrangement note held across the launch ends there");
+        check (log->list (false, 60).size() == 2 && log->list (false, 60)[1].first == backAt && ons40[4].first == 9 * (int64) spb,
+               "Back to Arrangement: the session clip ends right away and the arrangement plays its next note");
+        check (lit && ! unlit, "isSessionActive lights Back to Arrangement, then it goes out");
+    }
+
+    //==========================================================================
+    // Audio slots: the same samples as the clip on the arrangement, warped or not.
+    {
+        Edit e;
+        newEdit (e);
+        e.workDir = dir.getChildFile ("Session Audio");
+        e.getAudioDir().createDirectory();
+        std::vector<float> wave ((size_t) bar);
+        Random r (42);
+        for (auto& x : wave)
+            x = r.nextFloat() * 0.5f - 0.25f;
+        const auto file = writeSampleWav (e.getAudioDir().getChildFile ("noise.wav"), wave);
+        auto arrTrack = e.addTrack (TrackKind::audio, "Arrangement");
+        arrTrack->input.channel = -1;
+        auto slotTrack = e.addTrack (TrackKind::audio, "Session");
+        slotTrack->input.channel = -1;
+        Clip arr = audioClip (file, 4.0);
+        arr.id = e.newId();
+        arrTrack->clips.push_back (arr);
+        e.setSlotClip (*slotTrack, 0, audioClip (file, 4.0));
+
+        slotTrack->mute = true;
+        const auto fromArrangement = run (e, 256, bar);
+        slotTrack->mute = false;
+        arrTrack->mute = true;
+        const auto fromSlot = run (e, 256, 2 * bar, [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (slotTrack->id, 0); });
+        auto firstDiff = [] (const std::vector<float>& a, const std::vector<float>& b, size_t from, size_t count, size_t bFrom = 0)
+        {
+            for (size_t i = 0; i < count; ++i)
+                if (a[from + i] != b[bFrom + i])
+                    return String ((int64) (from + i)) + " (" + String (a[from + i]) + " vs " + String (b[bFrom + i]) + ")";
+            return String ("none");
+        };
+        check (sameSamples (fromArrangement.l, fromSlot.l, 64, (size_t) bar - 128, 64) && sameSamples (fromArrangement.r, fromSlot.r, 64, (size_t) bar - 128, 64),
+               "an audio slot plays the same samples as the clip on the arrangement (first difference: " + firstDiff (fromArrangement.l, fromSlot.l, 64, (size_t) bar - 128, 64) + ")");
+        check (sameSamples (fromArrangement.l, fromSlot.l, 64, (size_t) bar - 128, (size_t) bar + 64), "...and the same again on its second pass");
+        check (std::abs (fromSlot.l[(size_t) bar]) > 0.0f || std::abs (fromSlot.l[(size_t) bar + 1]) > 0.0f, "with no fade at the loop point");
+
+        // Warped: the render the arrangement plays.
+        arrTrack->mute = false;
+        e.setClipTempo (arrTrack->clips[0], 100.0, true);
+        arrTrack->clips[0].length = 3.0;
+        auto* sc = e.slotClip (*slotTrack, 0);
+        e.setClipTempo (*sc, 100.0, true);
+        sc->length = 3.0;
+        StretchCache& cache = pool.getStretches();
+        auto job = cache.get (file, sc->stretchRatio (e.tempo), sc->pitchShift());
+        String error;
+        check (job != nullptr && cache.waitFor ({ job }, {}, error), "the stretched render is ready (" + error + ")");
+        slotTrack->mute = true;
+        const auto warpedArr = run (e, 997, bar);
+        slotTrack->mute = false;
+        arrTrack->mute = true;
+        const auto warpedSlot = run (e, 997, bar, [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (slotTrack->id, 0); });
+        const size_t len = (size_t) (3 * spb);
+        float peak = 0.0f;
+        for (size_t i = 0; i < len; ++i)
+            peak = jmax (peak, std::abs (warpedSlot.l[i]));
+        check (peak > 0.1f && sameSamples (warpedArr.l, warpedSlot.l, 64, len - 128, 64),
+               "a warped audio slot plays what the warped clip plays (first difference: " + firstDiff (warpedArr.l, warpedSlot.l, 64, len - 128, 64) + ")");
+        arrTrack->mute = false;
+
+        // The arrangement's audio fades out under a session clip.
+        Clip loud = audioClip (file, 16.0);
+        loud.id = e.newId();
+        loud.start = 2.0;
+        slotTrack->clips.push_back (loud);
+        arrTrack->mute = true;
+        const auto under = run (e, 256, 3 * bar, [&] (Engine& eng, int64 done) { if (done == 30208) eng.launchSlot (slotTrack->id, 0); });
+        check (sameSamples (warpedSlot.l, under.l, 64, len - 128, (size_t) bar + 64), "from its launch, a track plays its session clip and not its arrangement");
+        arrTrack->mute = false;
+        slotTrack->clips.clear();
+
+        // A missing file: the slot is filled but silent.
+        Clip gone = audioClip (e.getAudioDir().getChildFile ("missing.wav"), 4.0);
+        e.setSlotClip (*slotTrack, 1, gone);
+        arrTrack->mute = true;
+        const auto silent = run (e, 256, bar, [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (slotTrack->id, 1); });
+        check (std::all_of (silent.l.begin(), silent.l.end(), [] (float x) { return x == 0.0f; }), "a slot whose file is missing plays silence");
+        arrTrack->mute = false;
+    }
+
+    //==========================================================================
+    // Snapshot rebuilds don't interrupt what plays (and moving its scene keeps it playing).
+    {
+        Edit e;
+        newEdit (e);
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        addLog (*t);
+        e.setSlotClip (*t, 0, midiClip (4.0, { { 60, 0.0, 1.0, 0.8f }, { 64, 1.5, 2.0, 0.8f } }));
+        const auto plain = run (e, 256, 2 * bar, [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (t->id, 0); });
+        const auto rebuilt = run (e, 256, 2 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchSlot (t->id, 0);
+            if (done == 40192 || done == 60160) eng.rebuild();
+        });
+        check (sameSamples (plain.l, rebuilt.l), "rebuilding the engine's snapshot mid-clip doesn't touch a sample of what plays");
+        int playingRow = -1;
+        const auto moved = run (e, 256, 2 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchSlot (t->id, 0);
+            if (done == 40192)
+            {
+                e.moveScene (0, 2);
+                eng.rebuild();
+            }
+            if (done == 50176) playingRow = eng.getSessionStatus (t->id).playing;
+        });
+        e.moveScene (2, 0);
+        check (sameSamples (plain.l, moved.l) && playingRow == 2, "moving its scene while it plays: it carries on, now in row 3");
+    }
+
+    //==========================================================================
+    // Recording into an empty slot on an armed track: MIDI.
+    {
+        Edit e;
+        newEdit (e);
+        auto gen = e.addTrack (TrackKind::midi, "Arp");
+        gen->plugins.push_back (makeTestSlot (std::make_unique<NoteGenerator> (100000, 110000), "Gen"));
+        gen->plugins.push_back (makeTestSlot (std::make_unique<NoteEater>(), "Synth"));
+        gen->plugins.back()->description.isInstrument = true;
+        auto rec = e.addTrack (TrackKind::midi, "Synth track");
+        rec->input.track = gen->id;
+        rec->arm = true;
+        auto* log = addLog (*rec);
+        int recorded = 0, recordingRow = -1, playingAfter = -1;
+        e.commitUndoStep();
+        run (e, 997, 4 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchSlot (rec->id, 0);
+            if (done == 99700) recordingRow = eng.getSessionStatus (rec->id).recording;
+            if (done == 149550) eng.launchSlot (rec->id, 0);   // again: stop at the bar and play it
+            if (done == 199400)
+            {
+                recorded = eng.finishSlotRecordings();
+                eng.rebuild();
+            }
+            if (done == 249250) playingAfter = eng.getSessionStatus (rec->id).playing;
+        });
+        const auto* c = e.slotClip (*rec, 0);
+        check (recordingRow == 0 && recorded == 1 && c != nullptr, "launching an empty slot on an armed MIDI track records into it");
+        if (c != nullptr)
+        {
+            check (std::abs (c->length - 8.0) < 1.0e-9 && c->notes.size() == 1 && c->notes[0].pitch == 64
+                       && std::abs (c->notes[0].start * spb - 100000.0) < 1.0 && std::abs (c->notes[0].length * spb - 10000.0) < 1.0,
+                   "it records from the launch to the bar after the second press, the note where it played (" + String (c->length) + " beats)");
+        }
+        const auto ons = log->list (true, 64);
+        check (playingAfter == 0 && ons.size() == 2 && ons[1].first == 2 * bar + 100000,
+               "and loops from that bar, without a gap: " + eventsText (ons));
+        check (e.getDoneSteps().back().label.contains ("Recorded a session clip"), "recording is an undo step: " + e.getDoneSteps().back().label);
+        rec->arm = false;
+    }
+
+    //==========================================================================
+    // Recording into a slot: audio.
+    {
+        const auto offsetWas = props.getValue ("recordOffsetMs");
+        props.setValue ("recordOffsetMs", 0.0);
+        Edit e;
+        newEdit (e);
+        e.workDir = dir.getChildFile ("Session Recording");
+        auto t = e.addTrack (TrackKind::audio, "Guitar");
+        t->input = { 0, false };
+        t->monitor = (int) Monitor::off;
+        t->arm = true;
+        int recorded = 0;
+        const auto out = run (e, 256, 5 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchSlot (t->id, 0);
+            if (done == 150016) eng.launchSlot (t->id, 0);
+            if (done == 200192)
+            {
+                recorded = eng.finishSlotRecordings();
+                eng.rebuild();
+            }
+        }, 1, 1, [] (int64 n) { return n == 50000 ? 0.5f : 0.0f; });
+        const auto* c = e.slotClip (*t, 0);
+        check (recorded == 1 && c != nullptr && c->kind == ClipKind::audio && c->file.existsAsFile() && c->file.isAChildOf (e.getAudioDir()),
+               "an armed audio track records into an empty slot, into the song's Audio folder");
+        if (c != nullptr)
+            check (std::abs (c->length - 8.0) < 1.0e-9 && c->file.getFileName() == "Guitar Scene 1.wav", "two bars long, named after the track and scene");
+        auto peakIn = [&] (int64 from, int64 to)
+        {
+            int64 at = -1;
+            float best = 0.0f;
+            for (int64 i = from; i < to; ++i)
+                if (std::abs (out.l[(size_t) i]) > best)
+                {
+                    best = std::abs (out.l[(size_t) i]);
+                    at = i;
+                }
+            return std::pair<int64, float> { at, best };
+        };
+        const auto first = peakIn (2 * bar, 4 * bar), second = peakIn (4 * bar, 5 * bar);
+        check (first.first == 2 * bar + 50000 && std::abs (first.second - 0.5f) < 0.01f && second.first == 4 * bar + 50000,
+               "it plays back looping from the bar it stopped on, on time (" + String (first.first) + ", " + String (second.first) + ")");
+        check (e.getAudioDir().findChildFiles (File::findFiles, false, "*.wav").size() == 1, "the second press leaves no stray file");
+        props.setValue ("recordOffsetMs", offsetWas);
+    }
+
+    //==========================================================================
+    // 1 thread and 4 threads play the same samples while session clips play.
+    {
+        Edit e;
+        newEdit (e);
+        e.workDir = dir.getChildFile ("Session Threads");
+        e.getAudioDir().createDirectory();
+        std::vector<float> wave ((size_t) bar / 2);
+        for (size_t i = 0; i < wave.size(); ++i)
+            wave[i] = 0.3f * (float) std::sin ((double) i * 0.01);
+        const auto file = writeSampleWav (e.getAudioDir().getChildFile ("sine.wav"), wave);
+        for (int i = 0; i < 6; ++i)
+        {
+            const bool midi = i % 2 == 0;
+            auto t = e.addTrack (midi ? TrackKind::midi : TrackKind::audio, "T" + String (i));
+            t->input.channel = -1;
+            if (midi)
+                addLog (*t);
+            for (int row = 0; row < 3; ++row)
+            {
+                if ((i + row) % 3 == 2)
+                    continue;
+                Clip c = midi ? midiClip (2.0 + row, { { 50 + i + row, 0.25, 1.0, 0.8f } }) : audioClip (file, 2.0 + row);
+                c.launch.actionA = FollowAction::next;
+                c.launch.actionB = FollowAction::again;
+                c.launch.chanceA = 60;
+                e.setSlotClip (*t, row, c);
+            }
+            Clip arr = midi ? midiClip (16.0, { { 40 + i, 1.0, 3.0, 0.7f } }) : audioClip (file, 8.0);
+            arr.id = e.newId();
+            arr.start = 2.0;
+            t->clips.push_back (arr);
+        }
+        auto script = [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchScene (0);
+            if (done >= 150000 && done < 150000 + 997) eng.launchScene (1);
+            if (done >= 300000 && done < 300000 + 997) eng.stopTrackClips (e.tracks[2]->id);
+            if (done >= 400000 && done < 400000 + 997) eng.backToArrangement();
+            if (done >= 450000 && done < 450000 + 997) eng.launchSlot (e.tracks[1]->id, 0);
+        };
+        const auto one = run (e, 997, 600000, script, 1, 5);
+        const auto four = run (e, 997, 600000, script, 4, 5);
+        check (sameSamples (one.l, four.l) && sameSamples (one.r, four.r), "1 and 4 threads play the session bit for bit the same");
+        float peak = 0.0f;
+        for (auto x : one.l)
+            peak = jmax (peak, std::abs (x));
+        check (peak > 0.05f, "(and it isn't silence)");
+    }
+
+    //==========================================================================
+    // Saving: scenes, slots and launch settings; older songs; moved folders; templates.
+    {
+        const auto songDir = dir.getChildFile ("Session Song");
+        songDir.getChildFile ("Audio").createDirectory();
+        Edit e;
+        newEdit (e);
+        e.workDir = songDir;
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto vox = e.addTrack (TrackKind::audio, "Vox");
+        const auto file = writeImpulseWav (songDir.getChildFile ("Audio/vox.wav"), 48000, 100);
+        e.addScene (-1, "Outro");
+        e.scenes[1].name = "Chorus";
+        e.scenes[1].extras.set ("futureThing", 7);
+        e.launchQuantize = LaunchQuantize::quarter;
+        Clip c = midiClip (8.0, { { 60, 0.0, 1.0, 0.8f } }, "Riff");
+        c.launch.quantize = LaunchQuantize::bars2;
+        c.launch.loop = false;
+        c.launch.followAfter = 8.0;
+        c.launch.actionA = FollowAction::next;
+        c.launch.actionB = FollowAction::clip;
+        c.launch.targetB = 3;
+        c.launch.chanceA = 60;
+        c.launch.colour = Colour (0xffe0a040);
+        e.setSlotClip (*keys, 1, c);
+        e.setSlotClip (*vox, 8, audioClip (file, 2.0));
+        const auto v = e.toVar (false);
+        check (v["scenes"].size() == 9 && v["scenes"][1]["name"].toString() == "Chorus" && v["launchQuantize"].toString() == "1/4",
+               "the scenes and launch quantize are saved");
+        check (v["tracks"][0]["slots"][0]["scene"].toString() == e.scenes[1].uid && v["tracks"][0]["slots"][0]["clip"]["launch"]["then"].toString() == "next",
+               "a slot is saved with its scene's tag and its launch settings");
+        check (v["tracks"][1]["slots"][0]["clip"]["file"].toString() == "Audio/vox.wav", "an audio slot's file is saved relative to the song");
+        check (! v.hasProperty ("needs") || ! v["needs"].toString().contains ("session"), "no new format version: older Lathes keep what they don't know");
+
+        Edit back;
+        back.workDir = songDir;
+        check (back.loadFrom (JSON::parse (JSON::toString (v)), songDir, noPlugins).wasOk(), "it opens again");
+        const auto* bc = back.tracks.size() == 2 ? back.slotClip (*back.tracks[0], 1) : nullptr;
+        check (back.scenes.size() == 9 && back.scenes[1].uid == e.scenes[1].uid && back.sceneName (8) == "Outro"
+                   && (int) back.scenes[1].extras["futureThing"] == 7 && back.launchQuantize == LaunchQuantize::quarter,
+               "with its scenes, their tags and names, a newer Lathe's extras and the quantize");
+        check (bc != nullptr && bc->launch == c.launch && bc->name == "Riff" && bc->notes.size() == 1 && bc->length == 8.0,
+               "and the slot's clip with every launch setting");
+        check (back.slotClip (*back.tracks[1], 8) != nullptr && back.slotClip (*back.tracks[1], 8)->file == file, "and the audio slot's file");
+        check (! back.extras.contains ("scenes") && ! back.tracks[0]->extras.contains ("slots"), "read, not kept as extras");
+        check (cloud::summariseChanges (v, back.toVar (false)) == "No changes" && JSON::toString (v) == JSON::toString (back.toVar (false)),
+               "and saves again exactly as it was" + (JSON::toString (v) == JSON::toString (back.toVar (false)) ? String()
+                   : "\n" + JSON::toString (v, true).substring (0, 3000) + "\n----\n" + JSON::toString (back.toVar (false), true).substring (0, 3000)));
+
+        // Moved folder.
+        const auto moved = dir.getChildFile ("Session Song Moved");
+        songDir.copyDirectoryTo (moved);
+        Edit there;
+        there.loadFrom (JSON::parse (JSON::toString (v)), moved, noPlugins);
+        check (there.slotClip (*there.tracks[1], 8) != nullptr && there.slotClip (*there.tracks[1], 8)->file == moved.getChildFile ("Audio/vox.wav"),
+               "a moved song's audio slots find their files in its new folder");
+
+        // Templates keep them.
+        const auto tv = e.toVar (true);
+        check (tv["tracks"][0]["slots"].size() == 1 && tv["scenes"].size() == 9, "a template keeps the session's clips and scenes");
+
+        // A song from before the session.
+        Edit plainEdit;
+        plainEdit.addTrack (TrackKind::midi, "Keys");
+        const auto plain = plainEdit.toVar (false);
+        check (! plain.hasProperty ("scenes") && ! plain["tracks"][0].hasProperty ("slots") && ! plain.hasProperty ("launchQuantize"),
+               "a song with no session saves as it always did");
+        Edit fromPlain;
+        check (fromPlain.loadFrom (plain, File(), noPlugins).wasOk() && fromPlain.scenes.empty() && fromPlain.launchQuantize == LaunchQuantize::bar,
+               "and opens with no scenes and quantize 1 bar");
+
+        // Slots pointing at a scene that isn't listed get a scene; duplicate ids are renumbered.
+        auto odd = JSON::parse (JSON::toString (v));
+        odd["scenes"].getArray()->remove (8);
+        odd["tracks"][0]["slots"][0]["clip"].getDynamicObject()->setProperty ("id", (int) odd["tracks"][1]["slots"][0]["clip"]["id"]);
+        Edit oddEdit;
+        oddEdit.loadFrom (odd, songDir, noPlugins);
+        check (oddEdit.scenes.size() == 9 && oddEdit.slotClip (*oddEdit.tracks[1], 8) != nullptr, "a slot whose scene is missing gets a scene back");
+        check (oddEdit.slotClip (*oddEdit.tracks[0], 1) != nullptr && oddEdit.slotClip (*oddEdit.tracks[1], 8) != nullptr
+                   && oddEdit.slotClip (*oddEdit.tracks[0], 1)->id != oddEdit.slotClip (*oddEdit.tracks[1], 8)->id,
+               "two clips with the same id get different ones");
+
+        // Duplicating a track copies its slots with new ids.
+        auto copy = e.duplicateTrack (keys->id, noPlugins);
+        check (copy != nullptr && e.slotClip (*copy, 1) != nullptr && e.slotClip (*copy, 1)->id != e.slotClip (*keys, 1)->id,
+               "a duplicated track has its own copies of the session clips");
+
+        // Lathe Cloud.
+        {
+            check (cloud::requiredAppVersion (v) == "0.24.0" && String (Edit::kSessionAppVersion) == "0.24.0",
+                   "a song with session clips needs Lathe 0.24 to push (older ones would push it without their audio)");
+            Edit scenesOnly;
+            scenesOnly.ensureScenes();
+            scenesOnly.scenes[0].name = "Verse";
+            check (cloud::requiredAppVersion (scenesOnly.toVar (false)) == "0.24.0" && cloud::requiredAppVersion (plain).isEmpty(),
+                   "named scenes alone do too; a song with no session doesn't");
+
+            e.projectFile = songDir.getChildFile ("Song.lathe");
+            cloud::LocalStore store (e.projectFile);
+            auto snap = cloud::Snapshot::capture (e);
+            check (snap.finish (store).wasOk(), "a song with an audio slot can be pushed");
+            const auto hash = cloud::sha256OfFile (file);
+            var voxVar;
+            for (auto& tv2 : *snap.project["tracks"].getArray())
+                if (tv2["name"].toString() == "Vox")
+                    voxVar = tv2;
+            check (voxVar["slots"][0]["clip"]["hash"].toString() == hash
+                       && std::any_of (snap.audio.begin(), snap.audio.end(), [&] (const cloud::Snapshot::Audio& x) { return x.file == file; }),
+                   "an audio slot's file is a content-hashed blob in the push");
+            const auto rev = cloud::keepWorkingCopy (store, snap, "me", "with a session");
+            check (rev.blobs.contains (hash), "the revision keeps it");
+
+            Edit other;
+            other.loadFrom (JSON::parse (JSON::toString (e.toVar (false))), songDir, noPlugins);
+            other.setSlotClip (*other.tracks[0], 3, midiClip (4.0, {}, "Fill"));
+            for (auto& ot : other.tracks)
+                if (ot->name == "Vox")
+                    other.clearSlot (*ot, 8);
+            other.scenes[2].name = "Bridge";
+            other.launchQuantize = LaunchQuantize::bar;
+            other.addScene();
+            const auto changes = cloud::describeChanges (snap.project, cloud::Snapshot::capture (other).project).joinIntoString (" / ");
+            check (changes.contains ("\"Keys\": new session clip in scene 4") && changes.contains ("\"Vox\": session clip removed from scene 9 \"Outro\"")
+                       && changes.contains ("Scene 3 renamed \"Bridge\"") && changes.contains ("Launch quantize -> 1 bar") && changes.contains ("+ 1 scene"),
+                   "the change summary names session changes: " + changes);
+        }
+
+        // Merging: by scene tag, slot by slot.
+        {
+            Edit baseEdit;
+            newEdit (baseEdit);
+            auto bk = baseEdit.addTrack (TrackKind::midi, "Keys");
+            baseEdit.setSlotClip (*bk, 0, midiClip (4.0, { { 60, 0.0, 1.0, 0.8f } }, "A"));
+            const auto base = baseEdit.toVar (false);
+            auto change = [&] (const std::function<void (Edit&)>& f)
+            {
+                Edit x;
+                x.loadFrom (JSON::parse (JSON::toString (base)), File(), noPlugins);
+                f (x);
+                return x.toVar (false);
+            };
+            const auto yours = change ([] (Edit& x) { x.slotClip (*x.tracks[0], 0)->notes[0].pitch = 62; x.scenes[2].name = "Drop"; });
+            const auto theirs = change ([&] (Edit& x) { x.setSlotClip (*x.tracks[0], 1, midiClip (4.0, {}, "B")); x.addScene (-1, "End"); });
+            auto merged = cloud::mergeProjects (base, yours, theirs);
+            Edit m;
+            m.loadFrom (merged.project, File(), noPlugins);
+            check (merged.conflicts.empty() && m.slotClip (*m.tracks[0], 0) != nullptr && m.slotClip (*m.tracks[0], 0)->notes[0].pitch == 62
+                       && m.slotClip (*m.tracks[0], 1) != nullptr && m.scenes.size() == 9 && m.sceneName (2) == "Drop" && m.sceneName (8) == "End",
+                   "your edit to one slot and their clip in another both stay, and so do your scene's name and their new scene");
+            const auto theirsToo = change ([] (Edit& x) { x.slotClip (*x.tracks[0], 0)->notes[0].pitch = 48; });
+            auto clash = cloud::mergeProjects (base, yours, theirsToo);
+            check (clash.conflicts.size() == 1 && clash.conflicts[0].what.contains ("session clip \"A\""),
+                   "both changing the same slot is a conflict to choose (" + (clash.conflicts.empty() ? String() : clash.conflicts[0].what) + ")");
+            if (! clash.conflicts.empty())
+            {
+                clash.conflicts[0].takeYours (clash.project);
+                Edit k;
+                k.loadFrom (clash.project, File(), noPlugins);
+                check (k.slotClip (*k.tracks[0], 0) != nullptr && k.slotClip (*k.tracks[0], 0)->notes[0].pitch == 62, "...and keeping yours puts yours back");
+            }
+            const auto bothFill = change ([&] (Edit& x) { x.setSlotClip (*x.tracks[0], 1, midiClip (4.0, {}, "Mine")); });
+            auto both = cloud::mergeProjects (base, bothFill, theirs);
+            check (both.conflicts.size() == 1, "both filling the same empty slot differently is a conflict too");
+            const auto moveYours = change ([] (Edit& x) { x.moveScene (0, 3); });
+            auto movedMerge = cloud::mergeProjects (base, moveYours, theirs);
+            Edit mm;
+            mm.loadFrom (movedMerge.project, File(), noPlugins);
+            check (movedMerge.conflicts.empty() && mm.slotClip (*mm.tracks[0], 3) != nullptr && mm.slotClip (*mm.tracks[0], 3)->name == "A",
+                   "your scene order wins when they didn't reorder, and the clips go with their scenes");
+        }
+    }
+
+    //==========================================================================
+    // Undo.
+    {
+        Edit u;
+        newEdit (u);
+        auto t = u.addTrack (TrackKind::midi, "Bass");
+        u.commitUndoStep();
+        const int depth = u.getUndoDepth();
+        u.setSlotClip (*t, 2, midiClip (4.0, {}));
+        u.changed();
+        u.commitUndoStep();
+        check (u.getUndoDepth() == depth + 1 && u.getDoneSteps().back().label == "Session clip in scene 3 on \"Bass\"",
+               "a session clip is one undo step (\"" + u.getDoneSteps().back().label + "\")");
+        u.slotClip (*t, 2)->launch.actionA = FollowAction::stop;
+        u.changed();
+        u.commitUndoStep();
+        check (u.getUndoDepth() == depth + 2, "and so is changing its launch settings");
+        u.undo();
+        check (u.slotClip (*t, 2) != nullptr && u.slotClip (*t, 2)->launch.actionA == FollowAction::none, "undo takes the follow action back");
+        u.undo();
+        check (u.slotClip (*t, 2) == nullptr, "and then the clip");
+        u.redo();
+        check (u.slotClip (*t, 2) != nullptr, "redo puts it back");
+        u.addScene (-1, "Breakdown");
+        u.commitUndoStep();
+        check (u.getDoneSteps().back().label.contains ("Added a scene") && u.scenes.size() == 9, "adding a scene is an undo step: " + u.getDoneSteps().back().label);
+        u.undo();
+        check (u.scenes.size() == 8, "undo removes it");
+        u.launchQuantize = LaunchQuantize::bars2;
+        u.changed();
+        u.commitUndoStep();
+        check (u.getDoneSteps().back().label == "Launch quantize 2 bars", "the launch quantize is an undo step: " + u.getDoneSteps().back().label);
+    }
+
+    //==========================================================================
+    // The assistant's session tool.
+    {
+        Edit s;
+        s.sampleRate = 48000.0;
+        s.tempo = 120.0;
+        auto lead = s.addTrack (TrackKind::midi, "Lead");
+        auto vox = s.addTrack (TrackKind::audio, "Vox");
+        Clip arr = midiClip (4.0, { { 48, 0.0, 1.0, 0.8f } }, "Verse riff");
+        arr.id = s.newId();
+        lead->clips.push_back (arr);
+        Engine eng (host, pool, props);
+        eng.setEdit (&s);
+        FakeDevice dev (2, 2, 0, 0, 256);
+        eng.audioDeviceAboutToStart (&dev);
+        eng.rebuild();
+        assistant::Tools tools (s, eng);
+        String status;
+        auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        auto call = [&] (const String& json) { return tools.call ("session", JSON::parse (json), status); };
+        s.commitUndoStep();
+
+        auto r = call (R"({"action":"get"})");
+        check (! (bool) r["isError"] && JSON::parse (text (r))["note"].toString().contains ("no session yet") && s.scenes.empty(),
+               "get on a song with no session says so, and changes nothing");
+        const int depth = s.getUndoDepth();
+        r = call (R"({"action":"set_clip","track":"Lead","scene":1,"pattern":"C4 E4 G4 C5","length_bars":2,"name":"Arp"})");
+        const auto* c = s.slotClip (*lead, 0);
+        check (! (bool) r["isError"] && c != nullptr && c->notes.size() == 8 && c->length == 8.0 && c->name == "Arp" && s.scenes.size() == 8
+                   && s.getUndoDepth() == depth + 1,
+               "set_clip writes notes into a slot (a bar of them looped to fill 2), making the first 8 scenes, in one undo step: " + text (r));
+        r = call (R"({"action":"set_clip","track":"Lead","scene":2,"from_clip":)" + String (arr.id) + "}");
+        check (! (bool) r["isError"] && s.slotClip (*lead, 1) != nullptr && s.slotClip (*lead, 1)->name == "Verse riff", "from_clip copies an arrangement clip in: " + text (r));
+        r = call (R"({"action":"set_clip","track":"Lead","scene":1,"to_bar":9})");
+        check (! (bool) r["isError"] && std::any_of (lead->clips.begin(), lead->clips.end(), [] (const Clip& x) { return x.start == 32.0 && x.name == "Arp"; }),
+               "to_bar copies a slot onto the arrangement: " + text (r));
+        r = call (R"({"action":"set_launch","track":"Lead","scene":1,"then":"next","or":"again","chance":75,"after":"2 bars","quantize":"1/4","colour":"#e0a040"})");
+        c = s.slotClip (*lead, 0);
+        check (! (bool) r["isError"] && c->launch.actionA == FollowAction::next && c->launch.actionB == FollowAction::again && c->launch.chanceA == 75
+                   && c->launch.followAfter == 8.0 && c->launch.quantize == LaunchQuantize::quarter && c->launch.colour == Colour (0xffe0a040),
+               "set_launch sets the follow actions, chance, after, quantize and colour: " + text (r));
+        check (text (r).contains ("(75%)"), "and says what the clip will do in plain words");
+        r = call (R"({"action":"set_launch","track":"Lead","scene":"2","then":"clip 1"})");
+        check (! (bool) r["isError"] && s.slotClip (*lead, 1)->launch.actionA == FollowAction::clip && s.slotClip (*lead, 1)->launch.targetA == 1,
+               "\"clip 1\" jumps to row 1");
+        r = call (R"({"action":"set_launch","quantize":"2 bars"})");
+        check (! (bool) r["isError"] && s.launchQuantize == LaunchQuantize::bars2, "set_launch without a track sets the song's quantize");
+        r = call (R"({"action":"scenes","op":"add","name":"Outro"})");
+        check (! (bool) r["isError"] && s.scenes.size() == 9 && s.sceneName (8) == "Outro", "scenes add: " + text (r));
+        r = call (R"({"action":"scenes","op":"rename","scene":1,"name":"Verse"})");
+        check (! (bool) r["isError"] && s.sceneName (0) == "Verse", "scenes rename");
+        r = call (R"({"action":"scenes","op":"move","scene":"Verse","to":3})");
+        check (! (bool) r["isError"] && s.sceneName (2) == "Verse" && s.slotClip (*lead, 2) != nullptr, "scenes move, by name, with its clips");
+        r = call (R"({"action":"scenes","op":"duplicate","scene":3})");
+        check (! (bool) r["isError"] && s.scenes.size() == 10 && s.slotClip (*lead, 3) != nullptr, "scenes duplicate");
+        r = call (R"({"action":"scenes","op":"remove","scene":4})");
+        check (! (bool) r["isError"] && s.scenes.size() == 9 && text (r).contains ("1 clip"), "scenes remove says what went with it: " + text (r));
+
+        const auto grid = JSON::parse (text (call (R"({"action":"get"})")));
+        check (grid["scenes"].size() == 9 && grid["tracks"][0]["slots"].size() == 2 && grid["launch_quantize"].toString() == "2 bars",
+               "get reads the grid back");
+        const auto session = JSON::parse (text (tools.call ("describe_session", var (new DynamicObject()), status)));
+        check ((int) session["session_view"]["clips"] == 2, "describe_session mentions the session view");
+        const auto track = JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"Lead"})"), status)));
+        check (track["session_clips"].size() == 2 && track["session_clips"][0]["does"].toString().isNotEmpty(), "describe_track lists the track's session clips");
+
+        const int before = s.getUndoDepth();
+        r = call (R"({"action":"launch","track":"Lead","scene":"Verse"})");
+        AudioBuffer<float> outs (2, 256);
+        for (int b = 0; b < 4; ++b)
+            eng.audioDeviceIOCallbackWithContext (nullptr, 0, outs.getArrayOfWritePointers(), 2, 256, {});
+        check (! (bool) r["isError"] && eng.isPlaying() && eng.getSessionStatus (lead->id).playing == 2 && s.getUndoDepth() == before,
+               "launch starts the transport and the clip, and isn't an undo step: " + text (r) + " (playing " + String ((int) eng.isPlaying())
+               + ", row " + String (eng.getSessionStatus (lead->id).playing) + ", undo " + String (s.getUndoDepth() - before) + ")");
+        r = call (R"({"action":"launch","launch":"back_to_arrangement"})");
+        for (int b = 0; b < 2; ++b)
+            eng.audioDeviceIOCallbackWithContext (nullptr, 0, outs.getArrayOfWritePointers(), 2, 256, {});
+        check (! (bool) r["isError"] && ! eng.isSessionActive(), "back_to_arrangement: " + text (r));
+        eng.stop();
+
+        for (auto bad : { R"({"action":"set_clip","track":"Vox","scene":1,"pattern":"C4"})", R"({"action":"set_clip","track":"Lead","scene":40,"pattern":"C4"})",
+                          R"({"action":"set_clip","track":"Nobody","scene":1,"pattern":"C4"})", R"({"action":"set_launch","track":"Lead","scene":5,"then":"next"})",
+                          R"({"action":"set_launch","track":"Lead","scene":1,"then":"sideways"})", R"({"action":"set_launch","track":"Lead","scene":1,"chance":140})",
+                          R"({"action":"set_launch","quantize":"soon"})", R"({"action":"launch","track":"Vox","scene":1})",
+                          R"({"action":"scenes","op":"explode","scene":1})", R"({"action":"dance"})", R"({"action":"set_clip","track":"Master","scene":1,"pattern":"C4"})" })
+        {
+            r = call (bad);
+            check ((bool) r["isError"], "refused: " + text (r));
+        }
+        check (s.getUndoDepth() == before, "refusals change nothing");
+        check (assistant::SessionWatch::changesSong ("session", JSON::parse (R"({"action":"set_clip"})"))
+                   && ! assistant::SessionWatch::changesSong ("session", JSON::parse (R"({"action":"get"})"))
+                   && ! assistant::SessionWatch::changesSong ("session", JSON::parse (R"({"action":"launch"})")),
+               "set_clip counts as a change to the song; get and launch don't");
+        s.undo();
+        check (s.scenes.size() == 10, "undo takes the assistant's last change back");
+        eng.audioDeviceStopped();
+        eng.setEdit (nullptr);
     }
 }
 
@@ -9849,7 +10929,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 29 && listed["id"].toString() == "a", "tools/list has the twenty-nine tools");
+        check (listed["result"]["tools"].size() == 30 && listed["id"].toString() == "a", "tools/list has the thirty tools");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);
@@ -10634,6 +11714,7 @@ int main (int argc, char** argv)
     midiInputChannelTests (host, pool, props);
     midiInputCloseTests (host, pool, props);
     drumSequencerTests (host, pool, props, dir);
+    sessionTests (host, pool, props, dir);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

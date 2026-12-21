@@ -298,7 +298,38 @@ struct DiffContext
 {
     double beatsPerBar = 4.0;
     std::map<String, String> returnNamesByUid;
+    std::map<String, String> sceneNames;   // the Session view's scenes by uid: "scene 3 \"Chorus\""
 };
+
+/** The Session view's clips on a track, slot by slot (by their scene's uid). */
+void diffSlots (const var& a, const var& b, const DiffContext& dc, StringArray& changes)
+{
+    std::map<String, var> before, after;
+    for (auto& sl : arrayOf (a)) before[sl["scene"].toString()] = sl["clip"];
+    for (auto& sl : arrayOf (b)) after[sl["scene"].toString()] = sl["clip"];
+    auto where = [&dc] (const String& uid)
+    {
+        auto it = dc.sceneNames.find (uid);
+        return it != dc.sceneNames.end() ? it->second : String ("a removed scene");
+    };
+    StringArray added, removed, edited;
+    for (auto& [uid, c] : after)
+    {
+        auto it = before.find (uid);
+        if (it == before.end())                    added.add (where (uid));
+        else if (! sameClip (it->second, c))       edited.add (where (uid));
+    }
+    for (auto& [uid, c] : before)
+        if (after.count (uid) == 0)
+            removed.add (where (uid));
+    auto list = [] (const StringArray& w, const String& one, const String& many)
+    {
+        return w.size() <= 2 ? one + " in " + w.joinIntoString (" and ") : String (w.size()) + " " + many;
+    };
+    if (! added.isEmpty())   changes.add (list (added, "new session clip", "new session clips"));
+    if (! removed.isEmpty()) changes.add (list (removed, "session clip removed", "session clips removed").replace ("session clip removed in", "session clip removed from"));
+    if (! edited.isEmpty())  changes.add (list (edited, "session clip changed", "session clips changed"));
+}
 
 void diffAutomation (const var& a, const var& b, const DiffContext& dc, StringArray& changes,
                      const var& pluginsBefore = {}, const var& pluginsAfter = {})
@@ -430,6 +461,7 @@ StringArray channelChanges (const var& a, const var& b, const std::map<int, Stri
     diffEq (a["eq"], b["eq"], c, b["plugins"]);
     diffPlugins (a["plugins"], b["plugins"], c);
     diffClips (a["clips"], b["clips"], c);
+    diffSlots (a["slots"], b["slots"], dc, c);
     diffAutomation (a["automation"], b["automation"], dc, c, a["plugins"], b["plugins"]);
     return c;
 }
@@ -469,6 +501,46 @@ StringArray describeChanges (const var& before, const var& after)
     for (auto& r : arrayOf (before["returns"])) dc.returnNamesByUid.insert ({ r["uid"].toString(), r["name"].toString() });
     if (const auto& sig = arrayOf (after["timeSignature"]); sig.size() >= 2 && (int) sig[1] > 0)
         dc.beatsPerBar = (int) sig[0] * 4.0 / (int) sig[1];
+
+    // --- the Session view: launch quantize and scenes
+    auto sceneLabel = [] (const var& sc, int row)
+    {
+        return "scene " + String (row + 1) + (sc["name"].toString().isNotEmpty() ? " " + quoted (sc["name"].toString()) : String());
+    };
+    for (int i = 0; i < arrayOf (before["scenes"]).size(); ++i)
+        dc.sceneNames[arrayOf (before["scenes"])[i]["uid"].toString()] = sceneLabel (arrayOf (before["scenes"])[i], i);
+    for (int i = 0; i < arrayOf (after["scenes"]).size(); ++i)
+        dc.sceneNames[arrayOf (after["scenes"])[i]["uid"].toString()] = sceneLabel (arrayOf (after["scenes"])[i], i);
+    if (before.getProperty ("launchQuantize", "1 bar") != after.getProperty ("launchQuantize", "1 bar"))
+        lines.add ("Launch quantize -> " + after.getProperty ("launchQuantize", "1 bar").toString());
+    if (! same (before["scenes"], after["scenes"]))
+    {
+        std::map<String, var> sa, sb;
+        StringArray orderA, orderB;
+        for (auto& sc : arrayOf (before["scenes"])) { sa[sc["uid"].toString()] = sc; orderA.add (sc["uid"].toString()); }
+        for (auto& sc : arrayOf (after["scenes"]))  { sb[sc["uid"].toString()] = sc; orderB.add (sc["uid"].toString()); }
+        int addedScenes = 0, removedScenes = 0;
+        for (int i = 0; i < orderB.size(); ++i)
+        {
+            auto it = sa.find (orderB[i]);
+            if (it == sa.end())
+                ++addedScenes;
+            else if (it->second["name"].toString() != sb[orderB[i]]["name"].toString())
+                lines.add ("Scene " + String (i + 1) + " renamed " + quoted (sb[orderB[i]]["name"].toString()));
+        }
+        for (auto& uid : orderA)
+            if (sb.count (uid) == 0)
+                ++removedScenes;
+        if (addedScenes > 0)
+            lines.add ("+ " + String (addedScenes) + (addedScenes == 1 ? " scene" : " scenes"));
+        if (removedScenes > 0)
+            lines.add ("- " + String (removedScenes) + (removedScenes == 1 ? " scene" : " scenes") + " removed");
+        StringArray keptA, keptB;
+        for (auto& u : orderA) if (sb.count (u) > 0) keptA.add (u);
+        for (auto& u : orderB) if (sa.count (u) > 0) keptB.add (u);
+        if (keptA != keptB)
+            lines.add ("Scene order changed");
+    }
 
     // --- channels, in the new project's order, then removed ones
     const auto a = channelsOf (before), b = channelsOf (after);

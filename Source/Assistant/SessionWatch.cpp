@@ -140,8 +140,13 @@ SessionChange SessionWatch::compare (const var& project, const File& file) const
     return c;
 }
 
-bool SessionWatch::changesSong (const String& tool)
+bool SessionWatch::changesSong (const String& tool, const var& args)
 {
+    if (tool == "session")   // get and launch don't change the song
+    {
+        const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
+        return action != "get" && action != "launch";
+    }
     return tool == "edit_session" || tool == "write_notes" || tool == "set_plugin_params" || tool == "import_midi" || tool == "convert_to_midi"
         || tool == "drum_sampler" || tool == "keys_sampler" || tool == "drum_pattern" || tool == "clip_tempo_pitch";
 }

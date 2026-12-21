@@ -42,8 +42,9 @@ public:
 
     SessionChange compare (const var& project, const File& file) const;
 
-    /** Tools that change the song, so must not run on an out-of-date picture of it. */
-    static bool changesSong (const String& tool);
+    /** Tools that change the song, so must not run on an out-of-date picture of it. `args`
+        tells apart a tool's calls that only read or play (session get and launch). */
+    static bool changesSong (const String& tool, const var& args = {});
 
 private:
     var last;

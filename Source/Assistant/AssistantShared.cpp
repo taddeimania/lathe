@@ -797,6 +797,45 @@ var toolDefinitions()
                                    { "view", prop ("string", "set_view: drum_sequencer, piano_roll or auto") } },
                                  { "track" }),
                          false));
+        tools.add (tool ("session", "Session view: clips in slots, scenes and launching",
+                         "Lathe's Session view is a grid of clip slots: a column per audio or MIDI track, a row per scene. Session clips "
+                         "are separate from the arrangement: launching one plays it on its track (looping, or once) in time with the "
+                         "song, and silences that track's arrangement until back_to_arrangement. A launch lands on the next quantize "
+                         "point (the song's launch quantize, 1 bar by default, or the clip's own); launching a scene launches its whole "
+                         "row and stops tracks whose slot in that row is empty. A clip can have follow actions: after a time (its length "
+                         "by default) do \"then\" (stop, again, next, previous, first, last, or clip N: row N on the same track), or with "
+                         "a chance do \"or\" instead (e.g. then next, or again, chance 75: 3 times in 4 it moves on). Actions: get (the "
+                         "grid: scenes, every track's slots and what each plays now); set_clip (scene and track: pattern + length_bars "
+                         "writes notes in write_notes' notation into a MIDI slot; from_clip copies an arrangement clip in; to_bar copies "
+                         "the slot onto the arrangement; clear empties it); set_launch (a slot's quantize, loop, then, or, chance, after, "
+                         "then_clip, or_clip, colour; with no track, quantize sets the song's launch quantize); scenes (op add, remove, "
+                         "rename, move or duplicate); launch (launch: slot, scene, stop, stop_all or back_to_arrangement; starts the "
+                         "transport if it's stopped). Changes are one undo step each; launching isn't a change to the song. Only the "
+                         "person records into slots.",
+                         schema ({ { "action", prop ("string", "get (default), set_clip, set_launch, scenes or launch") },
+                                   { "track", prop ("string", "The track: name or id") },
+                                   { "scene", any ("The scene: its row (1 is the top) or its name") },
+                                   { "pattern", prop ("string", "set_clip: notes in write_notes' notation (MIDI tracks), from the start of the clip") },
+                                   { "length_bars", prop ("number", "set_clip with pattern: the clip's length in bars (default 1)") },
+                                   { "name", prop ("string", "set_clip: the clip's name. scenes add/rename: the scene's name") },
+                                   { "from_clip", prop ("integer", "set_clip: an arrangement clip on the same track to copy into the slot (describe_track lists them)") },
+                                   { "to_bar", prop ("number", "set_clip: copy the slot's clip onto the track's arrangement at this bar") },
+                                   { "clear", prop ("boolean", "set_clip: empty the slot") },
+                                   { "quantize", prop ("string", "set_launch: song (the clip follows the song), none, 1/16, 1/8, 1/4, 1/2, 1 bar, 2 bars, 4 bars or 8 bars") },
+                                   { "loop", prop ("boolean", "set_launch: loop (default) or play once") },
+                                   { "then", prop ("string", "set_launch: the follow action: none, stop, again, next, previous, first, last or clip (with then_clip)") },
+                                   { "or", prop ("string", "set_launch: the other follow action, taken when \"then\" doesn't win the chance") },
+                                   { "chance", prop ("number", "set_launch: how likely \"then\" is, 0 to 100 (%). Default 100, or 50 when \"or\" is given") },
+                                   { "after", any ("set_launch: when the follow action happens: beats (8) or \"2 bars\"; 0 = the clip's length") },
+                                   { "then_clip", prop ("integer", "set_launch: the row \"then clip\" launches") },
+                                   { "or_clip", prop ("integer", "set_launch: the row \"or clip\" launches") },
+                                   { "colour", prop ("string", "set_launch: the slot's colour, \"#e0a040\", or \"track\" for the track's") },
+                                   { "op", prop ("string", "scenes: add, remove, rename, move or duplicate") },
+                                   { "at", prop ("integer", "scenes add: the row to put it at (default: the bottom)") },
+                                   { "to", prop ("integer", "scenes move: the row to move it to") },
+                                   { "launch", prop ("string", "launch: slot (track and scene; the default with a track), scene (the default without), stop (a track), stop_all or back_to_arrangement") } },
+                                 {}),
+                         false));
     }
 
     tools.add (tool ("measure_performance", "Measure CPU use",

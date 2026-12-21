@@ -3,6 +3,10 @@
 ```
 Source/
   Model/Edit.*          project model, clip split/trim/clear, clip tempo/pitch and key matching, duplicating a track, undo (with step labels and who), JSON, monitor (cue) mixes
+  Model/Session.cpp     the Session view (in progress): scenes and slots on Edit (add, move, copy to and from
+                        the arrangement), launch quantize and follow-action names and sentences; the engine
+                        side is in Engine.cpp's "Session" section (launch queue, quantized launches, follow
+                        actions, recording into a slot), the assistant's in Assistant/SessionTool.cpp
   Model/Keys.*          the key lane: scales, key names (read and spelled), the key at a beat; where notes sit on a guitar, bass, ukulele and keyboard
   Model/Chords.*        a key's chords by degree (numerals, 7ths, sus, power; letter spelling) and their voicings on guitar, bass, ukulele and keyboard
   Model/GettingStarted.* Help > Getting Started's steps, ticked in the settings at the milestones' moments (kept locally either way)
@@ -18,7 +22,7 @@ Source/
   Engine/Stretch.*      clip tempo and pitch (docs/tempo-and-pitch.md): Signalsmith Stretch renders a clip's file stretched/shifted into a
                         disk cache in the background (StretchCache, owned by the AudioPool), the engine plays the render; tempo detection
   UI/ClipTempoPitch.*   the clip menu's Tempo and Pitch panel, Follow Song Tempo, Match Song Key, the clip's title-bar badge
-  Engine/Engine.*       audio callback, render snapshot, PDC, recording, metronome, export
+  Engine/Engine.*       audio callback, render snapshot, PDC, recording, metronome, export, session clips
   Engine/Bounce.*       Bounce Group to Audio Track: a group's bus (or its tracks summed) rendered onto a new audio track
   Engine/Mp3Writer.*    MP3 export through LAME (fetched by CMake, cmake/lame/config.h)
   Cloud/Milestones.*    the opt-in, anonymous one-time milestones (asked once, MilestonesPanel in UI/Dialogs.cpp)
@@ -33,7 +37,8 @@ Source/
   Assistant/            AI assistant (MCP): Server (127.0.0.1 HTTP, key, JSON-RPC), Tools (what the AI can
                         read and do), MixAnalysis (what analyze_mix measures in an offline render), Service
                         (on/off, message thread), BridgeMain (LatheMCP, stdio <-> Lathe), Notation (the
-                        note notation write_notes and get_notes use: parse and format, docs/notation.md)
+                        note notation write_notes and get_notes use: parse and format, docs/notation.md), SessionTool
+                        (the session tool: the Session view's grid)
   Cloud/                cloud sharing: CloudClient (sign-in, API, uploads), Revisions (local history,
                         snapshots, push / pull), ProjectDiff (change summaries)
   Patcher/              Lathe Patcher: Updater.* (GitHub lookup, download, verify, swap in place) + its window

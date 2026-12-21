@@ -4,6 +4,7 @@
 #include "Stretch.h"
 #include "../Host/RemotePlugin.h"
 #include "../Devices/Device.h"
+#include <bitset>
 #if JUCE_MAC
  #include <sys/sysctl.h>
 #endif
@@ -94,6 +95,68 @@ struct RenderSend
     int busIndex = 0;
 };
 
+/** A session clip, compiled for playback (positions in samples from the start of a pass). */
+struct RenderSlot
+{
+    bool filled = false, midi = false;
+    int64 length = 1;               // samples per pass
+    bool loop = true;
+    double quantizeBeats = -1.0;    // when it launches; -1: the song's setting
+    int64 followAfter = 0;          // samples from its launch to its follow action; 0: none
+    FollowAction actionA = FollowAction::none, actionB = FollowAction::none;
+    int chanceA = 100, targetA = 0, targetB = 0;   // targets: 0-based rows
+    std::vector<RenderMidi> events;  // before `length`, sorted (note-offs first at a sample)
+    std::vector<uint8> skipped;      // chance notes (as RenderTrack::skipped)
+    RenderClip audio;                // start 0, end `length`
+};
+
+constexpr int kQueuedStop = -2;
+constexpr int kSessionFade = 64;    // samples: a launch fades in, a switch fades the old clip out
+constexpr int kMaxSegments = 32;
+
+/** What a track is doing in the session. Lives in its RenderTrack, and installGraph hands it on
+    to the next snapshot (rows by scene tag, positions kept in beats), so editing doesn't stop
+    what plays. The audio thread changes it, in advanceSession only. */
+struct SessionPlay
+{
+    bool overriding = false;     // the arrangement is silent
+    int playing = -1;            // row
+    int64 launchedAt = 0;        // session clock when it (re)started: pass 0 begins here
+    int64 followAt = -1;         // session clock of its follow action, -1: none
+    int queued = -1;             // row, kQueuedStop, or -1
+    int64 queuedAt = 0;
+    bool queuedRecord = false;   // the queued launch records into an empty slot
+    bool awaitingClip = false;   // plays a take that isn't in the snapshot yet
+    bool needFlush = false;      // end the held notes at the next chunk (a row went away)
+    // recording into a slot
+    SlotTake* take = nullptr;
+    int recRow = -1;
+    int64 recStart = -1, recStopAt = -1;
+    // the old clip's fade-out after a switch (audio)
+    int tailRow = -1;
+    int64 tailElapsed = 0;
+    int tailLeft = 0;
+    // notes on at the instrument: the session clip's, and the arrangement's
+    std::bitset<128> held, arrHeld;
+    float arrGain = 1.0f;        // the arrangement's audio, ramped when it's silenced or comes back
+    Random dice;                 // follow actions' chance
+
+    bool idle() const noexcept
+    {
+        return ! overriding && playing < 0 && queued == -1 && tailLeft <= 0 && take == nullptr && ! needFlush && arrGain >= 1.0f;
+    }
+};
+
+/** A stretch of the chunk in which the track plays one thing. */
+struct SessionSegment
+{
+    int from = 0, to = 0;
+    int row = -1;                // the session clip playing, or -1
+    int64 elapsed = 0;           // samples since it launched, at `from`
+    bool arrangement = true;     // the arrangement plays here
+    bool flush = false;          // end the session clip's held notes at `from`
+};
+
 struct RenderTrack
 {
     std::shared_ptr<Track> track;
@@ -143,6 +206,20 @@ struct RenderTrack
 
     RecordTake* take = nullptr;       // set while recording
     MidiTake* midiTake = nullptr;
+
+    // the session (docs/session.md)
+    std::vector<RenderSlot> slots;    // by row (Edit::scenes)
+    SessionPlay session;
+    // this chunk, from advanceSession: no segments = the arrangement as always
+    std::array<SessionSegment, kMaxSegments> segs;
+    int numSegs = 0;
+    int tailFrom = 0, tailCount = 0, tailRow = -1;   // the fade-out to render this chunk
+    int64 tailElapsed = 0;
+    int tailDone = 0;                  // samples of the fade already played before this chunk
+    int recFrom = 0, recTo = 0;        // the slot recording's samples in this chunk
+    SlotTake* recTake = nullptr;
+    int64 chunkClock = 0;              // the session clock at the chunk's start
+    float arrGainStart = 1.0f;         // the arrangement's gain at the chunk's start
 };
 
 /** A cue mix: channels are tapped after their plug-ins, before their main fader. */
@@ -233,6 +310,11 @@ struct RenderGraph
     std::vector<RenderCue> cues;
     AudioBuffer<float> scratch, click;
 
+    // the session: the scenes' tags in row order (to find rows again after a rebuild), and the
+    // song's launch quantize
+    std::vector<String> sceneUids;
+    double launchQuantizeBeats = 4.0;
+
     std::unique_ptr<AutomationSet> automation;
     // Per-sample work for automation, used only in the ordered mixing pass (never in parallel).
     std::vector<float> autoGain, autoPan, autoMute, autoL, autoR, autoSend;
@@ -277,6 +359,33 @@ struct MidiTake
     int64 startSample = -1, endSample = 0;
     int64 offset = 0;            // latency to take off: played notes only (generated ones are on time)
     String generatedBy;          // the plug-in whose notes this is, when recorded on its own track
+};
+
+/** A recording into an empty session slot (Engine::launchSlot on an armed track). Made on the
+    message thread (it opens the file), filled by the audio thread, and put into the song by
+    finishSlotRecordings once the audio thread says it's done. */
+struct SlotTake
+{
+    std::shared_ptr<Track> track;
+    String sceneUid;
+    bool audio = false;
+    RecordTake rec;              // audio
+    MidiTake midi;               // MIDI
+    int64 offset = 0;            // latency: the take runs this much longer than the clip
+    // set by the audio thread, read by the message thread once `state` is done
+    int64 startClock = -1, stopClock = -1;
+    bool loops = false;          // the person launched it again: it plays on from there
+    enum { waiting, recording, done, cancelled };
+    std::atomic<int> state { waiting };
+};
+
+/** A track's SessionStatus, as the audio thread last wrote it. */
+struct Engine::SessionCell
+{
+    std::atomic<int> trackId { -1 }, playing { -1 }, queued { -1 }, recording { -1 };
+    std::atomic<bool> stopQueued { false }, recordQueued { false }, overriding { false };
+    std::atomic<double> beats { 0.0 };
+    std::array<std::atomic<uint64>, Edit::kMaxScenes / 64> filled {};   // which rows hold a clip
 };
 
 struct RecordSession
@@ -324,7 +433,8 @@ Engine::Engine (PluginHost& h, AudioPool& p, PropertiesFile& settings)
     diskThread.startThread (Thread::Priority::high);
     deviceManager.addMidiInputDeviceCallback ({}, this);
     midiDeviceConnection = MidiDeviceListConnection::make ([this] { refreshMidiDevices(); });
-    startTimer (500);
+    sessionCells.reset (new SessionCell[kMaxSessionTracks]);
+    startTimer (50);   // slot recordings go into the song quickly; the rest runs every 500 ms
 
     // For the thread checks (CI's ThreadSanitizer job): LATHE_TEST_THREADS=n renders on n
     // threads and shares out every block, however small, so every test goes through the
@@ -351,6 +461,13 @@ Engine::~Engine()
 
     renderPool.reset();
     graph.reset();
+    for (auto& take : slotTakes)   // recordings into slots that never finished
+        if (take->audio && take->rec.writer != nullptr)
+        {
+            take->rec.writer.reset();
+            take->rec.file.deleteFile();
+        }
+    slotTakes.clear();
     diskThread.stopThread (2000);
 }
 
@@ -572,6 +689,12 @@ void Engine::handleAsyncUpdate()
 
 void Engine::timerCallback()
 {
+    // A slot recording that's finished goes into the song now, so its loop is heard straight away.
+    finishSlotRecordings();
+    if (++timerTicks < 10)
+        return;
+    timerTicks = 0;
+
     // Playback stopped by itself (setAutoStop): back to the insert marker, as Stop does.
     if (autoStopped.exchange (false) && edit != nullptr && ! playing)
     {
@@ -839,6 +962,9 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
     g->loopStart = (int64) std::llround (edit->loopStart * g->samplesPerBeat);
     g->loopEnd = (int64) std::llround (edit->loopEnd * g->samplesPerBeat);
     g->scratch.setSize (2, bs);
+    for (auto& sc : edit->scenes)
+        g->sceneUids.push_back (sc.uid);
+    g->launchQuantizeBeats = session::quantizeBeats (edit->launchQuantize, edit->beatsPerBar());
 
     std::map<int, int> busIndex;
     for (size_t i = 0; i < edit->buses.size(); ++i)
@@ -973,6 +1099,102 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
 
         // Notes that play by chance roll their own dice (a fixed seed in tests).
         rt.chanceDice.setSeed (chanceSeed.load() != 0 ? chanceSeed.load() + t->id : Random::getSystemRandom().nextInt64());
+        // ...and so do follow actions (installGraph keeps a playing track's dice going).
+        rt.session.dice.setSeed (followSeed.load() != 0 ? followSeed.load() + t->id * 7919 : Random::getSystemRandom().nextInt64());
+
+        // Session clips, by row.
+        if (t->holdsClips())
+        {
+            const auto chan = (uint8) (rt.midiChannel - 1);
+            rt.slots.resize (edit->scenes.size());
+            for (size_t row = 0; row < edit->scenes.size(); ++row)
+            {
+                auto it = t->slots.find (edit->scenes[row].uid);
+                if (it == t->slots.end())
+                    continue;
+                const auto& c = it->second;
+                auto& rs = rt.slots[row];
+                rs.midi = c.kind == ClipKind::midi;
+                rs.length = jmax ((int64) 1, (int64) std::llround (c.length * g->samplesPerBeat));
+                const auto& l = c.launch;
+                rs.loop = l.loop;
+                rs.quantizeBeats = l.quantize == LaunchQuantize::song ? -1.0 : session::quantizeBeats (l.quantize, edit->beatsPerBar());
+                if (l.hasFollow())
+                    rs.followAfter = jmax ((int64) 1, l.followAfter > 0.0 ? (int64) std::llround (l.followAfter * g->samplesPerBeat) : rs.length);
+                rs.actionA = l.actionA;
+                rs.actionB = l.actionB;
+                rs.chanceA = l.actionB == FollowAction::none && l.chanceA >= 100 ? 100 : jlimit (0, 100, l.chanceA);
+                rs.targetA = l.targetA - 1;
+                rs.targetB = l.targetB - 1;
+
+                if (rs.midi)
+                {
+                    for (auto& n : c.notes)
+                    {
+                        if (n.start >= c.length || n.start < 0.0 || ! t->pitchPlays (n.pitch))
+                            continue;
+                        const auto vel = (uint8) jlimit (1, 127, roundToInt (n.velocity * 127.0f));
+                        RenderMidi on  { (int64) std::llround (n.start * g->samplesPerBeat), { (uint8) (0x90 | chan), (uint8) n.pitch, vel }, 3 };
+                        RenderMidi off { (int64) std::llround (jmin (n.start + n.length, c.length) * g->samplesPerBeat), { (uint8) (0x80 | chan), (uint8) n.pitch, 0 }, 3 };
+                        if (on.sample >= rs.length)
+                            continue;
+                        if (off.sample <= on.sample)
+                            off.sample = on.sample + 1;
+                        if (n.chance < 1.0f)
+                        {
+                            on.pair = off.pair = (int32) rs.skipped.size();
+                            on.chance = n.chance;
+                            rs.skipped.push_back (0);
+                        }
+                        rs.events.push_back (on);
+                        if (off.sample < rs.length)   // one at the end: the pass's end sends it
+                            rs.events.push_back (off);
+                    }
+                    for (auto& e : c.events)
+                    {
+                        if (e.beat < 0.0 || e.beat >= c.length || e.size <= 0)
+                            continue;
+                        RenderMidi m;
+                        m.sample = (int64) std::llround (e.beat * g->samplesPerBeat);
+                        if (m.sample >= rs.length)
+                            continue;
+                        m.size = (uint8) e.size;
+                        for (int b = 0; b < e.size; ++b)
+                            m.data[b] = e.data[b];
+                        if (m.data[0] >= 0x80 && m.data[0] < 0xf0)
+                            m.data[0] = (uint8) ((m.data[0] & 0xf0) | chan);
+                        rs.events.push_back (m);
+                    }
+                    std::sort (rs.events.begin(), rs.events.end(), [] (const RenderMidi& a, const RenderMidi& b)
+                    {
+                        if (a.sample != b.sample)
+                            return a.sample < b.sample;
+                        return (a.data[0] & 0xf0) == 0x80 && (b.data[0] & 0xf0) != 0x80;
+                    });
+                    rs.filled = true;
+                }
+                else if (auto src = pool.get (c.file))
+                {
+                    // As an arrangement clip plays (renderClips), from 0 to its length.
+                    rs.audio.start = 0;
+                    rs.audio.end = rs.length;
+                    rs.audio.sourceOffset = c.sourceOffset;
+                    rs.audio.gain = Decibels::decibelsToGain (c.gainDb, -100.0f);
+                    rs.audio.source = src;
+                    if (c.needsStretch (edit->tempo))
+                    {
+                        const double ratio = c.stretchRatio (edit->tempo);
+                        rs.audio.stretched = pool.getStretches().get (c.file, ratio, c.pitchShift());
+                        rs.audio.sourceOffset = (int64) std::llround ((double) c.sourceOffset * ratio);
+                    }
+                    rs.filled = true;
+                }
+                else
+                {
+                    rs.filled = true;   // its file is missing: it launches and plays silence
+                }
+            }
+        }
 
         // MIDI clips flattened to timestamped events
         const auto chan = (uint8) (rt.midiChannel - 1);
@@ -1326,11 +1548,133 @@ void Engine::installGraph (std::unique_ptr<RenderGraph> g)
                 }
             }
 
+            // What the session is playing carries on in the new snapshot.
+            handOnSession (graph.get(), g.get());
+
             old = std::move (graph);
             graph = std::move (g);
         }
     }
     // `old` is destroyed here, on the message thread, outside the lock.
+}
+
+void Engine::handOnSession (RenderGraph* from, RenderGraph* to)
+{
+    // Called with graphLock held: the audio thread isn't using either snapshot.
+    auto cancel = [] (SlotTake* take)
+    {
+        if (take != nullptr && take->state.load() != SlotTake::done)
+            take->state = SlotTake::cancelled;
+    };
+
+    if (to == nullptr)
+    {
+        if (from != nullptr)
+            for (auto& rt : from->tracks)
+                cancel (rt.session.take);
+        for (int i = 0; i < kMaxSessionTracks; ++i)
+            sessionCells[(size_t) i].trackId = -1;
+        return;
+    }
+
+    auto rowIn = [] (const RenderGraph& a, const RenderGraph& b, int row) -> int
+    {
+        if (row < 0 || row >= (int) a.sceneUids.size())
+            return row == kQueuedStop ? kQueuedStop : -1;
+        const auto& uid = a.sceneUids[(size_t) row];
+        for (size_t i = 0; i < b.sceneUids.size(); ++i)
+            if (b.sceneUids[i] == uid)
+                return (int) i;
+        return -1;
+    };
+
+    std::set<const RenderTrack*> handedOn;
+    for (auto& rt : to->tracks)
+    {
+        if (from == nullptr)
+            break;
+        const RenderTrack* old = nullptr;
+        for (auto& o : from->tracks)
+            if (o.track == rt.track)
+                old = &o;
+        if (old == nullptr)
+            continue;
+        handedOn.insert (old);
+        rt.session.dice = old->session.dice;   // the rolls carry on
+        rt.session.arrHeld = old->session.arrHeld;
+        if (old->session.idle())
+            continue;
+
+        auto s = old->session;
+        // Positions are kept in beats, so a tempo change keeps the clip where it was in the bar.
+        const double scale = from->samplesPerBeat > 0.0 ? to->samplesPerBeat / from->samplesPerBeat : 1.0;
+        auto rescale = [&] (int64 at) { return sessionClock + (int64) std::llround ((double) (at - sessionClock) * scale); };
+        s.launchedAt = rescale (s.launchedAt);
+        if (s.followAt >= 0) s.followAt = jmax (sessionClock, rescale (s.followAt));
+        if (s.queued != -1)  s.queuedAt = jmax (sessionClock, rescale (s.queuedAt));
+
+        auto filled = [&] (int row) { return row >= 0 && row < (int) rt.slots.size() && rt.slots[(size_t) row].filled; };
+        const bool wasPlaying = s.playing >= 0;
+        s.playing = rowIn (*from, *to, s.playing);
+        if (s.playing >= 0 && filled (s.playing))
+            s.awaitingClip = false;
+        else if (s.playing >= 0 && ! s.awaitingClip)
+            s.playing = -1;   // its clip was taken out of the slot
+        if (wasPlaying && s.playing < 0)
+        {
+            s.followAt = -1;
+            s.awaitingClip = false;
+            s.needFlush = true;
+        }
+        s.tailRow = rowIn (*from, *to, s.tailRow);
+        if (s.tailRow < 0 || ! filled (s.tailRow))
+            s.tailLeft = 0;
+        s.recRow = rowIn (*from, *to, s.recRow);
+        if (s.queued >= 0)
+        {
+            s.queued = rowIn (*from, *to, s.queued);
+            if (s.queued < 0 || (! s.queuedRecord && ! filled (s.queued) && s.queued != s.recRow))
+                s.queued = -1;
+        }
+        if (s.take != nullptr && s.recRow < 0)
+        {
+            cancel (s.take);   // its scene was deleted
+            s.take = nullptr;
+            s.recStart = s.recStopAt = -1;
+        }
+        if (s.queuedRecord && (s.take == nullptr || s.queued < 0))
+        {
+            s.queuedRecord = false;
+            s.queued = -1;
+        }
+        rt.session = s;
+    }
+    // A track that's gone drops its recording.
+    if (from != nullptr)
+        for (auto& o : from->tracks)
+            if (handedOn.count (&o) == 0)
+                cancel (o.session.take);
+
+    // Which cell is which track's, and which of its rows hold clips (lock-free for any thread).
+    for (int i = 0; i < kMaxSessionTracks; ++i)
+    {
+        auto& cell = sessionCells[(size_t) i];
+        if (i >= (int) to->tracks.size())
+        {
+            cell.trackId = -1;
+            continue;
+        }
+        const auto& rt = to->tracks[(size_t) i];
+        cell.trackId = rt.track->id;
+        for (size_t w = 0; w < cell.filled.size(); ++w)
+        {
+            uint64 bits = 0;
+            for (size_t b = 0; b < 64; ++b)
+                if (const auto row = w * 64 + b; row < rt.slots.size() && rt.slots[row].filled)
+                    bits |= (uint64) 1 << b;
+            cell.filled[w] = bits;
+        }
+    }
 }
 
 void Engine::rebuild()
@@ -1378,6 +1722,7 @@ void Engine::setEdit (Edit* e)
     recording = false;
     clearAutoStop();
     installGraph (nullptr);
+    finishSlotRecordings();   // (any left are cancelled: their files go)
     edit = e;
     positionSamples = 0;
     rebuild();
@@ -1850,6 +2195,14 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
         collectors[i]->removeNextBlockOfMessages (liveMidi[i], n);
     }
 
+    // Session commands (launches, stops), for advanceSession.
+    if (const int ready = sessionFifo.getNumReady(); ready > 0)
+    {
+        const int room = (int) sessionPending.size() - sessionPendingCount;
+        const auto scope = sessionFifo.read (jmin (ready, room));
+        scope.forEach ([this] (int index) { sessionPending[(size_t) sessionPendingCount++] = sessionQueue[(size_t) index]; });
+    }
+
     // Notes to hear (the piano roll), for this block.
     previewCount = 0;
     if (const int ready = previewFifo.getNumReady(); ready > 0)
@@ -2193,6 +2546,13 @@ void Engine::renderChunk (RenderGraph& g, int64 pos, int len, int offset, bool r
             c.trackSum.clear (0, len);
             c.sum.clear (0, len);
         }
+
+    // The session plays live only (exports and Bounce render the arrangement).
+    if (realtime)
+        advanceSession (g, pos, len, rolling);
+    else
+        for (auto& rt : g.tracks)
+            rt.numSegs = 0, rt.tailCount = 0, rt.recTake = nullptr;
 
     renderTracks (g, pos, len, offset, rolling, inDev, numIn, realtime, notesOff);
     for (auto i : g.order)
@@ -2651,12 +3011,23 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
                 monitorInput = monitorInput || mon == (int) Monitor::automatic;
         }
 
+    // Recording into a session slot (on an armed track), in this chunk's [recFrom, recTo).
+    auto* slotTake = realtime && rt.recTake != nullptr && rt.recTo > rt.recFrom ? rt.recTake : nullptr;
+
     if (rt.kind == TrackKind::audio)
     {
         if (rolling && ! recordingHere)
-            renderClips (g, rt, pos, len);
+        {
+            if (rt.numSegs == 0)
+                renderClips (g, rt, pos, len);
+            else
+            {
+                arrangementAudio (g, rt, pos, len);
+                sessionAudio (rt, len);
+            }
+        }
 
-        if (realtime && (monitorInput || recordingHere) && (rt.inputChannel >= 0 || rt.inputTrack >= 0))
+        if (realtime && (monitorInput || recordingHere || slotTake != nullptr) && (rt.inputChannel >= 0 || rt.inputTrack >= 0))
         {
             // From another track (already processed this block), or from the interface.
             const float* left = nullptr;
@@ -2687,6 +3058,17 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
                 take->numSamples += len;
             }
 
+            if (slotTake != nullptr && slotTake->audio && slotTake->rec.writer != nullptr)
+            {
+                auto& take = slotTake->rec;
+                const int n = rt.recTo - rt.recFrom;
+                const float* data[2] = { left != nullptr ? left + rt.recFrom : zeros.get(),
+                                         right != nullptr ? right + rt.recFrom : zeros.get() };
+                if (! take.writer->write (data, n))
+                    take.overflow = true;
+                take.numSamples += n;
+            }
+
             if (monitorInput)
             {
                 if (left != nullptr)  buf.addFrom (0, 0, left, len);
@@ -2699,6 +3081,8 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
         const int ch = rt.midiChannel;
         if (notesOff)
         {
+            rt.session.arrHeld.reset();   // (all notes off ends them)
+            rt.session.held.reset();
             rt.midi.addEvent (MidiMessage::controllerEvent (ch, 64, 0), 0);
             rt.midi.addEvent (MidiMessage::allNotesOff (ch), 0);
         }
@@ -2710,21 +3094,30 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
                     rt.midi.addEvent (e.velocity > 0 ? MidiMessage::noteOn (ch, e.note, e.velocity)
                                                      : MidiMessage::noteOff (ch, e.note), 0);
 
-        if (rolling && ! recordingHere)
+        if (rolling && ! recordingHere && rt.numSegs > 0)
+        {
+            arrangementMidi (rt, pos, len);   // where the session lets it
+            sessionMidi (rt, len);
+        }
+        else if (rolling && ! recordingHere)
         {
             auto& ev = rt.midiEvents;
+            auto& held = rt.session.arrHeld;   // (so the session can end them if it takes over)
             auto it = std::lower_bound (ev.begin(), ev.end(), pos, [] (const RenderMidi& e, int64 p) { return e.sample < p; });
             for (; it != ev.end() && it->sample < pos + len; ++it)
             {
+                const int type = it->data[0] & 0xf0;
                 if (it->pair >= 0)
                 {
                     // A hit that plays by chance: roll on its note-on; its note-off follows suit.
                     auto& skip = rt.skipped[(size_t) it->pair];
-                    if ((it->data[0] & 0xf0) == 0x90)
+                    if (type == 0x90)
                         skip = rt.chanceDice.nextFloat() >= it->chance ? 1 : 0;
                     if (skip != 0)
                         continue;
                 }
+                if (type == 0x90 && it->data[2] > 0)    held.set (it->data[1] & 0x7f);
+                else if (type == 0x80 || type == 0x90)  held.reset (it->data[1] & 0x7f);
                 rt.midi.addEvent (it->data, it->size, (int) (it->sample - pos));
             }
         }
@@ -2739,6 +3132,7 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
         // Played notes are recorded as they come in; generated ones where the generator
         // hands them on (after the plug-ins, below).
         auto* inputTake = rt.recordGenerated ? nullptr : take;
+        auto* slotMidi = slotTake != nullptr && ! slotTake->audio ? &slotTake->midi : nullptr;
         auto addIncoming = [&] (const uint8* src, int size, int s)
         {
             uint8 data[3] {};
@@ -2748,9 +3142,12 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
             rt.midi.addEvent (data, size, s);
             if (inputTake != nullptr && inputTake->events.size() < inputTake->events.capacity())
                 inputTake->events.push_back ({ pos + s, { data[0], data[1], data[2] }, (uint8) size });
+            // A slot recording keeps the session clock's time (the clip is cut from it).
+            if (slotMidi != nullptr && s >= rt.recFrom && s < rt.recTo && slotMidi->events.size() < slotMidi->events.capacity())
+                slotMidi->events.push_back ({ rt.chunkClock + s, { data[0], data[1], data[2] }, (uint8) size });
         };
 
-        if (realtime && (monitorInput || recordingHere))
+        if (realtime && (monitorInput || recordingHere || slotMidi != nullptr))
         {
             if (rt.inputTrack >= 0)
             {
@@ -3008,6 +3405,971 @@ void Engine::renderMetronome (RenderGraph& g, int64 pos, int len)
             out[i] = s;
         }
     }
+}
+
+//==============================================================================
+// Session (docs/session.md)
+//==============================================================================
+namespace
+{
+    enum SessionCommandType { cmdLaunchSlot = 1, cmdLaunchScene, cmdStopTrack, cmdStopAll, cmdBack };
+}
+
+void Engine::pushSessionCommand (const SessionCommand& c)
+{
+    const SpinLock::ScopedLockType sl (sessionPushLock);   // producers only: the audio thread never takes it
+    const auto scope = sessionFifo.write (1);
+    scope.forEach ([this, &c] (int index) { sessionQueue[(size_t) index] = c; });
+}
+
+namespace
+{
+    bool onMessageThread()
+    {
+        auto* mm = MessageManager::getInstanceWithoutCreating();
+        return mm != nullptr && mm->isThisTheMessageThread();
+    }
+}
+
+void Engine::launchSlot (int trackId, int row)
+{
+    if (row < 0 || row >= Edit::kMaxScenes)
+        return;
+    if (! onMessageThread())
+    {
+        // A clip in the slot: straight onto the queue. An empty slot may mean a recording, whose
+        // file has to be opened on the message thread.
+        for (int i = 0; i < kMaxSessionTracks; ++i)
+            if (sessionCells[(size_t) i].trackId.load() == trackId)
+            {
+                if ((sessionCells[(size_t) i].filled[(size_t) row / 64].load() >> (row % 64)) & 1)
+                {
+                    pushSessionCommand ({ cmdLaunchSlot, trackId, row, nullptr });
+                    if (! playing.load())
+                        MessageManager::callAsync ([this] { if (edit != nullptr && ! playing) play(); });
+                    return;
+                }
+                break;
+            }
+        MessageManager::callAsync ([this, trackId, row] { launchSlot (trackId, row); });
+        return;
+    }
+
+    SlotTake* take = nullptr;
+    if (edit != nullptr)
+        if (auto t = edit->findTrack (trackId); t != nullptr && t->holdsClips() && t->arm.load()
+                                                && edit->slotClip (*t, row) == nullptr && row < (int) edit->scenes.size())
+        {
+            // An empty slot on an armed track: record into it.
+            if (auto made = makeSlotTake (*t, row))
+            {
+                take = made.get();
+                slotTakes.push_back (std::move (made));
+            }
+        }
+    pushSessionCommand ({ cmdLaunchSlot, trackId, row, take });
+    if (edit != nullptr && ! playing)
+        play();
+}
+
+void Engine::launchScene (int row)
+{
+    if (row < 0 || row >= Edit::kMaxScenes)
+        return;
+    pushSessionCommand ({ cmdLaunchScene, -1, row, nullptr });
+    if (! playing.load())
+    {
+        if (onMessageThread())
+            play();
+        else
+            MessageManager::callAsync ([this] { if (edit != nullptr && ! playing) play(); });
+    }
+}
+
+void Engine::stopTrackClips (int trackId)   { pushSessionCommand ({ cmdStopTrack, trackId, -1, nullptr }); }
+void Engine::stopAllClips()                  { pushSessionCommand ({ cmdStopAll, -1, -1, nullptr }); }
+void Engine::backToArrangement()             { pushSessionCommand ({ cmdBack, -1, -1, nullptr }); }
+
+Engine::SessionStatus Engine::getSessionStatus (int trackId) const
+{
+    SessionStatus st;
+    for (int i = 0; i < kMaxSessionTracks; ++i)
+    {
+        auto& c = sessionCells[(size_t) i];
+        const int id = c.trackId.load (std::memory_order_relaxed);
+        if (id < 0 && i > 0)
+            break;
+        if (id != trackId)
+            continue;
+        st.playing = c.playing.load (std::memory_order_relaxed);
+        st.queued = c.queued.load (std::memory_order_relaxed);
+        st.stopQueued = c.stopQueued.load (std::memory_order_relaxed);
+        st.recording = c.recording.load (std::memory_order_relaxed);
+        st.recordQueued = c.recordQueued.load (std::memory_order_relaxed);
+        st.overriding = c.overriding.load (std::memory_order_relaxed);
+        st.beats = c.beats.load (std::memory_order_relaxed);
+        break;
+    }
+    return st;
+}
+
+bool Engine::isSessionActive() const
+{
+    for (int i = 0; i < kMaxSessionTracks; ++i)
+    {
+        auto& c = sessionCells[(size_t) i];
+        if (c.trackId.load (std::memory_order_relaxed) < 0 && i > 0)
+            break;
+        if (c.overriding.load (std::memory_order_relaxed) || c.playing.load (std::memory_order_relaxed) >= 0
+            || c.recording.load (std::memory_order_relaxed) >= 0)
+            return true;
+    }
+    return false;
+}
+
+//==============================================================================
+// The audio thread's side. advanceSession runs once per chunk, in order, before the tracks render:
+// it takes the commands, then walks each track through the chunk event by event (a launch at its
+// quantize point, a follow action, a clip's end), cutting the chunk into segments, each playing
+// one thing. renderTrack (any render thread) plays the segments. Everything is a function of the
+// session clock, so it's the same at any block size and on any number of threads.
+
+void Engine::applySessionCommand (RenderGraph& g, const SessionCommand& c, int64 pos, bool immediate)
+{
+    const int64 now = sessionClock;
+    // The next point on the song's bar grid (from beat 0) `beats` long, as a session clock time.
+    auto quantized = [&] (double beats) -> int64
+    {
+        if (immediate || beats <= 0.0 || g.samplesPerBeat <= 0.0)
+            return now;
+        const double grid = beats * g.samplesPerBeat;
+        const auto k = (int64) std::ceil ((double) pos / grid - 1.0e-9);
+        const auto at = (int64) std::llround ((double) k * grid);
+        return now + jmax ((int64) 0, at - pos);
+    };
+    auto songQuantized = [&] { return quantized (g.launchQuantizeBeats); };
+
+    auto queueStop = [&] (RenderTrack& rt)
+    {
+        auto& s = rt.session;
+        if (s.playing < 0 && s.take == nullptr && s.queued == -1)
+            return;
+        s.queued = kQueuedStop;
+        s.queuedAt = songQuantized();
+        s.queuedRecord = false;
+    };
+
+    auto launch = [&] (RenderTrack& rt, int row, SlotTake* take)
+    {
+        auto& s = rt.session;
+        if (row >= (int) rt.slots.size())
+        {
+            if (take != nullptr) take->state = SlotTake::cancelled;
+            return;
+        }
+        const auto& slot = rt.slots[(size_t) row];
+        if (s.take != nullptr && s.recRow == row && s.recStart >= 0 && s.recStopAt < 0)
+        {
+            // Launched again while recording: stop at the next quantize point and loop from there.
+            s.queued = row;
+            s.queuedAt = songQuantized();
+            s.queuedRecord = false;
+            if (take != nullptr) take->state = SlotTake::cancelled;
+            return;
+        }
+        if (! slot.filled)
+        {
+            if (take != nullptr && (s.take == nullptr || s.recStart < 0))
+            {
+                if (s.take != nullptr)
+                    s.take->state = SlotTake::cancelled;   // a recording queued elsewhere on the track
+                s.take = take;
+                s.recRow = row;
+                s.recStart = s.recStopAt = -1;
+                s.queued = row;
+                s.queuedAt = songQuantized();
+                s.queuedRecord = true;
+                return;
+            }
+            if (take != nullptr)
+                take->state = SlotTake::cancelled;
+            queueStop (rt);
+            return;
+        }
+        s.queued = row;
+        s.queuedAt = quantized (slot.quantizeBeats >= 0.0 ? slot.quantizeBeats : g.launchQuantizeBeats);
+        s.queuedRecord = false;
+    };
+
+    auto findTrack = [&] (int id) -> RenderTrack*
+    {
+        for (auto& rt : g.tracks)
+            if (rt.track->id == id && rt.track->holdsClips())
+                return &rt;
+        return nullptr;
+    };
+
+    switch (c.type)
+    {
+        case cmdLaunchSlot:
+            if (auto* rt = findTrack (c.trackId))
+                launch (*rt, c.row, c.take);
+            else if (c.take != nullptr)
+                c.take->state = SlotTake::cancelled;
+            break;
+        case cmdLaunchScene:
+            for (auto& rt : g.tracks)
+                if (rt.track->holdsClips())
+                {
+                    if (c.row < (int) rt.slots.size() && rt.slots[(size_t) c.row].filled)
+                        launch (rt, c.row, nullptr);
+                    else
+                        queueStop (rt);
+                }
+            break;
+        case cmdStopTrack:
+            if (auto* rt = findTrack (c.trackId))
+                queueStop (*rt);
+            break;
+        case cmdStopAll:
+            for (auto& rt : g.tracks)
+                if (rt.track->holdsClips())
+                    queueStop (rt);
+            break;
+        case cmdBack:
+            for (auto& rt : g.tracks)
+            {
+                auto& s = rt.session;
+                s.overriding = false;
+                s.queued = -1;
+                s.queuedRecord = false;
+                if (s.playing >= 0 || s.awaitingClip)
+                {
+                    if (s.playing >= 0 && s.playing < (int) rt.slots.size() && ! rt.slots[(size_t) s.playing].midi)
+                    {
+                        s.tailRow = s.playing;
+                        s.tailElapsed = now - s.launchedAt;
+                        s.tailLeft = kSessionFade;
+                    }
+                    s.playing = -1;
+                    s.followAt = -1;
+                    s.awaitingClip = false;
+                    s.needFlush = true;
+                }
+                if (s.take != nullptr)
+                {
+                    if (s.recStart >= 0 && s.recStopAt < 0)
+                        s.recStopAt = now;   // keeps what it has
+                    else if (s.recStart < 0)
+                    {
+                        s.take->state = SlotTake::cancelled;
+                        s.take = nullptr;
+                    }
+                }
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+void Engine::advanceSession (RenderGraph& g, int64 pos, int len, bool rolling)
+{
+    const bool started = rolling && ! sessionWasRolling;
+    const bool stopped = ! rolling && sessionWasRolling;
+    sessionWasRolling = rolling;
+
+    // The transport stopped: every session clip stops (the transport's note-offs end their notes);
+    // the tracks stay off their arrangement until Back to Arrangement, as in Ableton.
+    if (stopped)
+        for (auto& rt : g.tracks)
+        {
+            auto& s = rt.session;
+            s.playing = -1;
+            s.followAt = -1;
+            s.queued = -1;
+            s.queuedRecord = false;
+            s.awaitingClip = false;
+            s.tailLeft = 0;
+            s.held.reset();
+            s.arrHeld.reset();
+            if (s.take != nullptr)
+            {
+                if (s.recStart >= 0)
+                {
+                    s.take->startClock = s.recStart;
+                    s.take->stopClock = s.recStopAt >= 0 ? s.recStopAt : sessionClock;
+                    s.take->state.store (SlotTake::done, std::memory_order_release);
+                }
+                else
+                    s.take->state = SlotTake::cancelled;
+                s.take = nullptr;
+                s.recStart = s.recStopAt = -1;
+                s.recRow = -1;
+            }
+        }
+
+    // Commands: while rolling, all of them; while stopped, the ones that need no transport (a
+    // launch waits for the transport launchSlot started).
+    {
+        int kept = 0;
+        for (int i = 0; i < sessionPendingCount; ++i)
+        {
+            const auto& c = sessionPending[(size_t) i];
+            if (rolling || c.type == cmdBack || c.type == cmdStopAll || c.type == cmdStopTrack)
+                applySessionCommand (g, c, pos, started);
+            else
+                sessionPending[(size_t) kept++] = c;
+        }
+        sessionPendingCount = kept;
+    }
+
+    const int64 start = sessionClock, end = sessionClock + (rolling ? len : 0);
+
+    for (auto& rt : g.tracks)
+    {
+        auto& s = rt.session;
+        rt.numSegs = 0;
+        rt.tailCount = 0;
+        rt.recTake = nullptr;
+        rt.recFrom = rt.recTo = 0;
+        rt.chunkClock = start;
+        rt.arrGainStart = s.arrGain;
+        if (s.idle() || ! rt.track->holdsClips())
+            continue;
+
+        if (! rolling)
+        {
+            // Stopped: nothing plays, the arrangement stays as it is (silent while overriding).
+            rt.segs[0] = { 0, len, -1, 0, ! s.overriding, s.needFlush };
+            rt.numSegs = 1;
+            s.needFlush = false;
+            s.arrGain = s.overriding ? 0.0f : 1.0f;
+            continue;
+        }
+
+        auto slotAt = [&rt] (int row) -> const RenderSlot*
+        {
+            return row >= 0 && row < (int) rt.slots.size() && rt.slots[(size_t) row].filled ? &rt.slots[(size_t) row] : nullptr;
+        };
+        auto startTail = [&] (int64 at)
+        {
+            if (const auto* sl = slotAt (s.playing); sl != nullptr && ! sl->midi)
+            {
+                s.tailRow = s.playing;
+                s.tailElapsed = at - s.launchedAt;
+                s.tailLeft = kSessionFade;
+                rt.tailFrom = (int) (at - start);
+                rt.tailRow = s.tailRow;
+                rt.tailElapsed = s.tailElapsed;
+                rt.tailDone = 0;
+                rt.tailCount = (int) jmin ((int64) kSessionFade, end - at);
+            }
+        };
+        bool flushNext = s.needFlush;
+        s.needFlush = false;
+        auto stopPlaying = [&] (int64 at)
+        {
+            if (s.playing >= 0)
+            {
+                startTail (at);
+                flushNext = true;
+            }
+            s.playing = -1;
+            s.followAt = -1;
+            s.awaitingClip = false;
+        };
+        auto endRecording = [&] (int64 at, bool loops)
+        {
+            if (s.take == nullptr || s.recStart < 0 || s.recStopAt >= 0)
+                return;
+            s.recStopAt = at;
+            s.take->loops = loops;
+            if (loops)
+            {
+                s.playing = s.recRow;
+                s.launchedAt = at;
+                s.followAt = -1;
+                s.awaitingClip = true;   // the take becomes the slot's clip a moment later
+            }
+        };
+        auto startClip = [&] (int row, int64 at)
+        {
+            const auto* sl = slotAt (row);
+            if (sl == nullptr)
+            {
+                stopPlaying (at);
+                return;
+            }
+            if (s.playing >= 0)
+                startTail (at);
+            flushNext = true;
+            s.playing = row;
+            s.launchedAt = at;
+            s.awaitingClip = false;
+            s.overriding = true;
+            s.followAt = sl->followAfter > 0 ? at + sl->followAfter : -1;
+        };
+        auto filledRow = [&] (int from, int step) -> int
+        {
+            const int n = (int) rt.slots.size();
+            for (int k = 1; k <= n; ++k)
+            {
+                const int r = ((from + step * k) % n + n) % n;
+                if (rt.slots[(size_t) r].filled)
+                    return r;
+            }
+            return -1;
+        };
+        auto follow = [&] (int64 at)
+        {
+            const auto* sl = slotAt (s.playing);
+            if (sl == nullptr)
+            {
+                s.followAt = -1;
+                return;
+            }
+            const bool useA = sl->chanceA >= 100 || (sl->chanceA > 0 && s.dice.nextInt (100) < sl->chanceA);
+            const auto action = useA ? sl->actionA : sl->actionB;
+            const int target = useA ? sl->targetA : sl->targetB;
+            const int n = (int) rt.slots.size();
+            int row = -1;
+            switch (action)
+            {
+                case FollowAction::none:     s.followAt = at + sl->followAfter; return;   // rolls again next time
+                case FollowAction::stop:     stopPlaying (at); return;
+                case FollowAction::again:    row = s.playing; break;
+                case FollowAction::next:     row = filledRow (s.playing, 1); break;
+                case FollowAction::previous: row = filledRow (s.playing, -1); break;
+                case FollowAction::first:    row = filledRow (n - 1, 1); break;
+                case FollowAction::last:     row = filledRow (0, -1); break;
+                case FollowAction::clip:     row = target >= 0 && target < n ? target : -1; break;
+            }
+            startClip (row, at);
+        };
+
+        int64 t = start;
+        while (true)
+        {
+            // The next thing that happens, from t.
+            int64 next = end;
+            int which = 0;   // 1 queued launch, 2 follow action, 3 the clip's end, 4 the recording's end
+            if (s.queued != -1 && jmax (s.queuedAt, t) < next)
+            {
+                next = jmax (s.queuedAt, t);
+                which = 1;
+            }
+            if (s.playing >= 0 && s.followAt >= 0 && jmax (s.followAt, t) < next)
+            {
+                next = jmax (s.followAt, t);
+                which = 2;
+            }
+            if (const auto* sl = slotAt (s.playing); sl != nullptr && ! sl->loop && s.followAt < 0
+                                                     && jmax (s.launchedAt + sl->length, t) < next)
+            {
+                next = jmax (s.launchedAt + sl->length, t);
+                which = 3;
+            }
+
+            if (next > t)
+            {
+                auto& seg = rt.segs[(size_t) rt.numSegs];
+                seg.from = (int) (t - start);
+                seg.to = (int) (next - start);
+                seg.row = s.awaitingClip ? -1 : s.playing;
+                seg.elapsed = t - s.launchedAt;
+                seg.arrangement = ! s.overriding;
+                seg.flush = flushNext;
+                flushNext = false;
+                if (rt.numSegs < kMaxSegments - 1)
+                    ++rt.numSegs;
+                t = next;
+            }
+            if (which == 0 || t >= end)
+                break;
+
+            if (which == 1)
+            {
+                const int row = s.queued;
+                s.queued = -1;
+                if (row == kQueuedStop)
+                {
+                    endRecording (t, false);
+                    stopPlaying (t);
+                }
+                else if (s.queuedRecord)
+                {
+                    s.queuedRecord = false;
+                    stopPlaying (t);
+                    s.overriding = true;
+                    s.recStart = t;
+                    if (s.take != nullptr)
+                        s.take->state = SlotTake::recording;
+                }
+                else if (s.take != nullptr && row == s.recRow && s.recStart >= 0 && s.recStopAt < 0)
+                {
+                    endRecording (t, true);
+                    flushNext = true;
+                }
+                else
+                {
+                    endRecording (t, false);
+                    startClip (row, t);
+                }
+            }
+            else if (which == 2)
+                follow (t);
+            else if (which == 3)
+                stopPlaying (t);
+            // the segment just ended always gets a successor that starts here
+            if (rt.numSegs >= kMaxSegments - 1)
+            {
+                // Too much in one chunk (tiny clips): play the rest as it is now.
+                auto& seg = rt.segs[(size_t) rt.numSegs++];
+                seg = { (int) (t - start), (int) (end - start), s.awaitingClip ? -1 : s.playing, t - s.launchedAt, ! s.overriding, flushNext };
+                flushNext = false;
+                t = end;
+                break;
+            }
+        }
+        if (rt.numSegs == 0)
+            rt.segs[(size_t) rt.numSegs++] = { 0, len, s.awaitingClip ? -1 : s.playing, start - s.launchedAt, ! s.overriding, flushNext };
+        else if (flushNext)
+            s.needFlush = true;   // an event right at the chunk's end: its note-offs come first next time
+
+        // A fade-out carrying on from the last chunk (one that started in this chunk is set up).
+        if (rt.tailCount == 0 && s.tailLeft > 0 && s.tailRow >= 0)
+        {
+            rt.tailFrom = 0;
+            rt.tailRow = s.tailRow;
+            rt.tailDone = kSessionFade - s.tailLeft;
+            rt.tailElapsed = s.tailElapsed + rt.tailDone;
+            rt.tailCount = jmin (s.tailLeft, len);
+        }
+        if (rt.tailCount > 0)
+            s.tailLeft = jmax (0, s.tailLeft - rt.tailCount);
+        else if (s.tailLeft > 0 && rt.tailFrom >= 0)
+            s.tailLeft = 0;
+
+        // The arrangement's gain at the end of the chunk (arrangementAudio ramps it the same way).
+        rt.arrGainStart = s.arrGain;
+        {
+            float gain = s.arrGain;
+            for (int i = 0; i < rt.numSegs; ++i)
+            {
+                const auto& seg = rt.segs[(size_t) i];
+                const float target = seg.arrangement ? 1.0f : 0.0f;
+                const float step = (float) (seg.to - seg.from) / (float) kSessionFade;
+                gain = target > gain ? jmin (target, gain + step) : jmax (target, gain - step);
+            }
+            s.arrGain = gain;
+        }
+
+        // The slot recording's samples in this chunk.
+        if (s.take != nullptr && s.recStart >= 0)
+        {
+            const int64 recEnd = s.recStopAt >= 0 ? s.recStopAt + s.take->offset : end;
+            rt.recFrom = (int) jlimit ((int64) 0, (int64) len, s.recStart - start);
+            rt.recTo = (int) jlimit ((int64) 0, (int64) len, recEnd - start);
+            rt.recTake = s.take;
+            if (s.recStopAt >= 0 && end >= recEnd)
+            {
+                // Recorded through the latency after the stop: it's finished.
+                s.take->startClock = s.recStart;
+                s.take->stopClock = s.recStopAt;
+                s.take->state.store (SlotTake::done, std::memory_order_release);
+                s.take = nullptr;
+                s.recStart = s.recStopAt = -1;
+                s.recRow = -1;
+            }
+        }
+    }
+
+    if (rolling)
+        sessionClock = end;
+
+    // What each track is doing, for the UI and control surfaces.
+    for (size_t i = 0; i < g.tracks.size() && i < (size_t) kMaxSessionTracks; ++i)
+    {
+        const auto& s = g.tracks[i].session;
+        auto& cell = sessionCells[(size_t) i];
+        cell.playing.store (s.playing, std::memory_order_relaxed);
+        cell.queued.store (s.queued >= 0 ? s.queued : -1, std::memory_order_relaxed);
+        cell.stopQueued.store (s.queued == kQueuedStop, std::memory_order_relaxed);
+        cell.recordQueued.store (s.queuedRecord, std::memory_order_relaxed);
+        cell.recording.store (s.take != nullptr && s.recStart >= 0 && s.recStopAt < 0 ? s.recRow : -1, std::memory_order_relaxed);
+        cell.overriding.store (s.overriding, std::memory_order_relaxed);
+        double beats = 0.0;
+        if (s.playing >= 0 && s.playing < (int) g.tracks[i].slots.size() && g.samplesPerBeat > 0.0)
+        {
+            const auto& sl = g.tracks[i].slots[(size_t) s.playing];
+            const int64 elapsed = jmax ((int64) 0, sessionClock - s.launchedAt);
+            beats = (double) (sl.loop ? elapsed % jmax ((int64) 1, sl.length) : jmin (elapsed, sl.length)) / g.samplesPerBeat;
+        }
+        cell.beats.store (beats, std::memory_order_relaxed);
+    }
+}
+
+// The arrangement's clips on a track that's in the session: they play where its segments say,
+// with a short fade where it's silenced or comes back.
+void Engine::arrangementAudio (RenderGraph& g, RenderTrack& rt, int64 pos, int len)
+{
+    bool anyOn = false;
+    for (int i = 0; i < rt.numSegs; ++i)
+        anyOn = anyOn || rt.segs[(size_t) i].arrangement;
+    float gain = rt.arrGainStart;
+    if (! anyOn && gain <= 0.0f)
+        return;   // silent all chunk
+
+    renderClips (g, rt, pos, len);
+    float* l = rt.buffer.getWritePointer (0);
+    float* r = rt.buffer.getWritePointer (1);
+    const float step = 1.0f / (float) kSessionFade;
+    for (int i = 0; i < rt.numSegs; ++i)
+    {
+        const auto& seg = rt.segs[(size_t) i];
+        const float target = seg.arrangement ? 1.0f : 0.0f;
+        for (int n = seg.from; n < seg.to; ++n)
+        {
+            gain = target > gain ? jmin (target, gain + step) : jmax (target, gain - step);
+            l[n] *= gain;
+            r[n] *= gain;
+        }
+    }
+}
+
+void Engine::arrangementMidi (RenderTrack& rt, int64 pos, int len)
+{
+    auto& s = rt.session;
+    const uint8 chan = (uint8) (rt.midiChannel - 1);
+    auto& ev = rt.midiEvents;
+    auto it = std::lower_bound (ev.begin(), ev.end(), pos, [] (const RenderMidi& e, int64 p) { return e.sample < p; });
+    int seg = 0;
+    bool flushedHere = false;
+    for (int i = 0; i < rt.numSegs; ++i)
+        if (! rt.segs[(size_t) i].arrangement && s.arrHeld.any())
+        {
+            // Silenced from here: its held notes end now.
+            const int at = rt.segs[(size_t) i].from;
+            for (int p = 0; p < 128; ++p)
+                if (s.arrHeld[(size_t) p])
+                {
+                    const uint8 off[3] { (uint8) (0x80 | chan), (uint8) p, 0 };
+                    rt.midi.addEvent (off, 3, at);
+                }
+            s.arrHeld.reset();
+            flushedHere = true;
+            break;
+        }
+    ignoreUnused (flushedHere);
+    for (; it != ev.end() && it->sample < pos + len; ++it)
+    {
+        const int at = (int) (it->sample - pos);
+        while (seg < rt.numSegs - 1 && at >= rt.segs[(size_t) seg].to)
+            ++seg;
+        const bool on = rt.numSegs == 0 || rt.segs[(size_t) seg].arrangement;
+        const int type = it->data[0] & 0xf0;
+        if (! on)
+            continue;   // (its held notes were ended where it went silent)
+        if (it->pair >= 0)
+        {
+            auto& skip = rt.skipped[(size_t) it->pair];
+            if (type == 0x90)
+                skip = rt.chanceDice.nextFloat() >= it->chance ? 1 : 0;
+            if (skip != 0)
+                continue;
+        }
+        if (type == 0x90 && it->data[2] > 0)       s.arrHeld.set (it->data[1] & 0x7f);
+        else if (type == 0x80 || type == 0x90)     s.arrHeld.reset (it->data[1] & 0x7f);
+        rt.midi.addEvent (it->data, it->size, at);
+    }
+}
+
+namespace
+{
+    void flushHeld (std::bitset<128>& held, MidiBuffer& midi, int channel, int at)
+    {
+        for (int p = 0; p < 128; ++p)
+            if (held[(size_t) p])
+            {
+                const uint8 off[3] { (uint8) (0x80 | (channel - 1)), (uint8) p, 0 };
+                midi.addEvent (off, 3, at);
+            }
+        held.reset();
+    }
+}
+
+void Engine::sessionMidi (RenderTrack& rt, int len)
+{
+    auto& s = rt.session;
+    for (int i = 0; i < rt.numSegs; ++i)
+    {
+        const auto& seg = rt.segs[(size_t) i];
+        if (seg.flush)
+            flushHeld (s.held, rt.midi, rt.midiChannel, seg.from);
+        if (seg.row < 0 || seg.row >= (int) rt.slots.size() || ! rt.slots[(size_t) seg.row].filled)
+            continue;
+        auto& slot = rt.slots[(size_t) seg.row];
+        const int64 L = slot.length;
+        int n = seg.from;
+        int64 elapsed = seg.elapsed;
+        while (n < seg.to)
+        {
+            int64 phase = slot.loop ? elapsed % L : elapsed;
+            if (phase >= L)
+                break;   // played once and doesn't loop: silent until its follow action
+            if (phase == 0)
+                flushHeld (s.held, rt.midi, rt.midiChannel, n);   // a new pass: the last one's notes end
+            const int count = (int) jmin ((int64) (seg.to - n), L - phase);
+            auto& ev = slot.events;
+            auto it = std::lower_bound (ev.begin(), ev.end(), phase, [] (const RenderMidi& e, int64 p) { return e.sample < p; });
+            for (; it != ev.end() && it->sample < phase + count; ++it)
+            {
+                const int type = it->data[0] & 0xf0;
+                if (it->pair >= 0)
+                {
+                    auto& skip = slot.skipped[(size_t) it->pair];
+                    if (type == 0x90)
+                        skip = rt.chanceDice.nextFloat() >= it->chance ? 1 : 0;
+                    if (skip != 0)
+                        continue;
+                }
+                if (type == 0x90 && it->data[2] > 0)    s.held.set (it->data[1] & 0x7f);
+                else if (type == 0x80 || type == 0x90)  s.held.reset (it->data[1] & 0x7f);
+                rt.midi.addEvent (it->data, it->size, n + (int) (it->sample - phase));
+            }
+            n += count;
+            elapsed += count;
+            if (! slot.loop && elapsed >= L)
+                flushHeld (s.held, rt.midi, rt.midiChannel, jmin (n, len - 1));   // its end
+        }
+    }
+}
+
+namespace
+{
+    /** Adds `count` samples of a session clip's audio into `out` at `dst`, from `elapsed` samples
+        after its launch, with the fade-in after a launch, the fade-out at the end of a clip that
+        doesn't loop, and an extra fade-out (fadeFrom >= 0: a switch, fadeFrom samples ago). */
+    void addSlotAudio (const RenderSlot& slot, AudioBuffer<float>& out, AudioBuffer<float>& scratch, int dst, int count,
+                       int64 elapsed, int fadeFrom)
+    {
+        const AudioFileSource* source = slot.audio.source.get();
+        if (slot.audio.stretched != nullptr)
+            source = slot.audio.stretched->isReady() ? slot.audio.stretched->audio.get() : nullptr;
+        if (source == nullptr)
+            return;
+        const int64 L = slot.length;
+        const int64 fade = jmin ((int64) kSessionFade, L / 2);
+        float* tmp[2] = { scratch.getWritePointer (0), scratch.getWritePointer (1) };
+        int done = 0;
+        while (done < count)
+        {
+            const int64 e = elapsed + done;
+            const int64 phase = slot.loop ? e % L : e;
+            if (phase >= L)
+                break;
+            const int n = (int) jmin ((int64) (count - done), L - phase);
+            const int64 src = slot.audio.sourceOffset + phase;
+            if (src < source->lengthInSamples)
+            {
+                const int numCh = jmin (2, source->numChannels);
+                source->reader->read (tmp, numCh, src, n);
+                if (numCh == 1)
+                    FloatVectorOperations::copy (tmp[1], tmp[0], n);
+                for (int i = 0; i < n; ++i)
+                {
+                    const int64 ei = e + i, ph = phase + i;
+                    float gain = 1.0f;
+                    if (fade > 0 && ei < fade)                        gain = (float) ei / (float) fade;          // launched
+                    if (fade > 0 && ! slot.loop && L - ph < fade)     gain = jmin (gain, (float) (L - ph) / (float) fade);   // its end
+                    if (fadeFrom >= 0)                                gain *= jmax (0.0f, 1.0f - (float) (fadeFrom + done + i) / (float) kSessionFade);
+                    tmp[0][i] *= gain;
+                    tmp[1][i] *= gain;
+                }
+                out.addFrom (0, dst + done, tmp[0], n, slot.audio.gain);
+                out.addFrom (1, dst + done, tmp[1], n, slot.audio.gain);
+            }
+            done += n;
+        }
+    }
+}
+
+void Engine::sessionAudio (RenderTrack& rt, int len)
+{
+    for (int i = 0; i < rt.numSegs; ++i)
+    {
+        const auto& seg = rt.segs[(size_t) i];
+        if (seg.row < 0 || seg.row >= (int) rt.slots.size() || ! rt.slots[(size_t) seg.row].filled || seg.to <= seg.from)
+            continue;
+        addSlotAudio (rt.slots[(size_t) seg.row], rt.buffer, rt.scratch, seg.from, seg.to - seg.from, seg.elapsed, -1);
+    }
+    if (rt.tailCount > 0 && rt.tailRow >= 0 && rt.tailRow < (int) rt.slots.size() && rt.slots[(size_t) rt.tailRow].filled)
+        addSlotAudio (rt.slots[(size_t) rt.tailRow], rt.buffer, rt.scratch, rt.tailFrom, jmin (rt.tailCount, len - rt.tailFrom),
+                      rt.tailElapsed, rt.tailDone);
+}
+
+std::unique_ptr<SlotTake> Engine::makeSlotTake (Track& t, int row)
+{
+    if (edit == nullptr || graph == nullptr || deviceRate.load() <= 0.0 || row < 0 || row >= (int) edit->scenes.size())
+        return {};
+    edit->ensureWorkDir();
+    const double sr = deviceRate.load();
+    auto take = std::make_unique<SlotTake>();
+    take->track = edit->findTrack (t.id);
+    take->sceneUid = edit->scenes[(size_t) row].uid;
+    const int midiOffset = outputLatency + graphLatency;
+
+    if (t.isAudio())
+    {
+        take->audio = true;
+        auto& rec = take->rec;
+        rec.track = take->track;
+        if (t.input.isTrack())
+        {
+            int srcLatency = 0;
+            {
+                const ScopedLock sl (graphLock);
+                if (graph != nullptr)
+                    for (auto& rt : graph->tracks)
+                        if (rt.track->id == t.input.track)
+                            srcLatency = rt.latency;
+            }
+            rec.stereo = true;
+            take->offset = midiOffset + srcLatency;
+        }
+        else
+        {
+            if (t.input.channel < 0 || t.input.channel >= numDeviceInputs)
+            {
+                status (t.name + " has no input selected, so it can't record into the slot.");
+                return {};
+            }
+            rec.channel = t.input.channel;
+            rec.stereo = t.input.stereo && t.input.channel + 1 < numDeviceInputs;
+            take->offset = getRecordOffsetSamples();
+        }
+        rec.offset = (int) take->offset;
+        rec.file = edit->getAudioDir().getNonexistentChildFile (File::createLegalFileName (t.name) + " " + edit->sceneName (row), ".wav", false);
+        std::unique_ptr<OutputStream> stream (rec.file.createOutputStream());
+        WavAudioFormat wav;
+        auto writer = stream != nullptr ? wav.createWriterFor (stream, AudioFormatWriterOptions()
+                                                                          .withSampleRate (sr)
+                                                                          .withNumChannels (rec.stereo ? 2 : 1)
+                                                                          .withBitsPerSample (24))
+                                        : nullptr;
+        if (writer == nullptr)
+        {
+            status ("Couldn't create " + rec.file.getFullPathName());
+            return {};
+        }
+        rec.writer = std::make_unique<AudioFormatWriter::ThreadedWriter> (writer.release(), diskThread, (int) sr * 4);
+    }
+    else
+    {
+        auto& m = take->midi;
+        m.track = take->track;
+        m.events.reserve (200000);
+        take->offset = midiOffset;   // played: you play to what you hear
+        const ScopedLock sl (graphLock);
+        if (graph != nullptr)
+            for (auto& rt : graph->tracks)
+                if (rt.track.get() == &t && rt.inputTrack >= 0 && graph->tracks[(size_t) rt.inputTrack].recordGenerated)
+                    take->offset = 0;   // another track's generator: in step with the playhead
+        m.offset = take->offset;
+    }
+    return take;
+}
+
+int Engine::finishSlotRecordings()
+{
+    int added = 0;
+    for (auto it = slotTakes.begin(); it != slotTakes.end();)
+    {
+        auto& take = **it;
+        const int state = take.state.load (std::memory_order_acquire);
+        if (state != SlotTake::done && state != SlotTake::cancelled)
+        {
+            ++it;
+            continue;
+        }
+        if (take.audio && take.rec.writer != nullptr)
+            take.rec.writer.reset();   // flushes to disk
+
+        bool used = false;
+        if (state == SlotTake::done && edit != nullptr && take.track != nullptr && edit->findTrack (take.track->id) == take.track)
+        {
+            const int row = edit->sceneIndex (take.sceneUid);
+            const double spb = edit->samplesPerBeat (deviceRate.load() > 0 ? deviceRate.load() : edit->sampleRate);
+            const int64 length = take.stopClock - take.startClock;
+            if (row >= 0 && length > 0 && edit->slotClip (*take.track, row) == nullptr)
+            {
+                Clip c;
+                c.length = (double) length / spb;
+                c.name = take.track->name;
+                if (take.audio)
+                {
+                    c.kind = ClipKind::audio;
+                    c.file = take.rec.file;
+                    c.name = take.rec.file.getFileNameWithoutExtension();
+                    c.sourceOffset = take.offset;
+                }
+                else
+                {
+                    c.kind = ClipKind::midi;
+                    // Pair note-ons with note-offs, as finishRecording does.
+                    struct Open { double start = -1.0; float velocity = 0.0f; };
+                    std::vector<std::array<Open, 128>> open (16);
+                    auto toBeat = [&] (int64 at) { return jlimit (0.0, c.length, (double) (at - take.offset - take.startClock) / spb); };
+                    for (auto& e : take.midi.events)
+                    {
+                        const int ch = e.data[0] & 0x0f, type = e.data[0] & 0xf0;
+                        const double beat = toBeat (e.sample);
+                        if (type == 0x90 && e.data[2] > 0)
+                            open[(size_t) ch][e.data[1] & 0x7f] = { beat, e.data[2] / 127.0f };
+                        else if (type == 0x80 || type == 0x90)
+                        {
+                            auto& o = open[(size_t) ch][e.data[1] & 0x7f];
+                            if (o.start >= 0.0)
+                            {
+                                if (beat > o.start)
+                                    c.notes.push_back ({ (int) (e.data[1] & 0x7f), o.start, beat - o.start, o.velocity });
+                                o.start = -1.0;
+                            }
+                        }
+                        else if (type >= 0xa0 && type <= 0xe0)
+                        {
+                            MidiEvent me;
+                            me.beat = beat;
+                            me.size = e.size;
+                            std::memcpy (me.data, e.data, 3);
+                            c.events.push_back (me);
+                        }
+                    }
+                    for (int ch = 0; ch < 16; ++ch)
+                        for (int p = 0; p < 128; ++p)
+                            if (const auto& o = open[(size_t) ch][(size_t) p]; o.start >= 0.0 && o.start < c.length)
+                                c.notes.push_back ({ p, o.start, c.length - o.start, o.velocity });
+                    std::sort (c.notes.begin(), c.notes.end(), [] (auto& a, auto& b) { return a.start < b.start; });
+                }
+                edit->commitUndoStep();
+                if (edit->setSlotClip (*take.track, row, c))
+                {
+                    used = true;
+                    ++added;
+                    edit->labelNextStep ("Recorded a session clip in " + edit->sceneName (row) + " on \"" + take.track->name + "\"", false);
+                    edit->changed();
+                    edit->commitUndoStep();
+                }
+            }
+        }
+        if (! used && take.audio)
+            take.rec.file.deleteFile();
+        it = slotTakes.erase (it);
+    }
+    if (added > 0 && onRecordingFinished)
+        onRecordingFinished();
+    return added;
 }
 
 //==============================================================================

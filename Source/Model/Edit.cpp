@@ -178,6 +178,8 @@ void Edit::reset()
     cues.clear();
     localNotes.clear();
     extras.clear();
+    scenes.clear();
+    launchQuantize = LaunchQuantize::bar;
     loadedFormat = kFormatVersion;
     clickInMain = true;
     projectFile = File();
@@ -318,6 +320,8 @@ std::shared_ptr<Track> Edit::duplicateTrack (int trackId, const PluginFactory& m
     copy->uid = newTrackUid();
     copy->arm = false;   // two armed tracks would record the same input twice
     for (auto& c : copy->clips)
+        c.id = newId();
+    for (auto& [uid, c] : copy->slots)
         c.id = newId();
 
     auto taken = [this] (const String& n)
@@ -907,6 +911,7 @@ struct TrackState
     int eqPosition = -1;
     std::vector<KeyChange> keys;
     std::vector<Clip> clips;
+    std::map<String, Clip> slots;   // session clips
     std::vector<AutoLane> automation;
     // The mix controls: fader, pan, send levels (parallel to sends) and the channel EQ.
     float volumeDb = 0.0f, pan = 0.0f;
@@ -938,6 +943,8 @@ struct EditSnapshot
     TrackState master;
     std::vector<GroupState> groups;
     std::vector<CueState> cues;
+    std::vector<Scene> scenes;
+    LaunchQuantize launchQuantize = LaunchQuantize::bar;
 };
 
 static TrackState captureTrack (const std::shared_ptr<Track>& t)
@@ -964,6 +971,7 @@ static TrackState captureTrack (const std::shared_ptr<Track>& t)
         s.settings.push_back (u != nullptr ? u->undoRecord() : MemoryBlock());
     }
     s.clips = t->clips;
+    s.slots = t->slots;
     s.automation = t->automation;
     s.volumeDb = t->volumeDb.load();
     s.pan = t->pan.load();
@@ -1003,6 +1011,7 @@ static void restoreTrack (const TrackState& s)
         if (auto* u = dynamic_cast<UndoableSettings*> (s.plugins[i]->instance.get()); u != nullptr && u->undoRecord() != s.settings[i])
             u->restoreUndoRecord (s.settings[i]);
     t.clips = s.clips;
+    t.slots = s.slots;
     {
         // The lanes come back; how they're shown stays as it is now (and so do rows opened
         // since, with nothing drawn on them).
@@ -1075,9 +1084,19 @@ static bool sameClips (const std::vector<Clip>& a, const std::vector<Clip>& b)
             || ! exactlyEqual (x.gainDb, y.gainDb) || ! sameNotes (x.notes, y.notes) || ! sameEvents (x.events, y.events)
             || x.laneLoops != y.laneLoops || ! exactlyEqual (x.sourceBpm, y.sourceBpm) || x.warp != y.warp
             || x.pitchSemitones != y.pitchSemitones || x.pitchCents != y.pitchCents || x.keyRoot != y.keyRoot
-            || (x.hasKey() && x.keyScale != y.keyScale))
+            || (x.hasKey() && x.keyScale != y.keyScale) || x.launch != y.launch)
             return false;
     }
+    return true;
+}
+
+static bool sameSlots (const std::map<String, Clip>& a, const std::map<String, Clip>& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (auto ia = a.begin(), ib = b.begin(); ia != a.end(); ++ia, ++ib)
+        if (ia->first != ib->first || ! sameClips ({ ia->second }, { ib->second }))
+            return false;
     return true;
 }
 
@@ -1120,7 +1139,7 @@ static bool sameTrack (const TrackState& a, const TrackState& b)
         && a.output.kind == b.output.kind && a.output.busId == b.output.busId
         && a.output.channel == b.output.channel && a.output.stereo == b.output.stereo
         && a.sends == b.sends && a.plugins == b.plugins && a.bypassed == b.bypassed && a.settings == b.settings && a.eqPosition == b.eqPosition
-        && a.keys == b.keys && sameClips (a.clips, b.clips) && sameLanes (a.automation, b.automation)
+        && a.keys == b.keys && sameClips (a.clips, b.clips) && sameSlots (a.slots, b.slots) && sameLanes (a.automation, b.automation)
         && exactlyEqual (a.volumeDb, b.volumeDb) && exactlyEqual (a.pan, b.pan) && a.sendLevels == b.sendLevels
         && sameEq (a.eq, b.eq);
 }
@@ -1139,7 +1158,8 @@ static bool sameSnapshot (const EditSnapshot& a, const EditSnapshot& b)
 {
     if (! exactlyEqual (a.tempo, b.tempo) || a.timeSigNum != b.timeSigNum || a.timeSigDen != b.timeSigDen
         || a.keys != b.keys || ! sameTracks (a.tracks, b.tracks) || ! sameTracks (a.buses, b.buses) || ! sameTrack (a.master, b.master)
-        || a.groups.size() != b.groups.size() || a.cues.size() != b.cues.size())
+        || a.groups.size() != b.groups.size() || a.cues.size() != b.cues.size()
+        || a.scenes != b.scenes || a.launchQuantize != b.launchQuantize)
         return false;
     for (size_t i = 0; i < a.groups.size(); ++i)
         if (a.groups[i].group != b.groups[i].group || a.groups[i].name != b.groups[i].name
@@ -1345,6 +1365,27 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
                 out.add ((notesOnly ? "Edited notes on " : "Edited clips on ") + q (name));
             }
         }
+        if (! sameSlots (x.slots, y.slots))
+        {
+            // "Session clip in "Chorus" on "Bass"": the scene by its name, or its row.
+            StringArray where;
+            auto sceneWords = [&b] (const String& uid)
+            {
+                for (size_t i = 0; i < b.scenes.size(); ++i)
+                    if (b.scenes[i].uid == uid)
+                        return b.scenes[i].name.isNotEmpty() ? "\"" + b.scenes[i].name + "\"" : "scene " + String ((int) i + 1);
+                return String ("a removed scene");
+            };
+            for (auto* m : { &x.slots, &y.slots })
+                for (auto& [uid, c] : *m)
+                {
+                    const auto* other = (m == &x.slots ? &y.slots : &x.slots);
+                    auto it = other->find (uid);
+                    if (it == other->end() || ! sameClips ({ c }, { it->second }))
+                        where.addIfNotAlreadyThere (sceneWords (uid));
+                }
+            out.add ((where.size() == 1 ? "Session clip in " + where[0] : String ("Session clips")) + " on " + q (name));
+        }
     };
 
     auto compareList = [&] (const std::vector<TrackState>& x, const std::vector<TrackState>& y, const String& noun)
@@ -1381,6 +1422,24 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
             }
     if (a.cues.size() != b.cues.size())
         out.add ("Cue mixes");
+    if (a.launchQuantize != b.launchQuantize)
+        out.add ("Launch quantize " + session::quantizeName (b.launchQuantize));
+    if (a.scenes != b.scenes)
+    {
+        std::vector<String> ua, ub;
+        for (auto& sc : a.scenes) ua.push_back (sc.uid);
+        for (auto& sc : b.scenes) ub.push_back (sc.uid);
+        if (ub.size() > ua.size())        out.add (ub.size() - ua.size() == 1 ? "Added a scene" : "Added scenes");
+        else if (ub.size() < ua.size())   out.add (ua.size() - ub.size() == 1 ? "Deleted a scene" : "Deleted scenes");
+        else if (ua != ub)                out.add ("Moved scenes");
+        else
+            for (size_t i = 0; i < b.scenes.size(); ++i)
+                if (a.scenes[i].name != b.scenes[i].name)
+                {
+                    out.add ("Renamed scene " + String ((int) i + 1) + (b.scenes[i].name.isNotEmpty() ? " to \"" + b.scenes[i].name + "\"" : String()));
+                    break;
+                }
+    }
 
     if (out.isEmpty())
         return "Change";
@@ -1401,6 +1460,8 @@ std::shared_ptr<const EditSnapshot> Edit::capture() const
     s->master = captureTrack (master);
     for (auto& g : groups) s->groups.push_back ({ g, g->name, g->colour, g->busId });
     for (auto& c : cues)   s->cues.push_back ({ c, c->name, c->colour });
+    s->scenes = scenes;
+    s->launchQuantize = launchQuantize;
     return s;
 }
 
@@ -1451,6 +1512,8 @@ void Edit::restore (const EditSnapshot& s)
         c.cue->colour = c.colour;
         cues.push_back (c.cue);
     }
+    scenes = s.scenes;
+    launchQuantize = s.launchQuantize;
 }
 
 void Edit::scheduleUndoStep()
@@ -1690,6 +1753,23 @@ var Edit::clipToVar (const Clip& c) const
             o->setProperty ("events", events);
     }
 
+    // Session view launch settings, only what differs from the default.
+    if (! c.launch.isDefault())
+    {
+        const auto& l = c.launch;
+        DynamicObject::Ptr lo = new DynamicObject();
+        if (l.quantize != LaunchQuantize::song) lo->setProperty ("quantize", session::quantizeName (l.quantize));
+        if (! l.loop)                           lo->setProperty ("loop", false);
+        if (l.followAfter > 0.0)                lo->setProperty ("after", l.followAfter);
+        if (l.actionA != FollowAction::none)    lo->setProperty ("then", session::actionName (l.actionA));
+        if (l.actionB != FollowAction::none)    lo->setProperty ("or", session::actionName (l.actionB));
+        if (l.chanceA != 100)                   lo->setProperty ("chance", l.chanceA);
+        if (l.actionA == FollowAction::clip)    lo->setProperty ("thenClip", l.targetA);
+        if (l.actionB == FollowAction::clip)    lo->setProperty ("orClip", l.targetB);
+        if (! l.colour.isTransparent())         lo->setProperty ("colour", l.colour.toString());
+        o->setProperty ("launch", var (lo.get()));
+    }
+
     return var (o.get());
 }
 
@@ -1756,6 +1836,22 @@ Clip Edit::clipFromVar (const var& v, const File& baseDir) const
                 }
             }
         }
+    }
+
+    if (const auto lv = v["launch"]; lv.isObject())
+    {
+        auto& l = c.launch;
+        if (auto q = session::parseQuantize (lv.getProperty ("quantize", "song").toString()))
+            l.quantize = *q;
+        l.loop = (bool) lv.getProperty ("loop", true);
+        l.followAfter = jlimit (0.0, 100000.0, (double) lv.getProperty ("after", 0.0));
+        l.actionA = session::parseAction (lv.getProperty ("then", "none").toString()).value_or (FollowAction::none);
+        l.actionB = session::parseAction (lv.getProperty ("or", "none").toString()).value_or (FollowAction::none);
+        l.chanceA = jlimit (0, 100, (int) lv.getProperty ("chance", 100));
+        l.targetA = jlimit (1, kMaxScenes, (int) lv.getProperty ("thenClip", 1));
+        l.targetB = jlimit (1, kMaxScenes, (int) lv.getProperty ("orClip", 1));
+        if (lv["colour"].isString())
+            l.colour = Colour::fromString (lv["colour"].toString());
     }
 
     return c;
@@ -1890,6 +1986,30 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
         o->setProperty ("clips", clips);
     }
 
+    // Session clips, by scene tag, only when there are any (templates keep them: they're part
+    // of the song, like its tracks).
+    if (t.holdsClips() && ! t.slots.empty())
+    {
+        Array<var> slotList;
+        for (auto& s : scenes)   // in row order
+            if (auto it = t.slots.find (s.uid); it != t.slots.end())
+            {
+                DynamicObject::Ptr so = new DynamicObject();
+                so->setProperty ("scene", s.uid);
+                so->setProperty ("clip", clipToVar (it->second));
+                slotList.add (var (so.get()));
+            }
+        for (auto& [uid, c] : t.slots)   // (a slot whose scene is gone: kept, see loadFrom)
+            if (sceneIndex (uid) < 0)
+            {
+                DynamicObject::Ptr so = new DynamicObject();
+                so->setProperty ("scene", uid);
+                so->setProperty ("clip", clipToVar (c));
+                slotList.add (var (so.get()));
+            }
+        o->setProperty ("slots", slotList);
+    }
+
     if (! t.automation.empty())
     {
         Array<var> lanes;
@@ -1923,14 +2043,14 @@ namespace
     {
         static const std::set<String> keys { "id", "uid", "kind", "name", "colour", "volume", "pan", "mute", "solo", "arm",
                                              "monitor", "input", "group", "keys", "midiInput", "midiInputChannel", "midiOutput", "midiChannel",
-                                             "output", "sends", "plugins", "eq", "clips", "automation", "showAutomation", "noteEditor" };
+                                             "output", "sends", "plugins", "eq", "clips", "automation", "showAutomation", "noteEditor", "slots" };
         return keys;
     }
     const std::set<String>& knownProjectKeys()
     {
         static const std::set<String> keys { "format", "version", "needs", "sampleRate", "tempo", "timeSignature", "loop",
                                              "insertMarker", "keys", "notes", "tracks", "groups", "returns", "master", "cues",
-                                             "clickInMain" };
+                                             "clickInMain", "scenes", "launchQuantize" };
         return keys;
     }
 }
@@ -2047,6 +2167,19 @@ std::shared_ptr<Track> Edit::trackFromVar (const var& v, const File& baseDir, co
     if (auto* clips = v["clips"].getArray())
         for (auto& c : *clips)
             t->clips.push_back (clipFromVar (c, baseDir));
+    if (t->holdsClips())
+        if (auto* slotList = v["slots"].getArray())
+            for (auto& sv : *slotList)
+            {
+                const auto uid = sv["scene"].toString();
+                if (uid.isEmpty() || ! sv["clip"].isObject() || t->slots.count (uid) > 0)
+                    continue;
+                auto c = clipFromVar (sv["clip"], baseDir);
+                if ((c.kind == ClipKind::midi) != t->isMidi())
+                    continue;
+                c.start = 0.0;
+                t->slots[uid] = std::move (c);
+            }
 
     if (auto* lanes = v["automation"].getArray())
         for (auto& lv : *lanes)
@@ -2169,6 +2302,27 @@ var Edit::toVar (bool asTemplate) const
         o->setProperty ("cues", cueList);
     if (! clickInMain.load())
         o->setProperty ("clickInMain", false);
+    // The session: written only when there is one, so other songs save as they always did.
+    // No format bump: an older Lathe keeps these (unknown properties are written back) and plays
+    // the arrangement, which is all it can play.
+    if (hasSession())
+    {
+        Array<var> sceneList;
+        for (auto& sc : scenes)
+        {
+            DynamicObject::Ptr so = new DynamicObject();
+            so->setProperty ("uid", sc.uid);
+            if (sc.name.isNotEmpty())
+                so->setProperty ("name", sc.name);
+            for (auto& e : sc.extras)
+                if (! so->hasProperty (e.name))
+                    so->setProperty (e.name, e.value);
+            sceneList.add (var (so.get()));
+        }
+        o->setProperty ("scenes", sceneList);
+        if (launchQuantize != LaunchQuantize::bar)
+            o->setProperty ("launchQuantize", session::quantizeName (launchQuantize));
+    }
     for (auto& e : extras)
         if (! o->hasProperty (e.name))
             o->setProperty (e.name, e.value);
@@ -2251,6 +2405,25 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
             master->output = { OutputRoute::Kind::hardware, -1, 0, true };
     }
 
+    scenes.clear();
+    if (auto* list = data["scenes"].getArray())
+        for (auto& sv : *list)
+        {
+            Scene sc;
+            sc.uid = sv["uid"].toString();
+            if (sc.uid.isEmpty() || sceneIndex (sc.uid) >= 0 || (int) scenes.size() >= kMaxScenes)
+                continue;
+            sc.name = sv["name"].toString();
+            if (auto* so = sv.getDynamicObject())
+                for (auto& p : so->getProperties())
+                    if (p.name.toString() != "uid" && p.name.toString() != "name")
+                        sc.extras.set (p.name, p.value);
+            scenes.push_back (sc);
+        }
+    launchQuantize = LaunchQuantize::bar;
+    if (auto q = session::parseQuantize (data.getProperty ("launchQuantize", "1 bar").toString()); q && *q != LaunchQuantize::song)
+        launchQuantize = *q;
+
     cues.clear();
     clickInMain = data.hasProperty ("clickInMain") ? (bool) data["clickInMain"] : true;
     const var cueData = data["cues"];
@@ -2298,6 +2471,13 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
         if (g->busId >= 0 && findGroupBus (g->id) == nullptr)
             g->busId = -1;
 
+    // A session clip whose scene isn't in the list (a merge, a hand-edited file): its scene comes
+    // back at the end rather than the clip being lost.
+    for (auto& t : tracks)
+        for (auto& [uid, c] : t->slots)
+            if (sceneIndex (uid) < 0)
+                scenes.push_back ({ uid, {}, {} });
+
     int maxId = master->id;
     for (auto& g : groups)
         maxId = jmax (maxId, g->id);
@@ -2311,6 +2491,24 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
                 maxId = jmax (maxId, c.id);
         }
     lastId = maxId;
+    // Session clips' ids: an older Lathe (which keeps the slots but doesn't know them) can have
+    // given one's id to a new clip, so any repeat gets a new one.
+    {
+        std::set<int> used;
+        for (auto& t : tracks)
+            for (auto& c : t->clips)
+                used.insert (c.id);
+        for (auto& t : tracks)
+            for (auto& [uid, c] : t->slots)
+                if (c.id <= 0 || ! used.insert (c.id).second)
+                    c.id = -1;
+                else
+                    lastId = jmax (lastId, c.id);
+        for (auto& t : tracks)
+            for (auto& [uid, c] : t->slots)
+                if (c.id < 0)
+                    c.id = newId();
+    }
 
     // Tags are unique in a song (a track brought in twice, or a hand-edited file, could repeat one).
     {

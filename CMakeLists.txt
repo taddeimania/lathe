@@ -184,6 +184,7 @@ target_sources(Lathe PRIVATE
     ${LATHE_DEVICE_SOURCES}
     Source/Main.cpp
     Source/Model/Edit.cpp
+    Source/Model/Session.cpp
     Source/Model/Keys.cpp
     Source/Model/Chords.cpp
     Source/Model/NoteEdit.cpp
@@ -241,6 +242,7 @@ target_sources(Lathe PRIVATE
     Source/Assistant/AssistantShared.cpp
     Source/Assistant/AssistantServer.cpp
     Source/Assistant/AssistantTools.cpp
+    Source/Assistant/SessionTool.cpp
     Source/Assistant/Notation.cpp
     Source/Assistant/MixAnalysis.cpp
     Source/Compare/Compare.cpp
@@ -414,6 +416,7 @@ if(LATHE_BUILD_TESTS)
         Source/Assistant/AssistantShared.cpp
         Source/Assistant/AssistantServer.cpp
         Source/Assistant/AssistantTools.cpp
+        Source/Assistant/SessionTool.cpp
     Source/Assistant/Notation.cpp
         Source/Assistant/AssistantService.cpp
         Source/Assistant/MixAnalysis.cpp
@@ -421,6 +424,7 @@ if(LATHE_BUILD_TESTS)
         Source/Host/RemotePlugin.cpp
         Source/Assistant/SessionWatch.cpp
         Source/Model/Edit.cpp
+        Source/Model/Session.cpp
         Source/Model/Keys.cpp
         Source/Model/Chords.cpp
         Source/Model/NoteEdit.cpp

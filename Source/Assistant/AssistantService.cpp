@@ -243,7 +243,7 @@ var Service::runTool (const String& name, const var& args)
     // those while listening), and neither does a change on other tracks than the ones this call
     // changes (a knob on the drums while it writes the bass); the assistant is just told.
     bool overlaps = false;
-    if (change.structural && SessionWatch::changesSong (name))
+    if (change.structural && SessionWatch::changesSong (name, args))
     {
         Array<int> targets;
         const bool named = tools.channelsTouched (name, args, targets);
@@ -272,7 +272,7 @@ var Service::runTool (const String& name, const var& args)
 
     if (change.any)
         result = withNote (result, "Since you last looked, the person changed:\n" + change.list()
-                                       + (! SessionWatch::changesSong (name) ? String()
+                                       + (! SessionWatch::changesSong (name, args) ? String()
                                           : change.structural ? "\n(Those were on other tracks than this call changes, so it went ahead on top of them. "
                                                                 "Look again before changing those tracks.)"
                                                               : "\n(Your change was made on top of theirs.)"));

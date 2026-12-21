@@ -142,6 +142,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return drumPattern (args, status);
     if (name == "getting_started")
         return gettingStarted (args, status);
+    if (name == "session")
+        return session (args, status);
 
     return toolText ("Unknown tool: " + name, true);
 }
@@ -371,6 +373,8 @@ var Tools::describeSession() const
         set (o, "master", trackSummary (*edit.master));
     if (! groups.isEmpty())
         set (o, "groups", groups);
+    if (auto sessionView = sessionSummary(); ! sessionView.isVoid())
+        set (o, "session_view", sessionView);
 
     Array<var> problems;
     for (auto& p : findProblems())
@@ -581,6 +585,13 @@ var Tools::describeTrack (const Track& t) const
         clips.add (co);
     }
     set (o, "clip_list", clips);
+    if (auto slots = slotsOf (t); ! slots.isVoid())
+    {
+        set (o, "session_clips", slots);
+        const auto st = engine.getSessionStatus (t.id);
+        if (st.playing >= 0)
+            set (o, "session_plays", "scene " + String (st.playing + 1) + " (" + edit.sceneName (st.playing) + ")");
+    }
     return o;
 }
 
@@ -610,6 +621,9 @@ StringArray Tools::findProblems() const
     {
         auto& t = *tp;
         const auto quoted = "\"" + t.name + "\"";
+
+        if (engine.getSessionStatus (t.id).overriding)
+            out.add (quoted + " is playing the Session view, so its arrangement is silent until Back to Arrangement (session launch back_to_arrangement).");
 
         if (t.mute.load())
             out.add (quoted + " is muted.");
@@ -1357,6 +1371,11 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         return add (args.getProperty ("track", {}));
     if (tool == "import_midi")
         return args.hasProperty ("track") && ! args["track"].isVoid() && add (args["track"]);   // new tracks: song-wide
+    if (tool == "session")   // a slot's clip or launch settings: that track; scenes: the song
+    {
+        const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
+        return (action == "set_clip" || (action == "set_launch" && args.hasProperty ("track"))) && add (args.getProperty ("track", {}));
+    }
     if (tool == "convert_to_midi")
         return false;   // a new track: song-wide
 

@@ -118,6 +118,13 @@ private:
     var describeKeysSampler (const devices::KeysSampler&) const;
     /** The Drum Sequencer: a clip's drum part as steps by lane, and which editor a track opens in. */
     var drumPattern (const var& args, String& status);
+    /** The Session view (SessionTool.cpp): the grid, slots' clips and launch settings, scenes, launching. */
+    var session (const var& args, String& status);
+    var sessionGrid() const;
+    /** A track's session clips for describe_track; void when it has none. */
+    var slotsOf (const Track&) const;
+    /** One line about the session for describe_session; void when the song has none. */
+    var sessionSummary() const;
 
     /** The installed plug-in a name means: exact name first, then a unique partial match.
         Sets `error` (naming the candidates when it's ambiguous) and returns nothing otherwise. */
