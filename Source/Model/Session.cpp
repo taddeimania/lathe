@@ -305,6 +305,8 @@ std::vector<Edit::SessionItem> Edit::slotItems (const std::set<SlotRef>& refs, i
         i.trackOffset -= topTrack;
         i.rowOffset -= topRow;
     }
+    for (size_t i = 0; i < items.size(); ++i)   // in track order, then row order
+        items[i].clip.start = i > 0 && items[i - 1].trackOffset == items[i].trackOffset ? items[i - 1].clip.end() : 0.0;
     return items;
 }
 
@@ -325,6 +327,9 @@ std::vector<Edit::SessionItem> Edit::arrangementItems (const std::set<std::pair<
         for (int row = 0; row < (int) clips.size(); ++row)
             items.push_back ({ *clips[(size_t) row], t - topTrack, row, track.kind });
     }
+    double first = std::numeric_limits<double>::max();
+    for (auto& i : items) first = jmin (first, i.clip.start);
+    for (auto& i : items) i.clip.start -= first;
     return items;
 }
 

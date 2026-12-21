@@ -46,7 +46,7 @@ public:
     /** Copies the selected clips into the Launch view: each track's go down its first free rows. */
     void copySelectedToSession();
     int numSelectedClips() const;
-    bool canPaste() const   { return ! clipboard.empty(); }
+    bool canPaste() const   { return ! ctx.clipboard.empty(); }
     /** One file of an import: the track it went on, or why it didn't. */
     struct ImportedFile
     {
@@ -149,25 +149,16 @@ private:
     OwnedArray<AutomationLaneHeader> laneHeaders;
     void layoutRows();
 
-    /** A copied clip: its start is relative to the copied block, its track relative to the top track. */
-    struct CopiedClip
-    {
-        Clip clip;
-        int trackOffset = 0;
-        TrackKind kind = TrackKind::audio;
-    };
-    std::vector<CopiedClip> clipboard;
     std::unique_ptr<FileChooser> midiChooser;
     /** The selected MIDI clips grouped by track, measured from the bar the first one starts in. */
     std::vector<midiexport::Item> selectedMidi (double& fromBeat, String& name) const;
-    double clipboardLength = 0.0;
 
     struct SelectedClip { std::shared_ptr<Track> track; int trackIndex = -1; Clip* clip = nullptr; };
     /** The selected clips that still exist, in track order then time order. */
     std::vector<SelectedClip> getSelectedClips() const;
-    std::vector<CopiedClip> gatherSelection (double& blockStart, double& blockEnd, int& topTrack) const;
+    std::vector<Edit::SessionItem> gatherSelection (double& blockEnd, int& topTrack) const;
     /** Places copies at a beat, from a track index down. Returns how many couldn't be placed. */
-    int placeClips (const std::vector<CopiedClip>&, double atBeat, int topTrackIndex);
+    int placeClips (const std::vector<Edit::SessionItem>&, double atBeat, int topTrackIndex);
 
     // recording display
     bool wasRecording = false;

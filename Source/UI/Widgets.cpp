@@ -804,10 +804,11 @@ public:
     ~ColourPicker() override  { selector.removeChangeListener (this); }
     void resized() override   { selector.setBounds (getLocalBounds()); }
 
-    static void show (Component& anchor, Colour start, std::function<void (Colour)> f)
+    static void show (Component& anchor, Colour start, std::function<void (Colour)> f)   { show (anchor.getScreenBounds(), start, std::move (f)); }
+    static void show (Rectangle<int> screenArea, Colour start, std::function<void (Colour)> f)
     {
         CallOutBox::launchAsynchronously (std::make_unique<ColourPicker> (start, std::move (f)),
-                                          anchor.getScreenBounds(), nullptr);
+                                          screenArea, nullptr);
     }
 
 private:
@@ -890,6 +891,7 @@ void bounceGroup (AppContext& ctx, int groupId)
         edit.changed();
         context->selection.trackId = track->id;
         context->selection.trackIds = { track->id };
+        context->selection.picked = AppContext::Selection::Picked::track;
         if (context->selectionChanged)
             context->selectionChanged();
         context->showStatus ("Bounced \"" + plan.groupName + "\" onto \"" + track->name + "\" and muted the group (unmute it to go back)."
@@ -972,6 +974,24 @@ void renameTrack (AppContext& ctx, std::shared_ptr<Track> track)
     });
 }
 
+void renameClip (AppContext& ctx, int trackId, int clipId)
+{
+    auto* context = &ctx;
+    auto track = ctx.edit.findTrack (trackId);
+    auto* clip = track != nullptr ? track->findAnyClip (clipId) : nullptr;
+    if (clip == nullptr)
+        return;
+    askForText ("Rename clip", {}, clip->name, [context, trackId, clipId] (const String& name)
+    {
+        if (auto t = context->edit.findTrack (trackId))
+            if (auto* c = t->findAnyClip (clipId))
+            {
+                c->name = name;
+                context->edit.changed();
+            }
+    });
+}
+
 std::shared_ptr<Track> duplicateTrack (AppContext& ctx, int trackId)
 {
     auto* context = &ctx;
@@ -990,6 +1010,7 @@ std::shared_ptr<Track> duplicateTrack (AppContext& ctx, int trackId)
 
     ctx.selection.trackId = copy->id;
     ctx.selection.trackIds = { copy->id };
+    ctx.selection.picked = AppContext::Selection::Picked::track;
     if (ctx.selectionChanged)
         ctx.selectionChanged();
     ctx.showStatus ("Duplicated the track as " + copy->name + "."
@@ -997,8 +1018,9 @@ std::shared_ptr<Track> duplicateTrack (AppContext& ctx, int trackId)
     return copy;
 }
 
-void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> track)
+void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> track, Rectangle<int> part)
 {
+    const auto at = part.isEmpty() ? anchor.getScreenBounds() : anchor.localAreaToGlobal (part);
     if (track->isMaster())
         return;
 
@@ -1064,7 +1086,7 @@ void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> t
 
     Component::SafePointer<Component> safeAnchor (&anchor);
     auto* context = &ctx;
-    m.showMenuAsync (PopupMenu::Options().withTargetComponent (&anchor), [=] (int r)
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (&anchor).withTargetScreenArea (at), [=] (int r)
     {
         if (safeAnchor == nullptr || r == 0)
             return;
@@ -1081,7 +1103,7 @@ void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> t
 
         if (r == kOtherColour)
         {
-            ColourPicker::show (*safeAnchor, track->colour, [context, track] (Colour c) { track->colour = c; context->edit.touched(); });
+            ColourPicker::show (at, track->colour, [context, track] (Colour c) { track->colour = c; context->edit.touched(); });
         }
         else if (r == 1)
         {

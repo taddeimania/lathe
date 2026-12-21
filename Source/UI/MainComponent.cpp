@@ -30,7 +30,7 @@ namespace menu
     enum
     {
         newProject = 1, open, save, saveAs, saveTemplate, importAudio, exportAudio, showFolder, quit, openWelcome, importMidi, exportMidi, importFolder,
-        undo = 100, redo, undoHistory, compareMixes, deleteClip, duplicate, split, cutClips, copyClips, pasteClips, joinClips, selectAllClips,
+        undo = 100, redo, undoHistory, compareMixes, deleteClip, duplicate, split, cutClips, copyClips, pasteClips, joinClips, selectAllClips, rename,
         addAudio = 200, addMidi, addReturn, deleteTrack, groupTracks, ungroupTracks,
         showArrangement = 300, showSession, showMixer, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong,
         settings = 400, scan, metronome, browser, checkUpdates, autoUpdates, assistant,
@@ -2038,6 +2038,8 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
         item (menu::redo, "Redo", cmd + "Shift+Z", edit.canRedo() && ! engine.isRecording());
         item (menu::undoHistory, "Undo History...", cmd + "Alt+Z");
         m.addSeparator();
+        item (menu::rename, "Rename...", cmd + "R");
+        m.addSeparator();
         if (pianoRollShown && pianoRoll.editsNotes())
         {
             // The piano roll has the keys: the same commands act on its notes.
@@ -2266,6 +2268,8 @@ void MainComponent::menuItemSelected (int id, int)
         case menu::joinClips:     if (onNotes) pianoRoll.glueNotes(); else if (sessionShown) break; else arrangement.joinSelectedClips(); break;
         case menu::selectAllClips: if (onNotes) pianoRoll.selectAllNotes(); else if (sessionShown) session.selectAll(); else arrangement.selectAllClips(); break;
 
+        case menu::rename:        renameSelected(); break;
+
         case menu::addAudio:      ctx.selectTrack (edit.addTrack (TrackKind::audio)->id); break;
         case menu::addMidi:       ctx.selectTrack (edit.addTrack (TrackKind::midi)->id); break;
         case menu::addReturn:     ctx.selectTrack (edit.addTrack (TrackKind::bus)->id); break;
@@ -2346,6 +2350,59 @@ bool MainComponent::fileShortcutFromAnotherWindow (const KeyPress& k)
     return true;
 }
 
+void MainComponent::renameSelected()
+{
+    using Picked = AppContext::Selection::Picked;
+    const auto& s = ctx.selection;
+    const auto picked = mixerShown ? Picked::track : s.picked;   // the mixer shows only tracks
+
+    if (picked == Picked::scene && sessionShown)
+    {
+        session.renameSelectedScene();
+        return;
+    }
+    if (picked == Picked::group && ! sessionShown)
+        if (auto group = edit.findGroup (s.groupId))
+        {
+            renameGroup (ctx, group);
+            return;
+        }
+    if (picked == Picked::clip)
+    {
+        const int n = sessionShown ? session.numSelectedClips() : arrangement.numSelectedClips();
+        if (n > 1)
+        {
+            setStatus ("Several clips are selected. Click just one to rename it.");
+            return;
+        }
+        if (n == 1 && ! sessionShown)
+        {
+            renameClip (ctx, s.clipTrackId, s.clipId);
+            return;
+        }
+        if (n == 1)
+        {
+            for (auto& slot : s.slots)
+                if (auto t = edit.findTrack (slot.trackId))
+                    if (auto* c = edit.slotClip (*t, slot.row))
+                    {
+                        renameClip (ctx, t->id, c->id);
+                        return;
+                    }
+        }
+        if (sessionShown && ! s.slots.empty())
+        {
+            setStatus ("That slot is empty. Click a clip or a track's name, then rename it.");
+            return;
+        }
+    }
+    auto t = edit.findTrack (s.trackId);
+    if (t != nullptr && ! t->isMaster())
+        renameTrack (ctx, t);
+    else
+        setStatus ("Click a clip or a track's name first, then rename it.");
+}
+
 bool MainComponent::keyPressed (const KeyPress& k)
 {
     const auto mods = k.getModifiers();
@@ -2387,6 +2444,7 @@ bool MainComponent::keyPressed (const KeyPress& k)
         if (is ('i')) { menuItemSelected (menu::importAudio, 0); return true; }
         if (is ('e')) { menuItemSelected (shift ? menu::exportAudio : menu::split, 0); return true; }
         if (is ('d')) { menuItemSelected (menu::duplicate, 0); return true; }
+        if (is ('r') && ! shift && ! mods.isAltDown()) { menuItemSelected (menu::rename, 0); return true; }
         if (is ('c')) { menuItemSelected (menu::copyClips, 0); return true; }
         if (is ('x')) { menuItemSelected (menu::cutClips, 0); return true; }
         if (is ('v')) { menuItemSelected (menu::pasteClips, 0); return true; }

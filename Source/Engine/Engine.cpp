@@ -1615,9 +1615,23 @@ void Engine::handOnSession (RenderGraph* from, RenderGraph* to)
 
         auto filled = [&] (int row) { return row >= 0 && row < (int) rt.slots.size() && rt.slots[(size_t) row].filled; };
         const bool wasPlaying = s.playing >= 0;
+        const int oldRow = s.playing;
         s.playing = rowIn (*from, *to, s.playing);
         if (s.playing >= 0 && filled (s.playing))
+        {
             s.awaitingClip = false;
+            // Its follow action was turned on or off, or its "after" (or its length) changed, while it
+            // plays: due the next time round, counting from its launch.
+            const int64 after = rt.slots[(size_t) s.playing].followAfter;
+            const int64 before = oldRow < (int) old->slots.size() ? old->slots[(size_t) oldRow].followAfter : 0;
+            if (after <= 0)
+                s.followAt = -1;
+            else if (s.followAt < 0 || std::abs (rescale (sessionClock + before) - sessionClock - after) > 1)
+            {
+                const int64 played = jmax ((int64) 0, sessionClock - s.launchedAt);
+                s.followAt = s.launchedAt + jmax ((int64) 1, (played + after - 1) / after) * after;
+            }
+        }
         else if (s.playing >= 0 && ! s.awaitingClip)
             s.playing = -1;   // its clip was taken out of the slot
         if (wasPlaying && s.playing < 0)
@@ -3836,7 +3850,9 @@ void Engine::advanceSession (RenderGraph& g, int64 pos, int len, bool rolling)
             int row = -1;
             switch (action)
             {
-                case FollowAction::none:     s.followAt = at + sl->followAfter; return;   // rolls again next time
+                // Rolls again next time. (With no follow action there is no next time: a wait of 0
+                // samples would go round here for ever.)
+                case FollowAction::none:     s.followAt = sl->followAfter > 0 ? at + sl->followAfter : -1; return;
                 case FollowAction::stop:     stopPlaying (at); return;
                 case FollowAction::again:    row = s.playing; break;
                 case FollowAction::next:     row = filledRow (s.playing, 1); break;

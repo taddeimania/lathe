@@ -3340,8 +3340,22 @@ void sessionTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, con
         std::set<std::pair<int, int>> picked { { t2->id, t2->clips[0].id }, { t2->id, t2->clips[1].id } };
         std::swap (t2->clips[0], t2->clips[1]);
         const auto back = e.arrangementItems (picked, top);
-        check (top == 2 && back.size() == 2 && back[0].clip.start == 16.0 && back[0].rowOffset == 0 && back[1].rowOffset == 1,
+        check (top == 2 && back.size() == 2 && back[0].clip.start == 0.0 && back[0].rowOffset == 0 && back[1].rowOffset == 1,
                "arrangement clips go down the rows in time order");
+        check (back[1].clip.start == 4.0 && items[0].clip.start == 0.0 && items[1].clip.start == items[0].clip.end(),
+               "copied clips carry their place in time too, so either view can paste them");
+        vox->clips.push_back (midiClip (4.0, {}, "Take"));
+        vox->clips.back().kind = ClipKind::audio;
+        vox->clips.back().id = e.newId();
+        vox->clips.back().start = 20.0;
+        picked.insert ({ vox->id, vox->clips.back().id });
+        const auto mixed = e.arrangementItems (picked, top);
+        const auto inSlots = e.placeInSlots (mixed, top, 6);
+        check (top == 1 && mixed.size() == 3 && mixed[0].clip.start == 4.0 && mixed[1].clip.start == 0.0
+                   && inSlots == Refs { { vox->id, 6 }, { t2->id, 6 }, { t2->id, 7 } }
+                   && e.slotClip (*vox, 6)->kind == ClipKind::audio && e.slotClip (*vox, 6)->start == 0.0
+                   && e.slotClip (*t2, 6)->notes.size() == t2->clips[1].notes.size(),
+               "audio and MIDI clips copied from the arrangement paste into slots together");
         e.changed();
         e.commitUndoStep();
         e.undo();
@@ -4098,6 +4112,78 @@ void sessionTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, con
     }
 
     //==========================================================================
+    // Changing what a clip does next while it's playing.
+    {
+        Edit e;
+        newEdit (e);
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        auto* log = addLog (*t);
+        e.setSlotClip (*t, 0, midiClip (4.0, { { 60, 0.0, 1.0, 0.8f } }));
+        e.setSlotClip (*t, 1, midiClip (4.0, { { 62, 0.0, 1.0, 0.8f } }));
+        auto& l = e.slotClip (*t, 0)->launch;
+        /** Launches the first clip, changes its settings part of the way in, and gives the pitches it played. */
+        auto playing = [&] (const ClipLaunch& before, const ClipLaunch& after, int64 changeAt, int64 total)
+        {
+            l = before;
+            bool launched = false, changed = false;
+            run (e, 256, total, [&] (Engine& eng, int64 done)
+            {
+                if (! launched)
+                    eng.launchSlot (t->id, 0);
+                launched = true;
+                if (! changed && done >= changeAt)
+                {
+                    changed = true;
+                    l = after;
+                    eng.rebuild();
+                }
+            });
+            Array<int> out;
+            for (auto& ev : log->list (true))
+                out.add (ev.second);
+            return out;
+        };
+        ClipLaunch keep, next, late, choice;
+        next.actionA = FollowAction::next;
+        late = next;
+        late.followAfter = 8.0;
+        choice = next;
+        choice.actionB = FollowAction::none;
+        choice.chanceA = 0;
+        check (playing (next, keep, bar / 2, 3 * bar) == Array<int> { 60, 60, 60 }, "\"next clip\" changed to \"keep playing\" while it plays: it keeps playing");
+        check (playing (keep, next, bar / 2, 2 * bar) == Array<int> { 60, 62 }, "\"next clip\" set while it plays happens at the end of this pass");
+        check (playing (keep, next, bar + bar / 2, 3 * bar) == Array<int> { 60, 60, 62 }, "...or of a later one");
+        check (playing (next, late, bar / 2, 3 * bar) == Array<int> { 60, 60, 62 }, "a longer \"after\" set while it plays counts from its launch");
+        check (playing (late, next, bar + bar / 2, 3 * bar) == Array<int> { 60, 60, 62 }, "a shorter one that has already gone by waits for the next");
+        check (playing (choice, keep, bar / 2, 3 * bar) == Array<int> { 60, 60, 60 }, "a chance to do nothing, turned off while it plays");
+
+        // Every setting, changed at random while clips play: it never gets stuck.
+        Random dice (24);
+        for (int row = 0; row < 2; ++row)
+            e.slotClip (*t, row)->launch = {};
+        bool launched = false;
+        run (e, 256, 40 * bar, [&] (Engine& eng, int64 done)
+        {
+            if (! std::exchange (launched, true))
+                eng.launchSlot (t->id, 0);
+            if ((done / 256) % 23 != 0)
+                return;
+            auto* c = e.slotClip (*t, dice.nextInt (2));
+            c->launch.actionA = (FollowAction) dice.nextInt (8);
+            c->launch.actionB = (FollowAction) dice.nextInt (8);
+            c->launch.chanceA = dice.nextInt (101);
+            c->launch.targetA = 1 + dice.nextInt (3);
+            c->launch.loop = dice.nextBool();
+            c->launch.followAfter = dice.nextBool() ? 0.0 : 0.25 * dice.nextInt (20);
+            c->length = 0.25 * (1 + dice.nextInt (16));
+            eng.rebuild();
+            if (eng.getSessionStatus (t->id).playing < 0)
+                eng.launchSlot (t->id, dice.nextInt (2));
+        });
+        check (true, "launch settings and lengths changed at random while clips play: it never gets stuck");
+    }
+
+    //==========================================================================
     // The assistant's session tool.
     {
         Edit s;
@@ -4130,6 +4216,16 @@ void sessionTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, con
                "set_clip writes notes into a slot (a bar of them looped to fill 2), making the first 8 scenes, in one undo step: " + text (r));
         r = call (R"({"action":"set_clip","track":"Lead","scene":2,"from_clip":)" + String (arr.id) + "}");
         check (! (bool) r["isError"] && s.slotClip (*lead, 1) != nullptr && s.slotClip (*lead, 1)->name == "Verse riff", "from_clip copies an arrangement clip in: " + text (r));
+        {
+            auto other = s.addTrack (TrackKind::midi, "Second");
+            auto audio = s.addTrack (TrackKind::audio, "Tape");
+            r = call (R"({"action":"set_clip","track":"Second","scene":2,"from_track":"Lead","from_clip":)" + String (arr.id) + "}");
+            check (! (bool) r["isError"] && s.slotClip (*other, 1) != nullptr && s.slotClip (*other, 1)->name == "Verse riff", "...and from another track, with from_track: " + text (r));
+            r = call (R"({"action":"set_clip","track":"Tape","scene":2,"from_track":"Lead","from_clip":)" + String (arr.id) + "}");
+            check ((bool) r["isError"] && audio->slots.empty() && text (r).contains ("different kinds"), "...but not onto the other kind of track: " + text (r));
+            s.removeTrack (audio->id);
+            s.removeTrack (other->id);
+        }
         r = call (R"({"action":"set_clip","track":"Lead","scene":1,"to_bar":9})");
         check (! (bool) r["isError"] && std::any_of (lead->clips.begin(), lead->clips.end(), [] (const Clip& x) { return x.start == 32.0 && x.name == "Arp"; }),
                "to_bar copies a slot onto the arrangement: " + text (r));

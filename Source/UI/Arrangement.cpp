@@ -412,6 +412,8 @@ public:
             ctx.selectTrack (members.front()->id);
             for (auto& t : members)
                 ctx.selection.trackIds.insert (t->id);
+            ctx.selection.picked = AppContext::Selection::Picked::group;
+            ctx.selection.groupId = group->id;
             if (ctx.selectionChanged)
                 ctx.selectionChanged();
         }
@@ -1533,6 +1535,7 @@ public:
         // One of several selected clips: keep them all, for right-click (Join, Copy...) and to drag
         // them together. A plain click that doesn't drag selects just this one (on mouse up).
         const bool inGroup = ctx.isClipSelected (h.clipId) && ctx.selection.clips.size() > 1;
+        ctx.selection.picked = AppContext::Selection::Picked::clip;
         if (! inGroup)
             ctx.selectClip (track->id, h.clipId);
 
@@ -1998,10 +2001,7 @@ private:
             else if (r == 12)
                 view->exportMidi (true);
             else if (r == 1)
-                askForText ("Rename clip", {}, clip->name, [context, track, clipId] (const String& name)
-                {
-                    if (auto* cc = track->findClip (clipId)) { cc->name = name; context->edit.changed(); }
-                });
+                renameClip (*context, track->id, clipId);
             else if (r == 2) view->duplicateSelectedClip();
             else if (r == 20) view->copySelectedClips();
             else if (r == 21) view->pasteClips();
@@ -2554,36 +2554,19 @@ int ArrangementView::numSelectedClips() const
     return (int) getSelectedClips().size();
 }
 
-std::vector<ArrangementView::CopiedClip> ArrangementView::gatherSelection (double& blockStart, double& blockEnd, int& topTrack) const
+std::vector<Edit::SessionItem> ArrangementView::gatherSelection (double& blockEnd, int& topTrack) const
 {
-    std::vector<CopiedClip> out;
-    const auto selected = getSelectedClips();
-    if (selected.empty())
-        return out;
-
-    blockStart = selected.front().clip->start;
-    blockEnd = selected.front().clip->end();
-    topTrack = selected.front().trackIndex;
-    for (auto& s : selected)
+    std::set<std::pair<int, int>> picked;
+    blockEnd = 0.0;
+    for (auto& s : getSelectedClips())
     {
-        blockStart = jmin (blockStart, s.clip->start);
+        picked.insert ({ s.track->id, s.clip->id });
         blockEnd = jmax (blockEnd, s.clip->end());
-        topTrack = jmin (topTrack, s.trackIndex);
     }
-
-    for (auto& s : selected)
-    {
-        CopiedClip c;
-        c.clip = *s.clip;
-        c.clip.start -= blockStart;
-        c.trackOffset = s.trackIndex - topTrack;
-        c.kind = s.track->kind;
-        out.push_back (c);
-    }
-    return out;
+    return ctx.edit.arrangementItems (picked, topTrack);
 }
 
-int ArrangementView::placeClips (const std::vector<CopiedClip>& clips, double atBeat, int topTrackIndex)
+int ArrangementView::placeClips (const std::vector<Edit::SessionItem>& clips, double atBeat, int topTrackIndex)
 {
     int skipped = 0;
     std::set<std::pair<int, int>> placed;
@@ -2637,9 +2620,9 @@ bool ArrangementView::deleteSelectedClip()
 
 void ArrangementView::duplicateSelectedClip()
 {
-    double start = 0.0, end = 0.0;
+    double end = 0.0;
     int top = 0;
-    const auto block = gatherSelection (start, end, top);
+    const auto block = gatherSelection (end, top);
     if (block.empty())
         return;
 
@@ -2650,16 +2633,15 @@ void ArrangementView::duplicateSelectedClip()
 
 bool ArrangementView::copySelectedClips()
 {
-    double start = 0.0, end = 0.0;
+    double end = 0.0;
     int top = 0;
-    auto block = gatherSelection (start, end, top);
+    auto block = gatherSelection (end, top);
     if (block.empty())
         return false;
 
-    clipboard = std::move (block);
-    clipboardLength = end - start;
-    ctx.showStatus (clipboard.size() == 1 ? String ("Copied 1 clip. Click where it should go and paste (Cmd/Ctrl+V).")
-                                          : "Copied " + String ((int) clipboard.size()) + " clips. Click where they should go and paste (Cmd/Ctrl+V).");
+    ctx.clipboard = std::move (block);
+    ctx.showStatus (ctx.clipboard.size() == 1 ? String ("Copied 1 clip. Click where it should go, here or in the Launch view, and paste (Cmd/Ctrl+V).")
+                                          : "Copied " + String ((int) ctx.clipboard.size()) + " clips. Click where they should go, here or in the Launch view, and paste (Cmd/Ctrl+V).");
     return true;
 }
 
@@ -2668,13 +2650,13 @@ bool ArrangementView::cutSelectedClips()
     if (! copySelectedClips())
         return false;
     deleteSelectedClip();
-    ctx.showStatus (clipboard.size() == 1 ? String ("Cut 1 clip.") : "Cut " + String ((int) clipboard.size()) + " clips.");
+    ctx.showStatus (ctx.clipboard.size() == 1 ? String ("Cut 1 clip.") : "Cut " + String ((int) ctx.clipboard.size()) + " clips.");
     return true;
 }
 
 void ArrangementView::pasteClips()
 {
-    if (clipboard.empty())
+    if (ctx.clipboard.empty())
     {
         ctx.showStatus ("Nothing to paste. Select a clip and copy it first (Cmd/Ctrl+C).");
         return;
@@ -2691,25 +2673,28 @@ void ArrangementView::pasteClips()
     }
 
     int fits = 0;
-    for (auto& c : clipboard)
+    for (auto& c : ctx.clipboard)
     {
         const int index = top + c.trackOffset;
         fits += (index < (int) ctx.edit.tracks.size() && ctx.edit.tracks[(size_t) index]->kind == c.kind) ? 1 : 0;
     }
     if (fits == 0)
     {
-        auto kind = clipboard.front().kind == TrackKind::midi ? "a MIDI" : "an audio";
-        ctx.showStatus (clipboard.size() == 1 ? String ("That's ") + kind + " clip: paste it on " + kind + " track."
+        auto kind = ctx.clipboard.front().kind == TrackKind::midi ? "a MIDI" : "an audio";
+        ctx.showStatus (ctx.clipboard.size() == 1 ? String ("That's ") + kind + " clip: paste it on " + kind + " track."
                                               : String ("The clips don't fit here: paste on tracks of the same kind (audio or MIDI)."));
         return;
     }
 
     ctx.edit.beginClipEdit();
     const double at = ctx.edit.insertMarker;
-    const int skipped = placeClips (clipboard, at, top);
+    const int skipped = placeClips (ctx.clipboard, at, top);
 
     // Move the start marker past what was pasted, so pasting again lines up after it.
-    ctx.edit.insertMarker = at + clipboardLength;
+    double length = 0.0;
+    for (auto& c : ctx.clipboard)
+        length = jmax (length, c.clip.end());
+    ctx.edit.insertMarker = at + length;
     if (! ctx.engine.isPlaying())
         ctx.engine.seekTo (ctx.edit.insertMarker);
     ctx.edit.changed();

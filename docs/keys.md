@@ -17,8 +17,9 @@ Every shortcut in one place. On the Mac use Cmd; on Windows and Linux, Ctrl.
 | Cmd/Ctrl+T, +Shift+T, +Alt+T | Add audio / MIDI / return track |
 | Cmd/Ctrl-click, Shift-click | Add a clip to the selection (or take it out). Drag on empty lane space to box-select clips; drag to an edge of the arrangement and it scrolls, so the box can reach clips you can't see yet. Drag any of the selected clips to move them all together (up or down too, if each lands on a track of its own kind). |
 | Cmd/Ctrl+A | Select all clips |
-| Cmd/Ctrl+C, X, V | Copy / cut the selected clips; paste them at the start marker on the selected track (click an empty spot to put the marker there) |
+| Cmd/Ctrl+C, X, V | Copy / cut the selected clips; paste them at the start marker on the selected track (click an empty spot to put the marker there), or into the selected slot in the Launch view |
 | Cmd/Ctrl+D | Duplicate the selected clips |
+| Cmd/Ctrl+R | Rename what you clicked last: a clip, a track, a group, or a scene in the Launch view |
 | Right-click a track | **Export This Track...**: export just that track (or every selected track): a mix of only those tracks and/or a file per track |
 | Cmd/Ctrl+J | Join the selected clips on each track into one clip (audio is rendered to a new file) |
 | Cmd/Ctrl+E | Split the selected clips at the start marker |

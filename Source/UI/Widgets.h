@@ -37,7 +37,11 @@ struct AppContext
         std::set<std::pair<int, int>> clips;   // every selected clip as (trackId, clipId), including that one
         std::set<Edit::SlotRef> slots;         // the Launch view's selected slots (empty ones too),
         Edit::SlotRef slot;                    // and the one clicked last
+        enum class Picked { track, group, clip, scene };
+        Picked picked = Picked::track;         // what was clicked last: Cmd/Ctrl+R renames it
+        int groupId = -1;                      // the group clicked last
     } selection;
+    std::vector<Edit::SessionItem> clipboard;  // copied clips: the arrangement and the Launch view share them
     std::shared_ptr<ClipDrag> clipDrag;        // while clips are dragged between slots or views
 
     std::function<void()> selectionChanged;
@@ -75,11 +79,13 @@ struct AppContext
     {
         selection.trackId = id;
         selection.trackIds = { id };
+        selection.picked = Selection::Picked::track;
         if (selectionChanged) selectionChanged();
     }
     /** Cmd/Ctrl-click toggles a track in the selection, Shift-click selects a range. */
     void extendSelection (int id, bool range)
     {
+        selection.picked = Selection::Picked::track;
         if (range && selection.trackId >= 0)
         {
             int a = -1, b = -1;
@@ -114,12 +120,14 @@ struct AppContext
         selection.clipTrackId = trackId;
         selection.clipId = clipId;
         selection.clips = { { trackId, clipId } };
+        selection.picked = Selection::Picked::clip;
         if (selectionChanged) selectionChanged();
     }
     /** Cmd/Ctrl- or Shift-click on a clip: adds it to the selection, or takes it out. */
     void toggleClip (int trackId, int clipId)
     {
         const std::pair<int, int> key { trackId, clipId };
+        selection.picked = Selection::Picked::clip;
         if (selection.clips.count (key) > 0)
         {
             selection.clips.erase (key);
@@ -142,6 +150,7 @@ struct AppContext
     void setClipSelection (std::set<std::pair<int, int>> clips)
     {
         selection.clips = std::move (clips);
+        selection.picked = Selection::Picked::clip;
         if (selection.clips.empty())
             selection.clipTrackId = selection.clipId = -1;
         else if (selection.clips.count ({ selection.clipTrackId, selection.clipId }) == 0)
@@ -162,6 +171,7 @@ struct AppContext
     {
         selection.slots = std::move (slots);
         selection.slot = focus;
+        selection.picked = Selection::Picked::clip;
         if (focus.trackId >= 0)
         {
             selection.trackId = focus.trackId;
@@ -272,7 +282,8 @@ void setRunSeparately (AppContext&, Track&, const std::shared_ptr<PluginSlot>&, 
 void movePlugin (AppContext&, Track&, const std::shared_ptr<PluginSlot>&, int delta);
 
 /** Track context menu (rename, colour, group, delete, ...). */
-void showTrackMenu (AppContext&, Component& anchor, std::shared_ptr<Track>);
+/** Opens at the anchor, or at `part` of it (in its own coordinates): a header the anchor draws itself. */
+void showTrackMenu (AppContext&, Component& anchor, std::shared_ptr<Track>, Rectangle<int> part = {});
 /** Track menu > Duplicate Track: a copy just below it, selected (Edit::duplicateTrack). One undo step. */
 std::shared_ptr<Track> duplicateTrack (AppContext&, int trackId);
 /** Group context menu (rename, colour, arm all, collapse, ungroup). */
@@ -287,6 +298,8 @@ void groupSelectedTracks (AppContext&, int fallbackTrackId);
     group solo); Cmd/Ctrl-click adds to or removes from the soloed set. Pass a track or a group. */
 void toggleSolo (AppContext&, Track*, TrackGroup*);
 void renameTrack (AppContext&, std::shared_ptr<Track>);
+/** A clip on the arrangement or in a launch slot. */
+void renameClip (AppContext&, int trackId, int clipId);
 
 /** Asks for a line of text; calls back with the result only if confirmed. */
 void askForText (const String& title, const String& prompt, const String& initial, std::function<void (const String&)> onOk);

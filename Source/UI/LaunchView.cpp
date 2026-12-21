@@ -689,19 +689,9 @@ void LaunchView::openClip (int track, int row)
 
 void LaunchView::renameClip (int trackId, int row)
 {
-    auto t = ctx.edit.findTrack (trackId);
-    auto* c = t != nullptr ? ctx.edit.slotClip (*t, row) : nullptr;
-    if (c == nullptr)
-        return;
-    askForText ("Rename clip", {}, c->name, [context = &ctx, trackId, id = c->id] (const String& name)
-    {
-        if (auto track = context->edit.findTrack (trackId))
-            if (auto* clip = track->findAnyClip (id))
-            {
-                clip->name = name;
-                context->edit.changed();
-            }
-    });
+    if (auto t = ctx.edit.findTrack (trackId))
+        if (auto* c = ctx.edit.slotClip (*t, row))
+            lathe::renameClip (ctx, trackId, c->id);
 }
 
 void LaunchView::renameScene (int row)
@@ -753,7 +743,7 @@ void LaunchView::mouseDown (const MouseEvent& e)
             {
                 if (! ctx.isSelected (track->id))
                     ctx.selectTrack (track->id);
-                showTrackMenu (ctx, *this, track);
+                showTrackMenu (ctx, *this, track, { columnX (h.track), kToolbar, kColumn, kHeader });
             }
             else if (e.mods.isShiftDown())     ctx.extendSelection (track->id, true);
             else if (e.mods.isCommandDown())   ctx.extendSelection (track->id, false);
@@ -779,6 +769,7 @@ void LaunchView::mouseDown (const MouseEvent& e)
             break;
         case Hit::scene:
             selectedScene = h.row;
+            ctx.selection.picked = AppContext::Selection::Picked::scene;
             if (e.mods.isPopupMenu())
                 showSceneMenu (h.row);
             break;
@@ -823,6 +814,7 @@ void LaunchView::mouseDown (const MouseEvent& e)
             {
                 narrowOnUp = true;   // it may be a drag of them all
                 ctx.selection.slot = ref;
+                ctx.selection.picked = AppContext::Selection::Picked::clip;
             }
             else
                 ctx.selectSlots ({ ref }, ref);
@@ -962,8 +954,8 @@ bool LaunchView::copySelected()
     auto items = ctx.edit.slotItems (ctx.selection.slots, track, row);
     if (items.empty())
         return false;
-    clipboard = std::move (items);
-    ctx.showStatus ("Copied " + plural ((int) clipboard.size(), "clip") + ". Click a slot and paste.");
+    ctx.clipboard = std::move (items);
+    ctx.showStatus ("Copied " + plural ((int) ctx.clipboard.size(), "clip") + ". Click a slot and paste, or paste on the arrangement.");
     return true;
 }
 
@@ -971,7 +963,7 @@ bool LaunchView::cutSelected()   { return copySelected() && deleteSelected(); }
 
 void LaunchView::paste()
 {
-    if (clipboard.empty())
+    if (ctx.clipboard.empty())
         return;
     int track = -1;
     for (int t = 0; t < numTracks(); ++t)
@@ -983,13 +975,13 @@ void LaunchView::paste()
         ctx.showStatus ("Click the slot to paste into first.");
         return;
     }
-    if (! ctx.edit.fitsInSlots (clipboard, track, row))
+    if (! ctx.edit.fitsInSlots (ctx.clipboard, track, row))
     {
         ctx.showStatus ("That doesn't fit there: audio clips go on audio tracks, and MIDI clips on MIDI tracks.");
         return;
     }
     ctx.edit.commitUndoStep();
-    const auto placed = ctx.edit.placeInSlots (clipboard, track, row);
+    const auto placed = ctx.edit.placeInSlots (ctx.clipboard, track, row);
     finished ("Pasted " + (placed.size() == 1 ? String ("a launch clip") : plural ((int) placed.size(), "launch clip")), {});
     ctx.selectSlots (placed, { ctx.selection.slot.trackId, row });
 }

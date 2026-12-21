@@ -503,7 +503,8 @@ public:
     int copySlotToArrangement (Track&, int row, double beat);
 
     /** Clips being moved, copied or pasted between slots, or between the two views: each with how
-        many tracks and rows it is from the block's top left. */
+        many tracks and rows it is from the block's top left. The clip's start is its beat in the
+        block, for pasting on the arrangement (a slot ignores it). */
     struct SessionItem
     {
         Clip clip;
@@ -517,7 +518,7 @@ public:
         bool operator== (const SlotRef& o) const noexcept   { return trackId == o.trackId && row == o.row; }
     };
     /** Copies of the clips in these slots (empty ones left out). topTrack and topRow: where the
-        block's top left is (an index into tracks, a row). */
+        block's top left is (an index into tracks, a row). In time, a track's clips follow each other. */
     std::vector<SessionItem> slotItems (const std::set<SlotRef>&, int& topTrack, int& topRow) const;
     /** Arrangement clips as a block for the session: a track's clips go down its rows, in time order. */
     std::vector<SessionItem> arrangementItems (const std::set<std::pair<int, int>>& trackAndClipIds, int& topTrack) const;

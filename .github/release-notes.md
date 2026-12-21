@@ -3,6 +3,17 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.24.1
+
+- **Fixed a freeze in the Launch view.** Changing a playing clip's **Then** back to **Keep playing** could
+  lock Lathe up, sound and all.
+- **Changes to a playing clip count straight away.** Set what plays next, or how long it waits, while the
+  clip plays, and it happens the next time round. Before, it waited until you launched the clip again.
+- **Copy and paste between the arrangement and the Launch view.** Copy audio or MIDI clips in one, paste them
+  in the other.
+- **Rename with Cmd/Ctrl+R.** Click a clip, a track's name, a group or a scene, then press it.
+- **A track's right-click menu opens at its name** in the Launch view, not down by the piano roll.
+
 ## New in 0.24.0
 
 - **The Launch view.** A grid of clips you start with a click, in time with the song: a column per track, a

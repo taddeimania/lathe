@@ -254,12 +254,24 @@ var Tools::session (const var& args, String& status)
 
         if (args.hasProperty ("from_clip"))
         {
-            const int id = edit.copyClipToSlot (*t, (int) args["from_clip"], row);
+            auto refuse = [&] (const String& why)
+            {
+                if (! hadScenes)
+                    edit.scenes.clear();
+                return toolText (why, true);
+            };
+            auto from = args.hasProperty ("from_track") ? findTrack (args["from_track"]) : t;
+            if (from == nullptr)
+                return refuse ("No track called " + q (args["from_track"].toString()) + ". describe_session lists them.");
+            const auto* source = from->findClip ((int) args["from_clip"]);
+            if (source != nullptr && from->kind != t->kind)
+                return refuse (q (from->name) + " and " + q (t->name) + " are different kinds of track, so the clip can't go there.");
+            const int id = source != nullptr && edit.setSlotClip (*t, row, *source) ? edit.slotClip (*t, row)->id : -1;
             if (id < 0)
             {
                 if (! hadScenes)
                     edit.scenes.clear();
-                return toolText (q (t->name) + " has no arrangement clip " + args["from_clip"].toString() + " (describe_track lists them).", true);
+                return toolText (q (from->name) + " has no arrangement clip " + args["from_clip"].toString() + " (describe_track lists them).", true);
             }
             edit.changed();
             return done ("Copied a clip into " + where + " on " + q (t->name),

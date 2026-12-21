@@ -82,6 +82,8 @@ private:
     void updateTitle();
     void setStatus (const String&);
     /** Shows the mixer, or goes back to the song (the arrangement or the session, whichever was last). */
+    /** Cmd/Ctrl+R: renames the clip, track, group or scene that was clicked last. */
+    void renameSelected();
     void setMixerShown (bool);
     void showView (MainView);
     void dragOperationEnded (const DragAndDropTarget::SourceDetails&) override;

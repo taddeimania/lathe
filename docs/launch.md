@@ -25,9 +25,10 @@ The clips here are separate from the ones on the arrangement. When you launch a 
 Exporting renders the arrangement. To put what you like there, copy clips across:
 
 - Drag a clip up to the **Arrange** button, wait for the arrangement to open, and drop it on a bar. The other way works too, with the **Launch** button.
+- Copy a clip in one view (Cmd/Ctrl+C), press Tab, click where it should go in the other, and paste (Cmd/Ctrl+V). Clips copied from one track of the arrangement go down the column; clips copied from one column follow each other on the arrangement.
 - Or right-click a clip: **Copy to Arrangement at Start Marker** in the grid, **Copy to Launch View** on the arrangement.
 
-Between the two, clips are always copied. The original stays where it was.
+Dragging or copying leaves the original where it was.
 
 ## Making clips
 
@@ -36,6 +37,8 @@ Between the two, clips are always copied. The original stays where it was.
 - **Audio clips' tempo and pitch:** double-click one, or right-click it. See [Tempo and pitch](tempo-and-pitch.md).
 
 Drag a clip to move it, or Alt-drag to copy it. Shift-click and Cmd/Ctrl-click select several. Copy, cut, paste, duplicate, delete and undo work as they do on the arrangement. The arrow keys move around the grid, and Enter launches the selected slot.
+
+To rename a clip, a track or a scene, click it and press Cmd/Ctrl+R.
 
 Right-click a scene to insert, duplicate, move or delete one. Double-click its name to call it "Chorus".
 

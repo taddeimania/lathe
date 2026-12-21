@@ -49,6 +49,8 @@ A clip is a stretch of audio or notes on a track. Recording makes one, so does i
 
 ### Copy, paste and duplicate
 
+Clips copied here also paste into the [Launch view](launch.md)'s slots, and the other way round.
+
 Paste goes to the **start marker** on the selected track: click an empty spot in a lane to put the marker there, then paste.
 
 | | |
@@ -57,6 +59,7 @@ Paste goes to the **start marker** on the selected track: click an empty spot in
 | Cmd/Ctrl+X | Cut them |
 | Cmd/Ctrl+V | Paste at the start marker. Clips copied from several tracks keep their layout, going down from the selected track. |
 | Cmd/Ctrl+D | Duplicate the selected clips, right after themselves |
+| Cmd/Ctrl+R | Rename the clip, or the track or group if you clicked its name last |
 | Delete | Delete the selected clips |
 
 ### Split and join

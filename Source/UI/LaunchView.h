@@ -25,12 +25,13 @@ public:
 
     // The Edit menu's commands, on the selected slots.
     int numSelectedClips() const;
-    bool canPaste() const   { return ! clipboard.empty(); }
+    bool canPaste() const   { return ! ctx.clipboard.empty(); }
     bool deleteSelected();
     bool copySelected();
     bool cutSelected();
     void paste();
     void duplicateSelected();
+    void renameSelectedScene()   { renameScene (selectedScene); }
     void selectAll();
     /** Launches the selected slot (Enter). */
     void launchSelected();
@@ -106,7 +107,6 @@ private:
     TextButton addAudioButton { "+ Audio" }, addMidiButton { "+ MIDI" };
     int scrollX = 0, scrollY = 0;
     int selectedScene = -1;
-    std::vector<Edit::SessionItem> clipboard;
     std::vector<Engine::SessionStatus> shown;   // what each column was last drawn as
     Hit hover, pressed;
     bool narrowOnUp = false, dragging = false;
