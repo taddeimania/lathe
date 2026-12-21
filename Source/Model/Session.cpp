@@ -439,4 +439,189 @@ int Edit::newSlotClip (Track& t, int row)
         return -1;
     return slotClip (t, row)->id;
 }
+
+//==============================================================================
+// Recording what you launch onto the arrangement (docs/launch.md). The engine logs, per track,
+// what played when; this lays it out as ordinary arrangement clips that play back as it played.
+
+std::vector<int> Edit::writeLaunchRecording (const std::vector<LaunchSpan>& spans, double spb)
+{
+    std::vector<int> changedTracks;
+    if (spb <= 0.0)
+        return changedTracks;
+
+    std::map<int, std::vector<const LaunchSpan*>> byTrack;
+    for (auto& s : spans)
+        if (s.to > s.from)
+            byTrack[s.trackId].push_back (&s);
+
+    for (auto& [id, list] : byTrack)
+    {
+        auto t = findTrack (id);
+        if (t == nullptr || ! t->holdsClips())
+            continue;
+        std::stable_sort (list.begin(), list.end(), [] (const LaunchSpan* a, const LaunchSpan* b) { return a->from < b->from; });
+
+        // Where the arrangement was silent.
+        std::vector<std::pair<int64, int64>> silent;
+        for (auto* s : list)
+            if (s->overriding)
+            {
+                if (! silent.empty() && silent.back().second == s->from)
+                    silent.back().second = s->to;
+                else
+                    silent.push_back ({ s->from, s->to });
+            }
+
+        // What played: runs of one launch (a launch clip from one launch to its stop or switch).
+        struct Run { const Clip* clip; int64 from, to, launchedAt; };
+        std::vector<Run> runs;
+        const auto kind = t->isMidi() ? ClipKind::midi : ClipKind::audio;
+        for (auto* s : list)
+        {
+            if (s->sceneUid.isEmpty() || ! s->overriding)
+                continue;
+            const int row = sceneIndex (s->sceneUid);
+            const Clip* c = row >= 0 ? slotClip (*t, row) : nullptr;
+            if (c == nullptr || c->kind != kind || c->length <= 0.0)
+                continue;
+            if (! runs.empty() && runs.back().clip == c && runs.back().to == s->from && runs.back().launchedAt == s->launchedAt)
+                runs.back().to = s->to;
+            else
+                runs.push_back ({ c, s->from, s->to, s->launchedAt });
+        }
+        if (silent.empty() && runs.empty())
+            continue;
+
+        std::vector<Clip> made;
+        for (auto& r : runs)
+        {
+            const Clip& src = *r.clip;
+            // Passes as the engine plays them: every `pass` samples from the launch.
+            const int64 pass = jmax ((int64) 1, (int64) std::llround (src.length * spb));
+            const int64 firstPass = jmax ((int64) 0, (r.from - r.launchedAt) / pass);
+            const bool loops = src.launch.loop;
+
+            if (kind == ClipKind::midi)
+            {
+                Clip c = src;
+                c.start = (double) r.from / spb;
+                c.length = (double) (r.to - r.from) / spb;
+                c.notes.clear();
+                c.events.clear();
+                c.laneLoops.clear();   // its notes are written out: nothing repeats by itself
+                for (int64 k = firstPass; r.launchedAt + k * pass < r.to; ++k)
+                {
+                    if (k > 0 && ! loops)
+                        break;   // played once: silent until its follow action
+                    const int64 at = r.launchedAt + k * pass;
+                    const double passBeat = (double) (at - r.from) / spb;
+                    // Only what was heard: from the run's start (a note already sounding when the
+                    // recording began isn't written) to where it stopped (notes are cut there).
+                    auto heard = [&] (double beat)
+                    {
+                        const int64 s = (int64) std::llround (beat * spb);
+                        return s < pass && at + s >= r.from && at + s < r.to;
+                    };
+                    for (auto& n : src.notes)
+                    {
+                        if (n.start < 0.0 || n.start >= src.length || ! heard (n.start))
+                            continue;
+                        Note m = n;
+                        m.start = passBeat + n.start;
+                        m.length = jmin (n.start + n.length, src.length) - n.start;   // a pass's end ends its notes
+                        m.length = jmax (1.0e-6, jmin (m.length, c.length - m.start));
+                        c.notes.push_back (m);
+                    }
+                    for (auto& e : src.events)
+                    {
+                        if (e.beat < 0.0 || e.beat >= src.length || e.size <= 0 || ! heard (e.beat))
+                            continue;
+                        MidiEvent m = e;
+                        m.beat = passBeat + e.beat;
+                        c.events.push_back (m);
+                    }
+                }
+                std::stable_sort (c.notes.begin(), c.notes.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
+                std::stable_sort (c.events.begin(), c.events.end(), [] (const MidiEvent& a, const MidiEvent& b) { return a.beat < b.beat; });
+                made.push_back (std::move (c));
+            }
+            else
+            {
+                // A clip per pass, all playing the slot's file. Clips of one file that touch play
+                // straight on (no fade between them), as the loop did.
+                const bool stretched = src.needsStretch (tempo);
+                const double ratio = src.stretchRatio (tempo);
+                auto offsetFor = [&] (int64 phase) -> int64
+                {
+                    if (phase <= 0)
+                        return src.sourceOffset;
+                    if (! stretched)
+                        return src.sourceOffset + phase;
+                    // A stretched clip plays its render from sourceOffset * ratio: find the file
+                    // offset that lands on the same sample of the render, or the nearest.
+                    const int64 target = (int64) std::llround ((double) src.sourceOffset * ratio) + phase;
+                    const auto guess = (int64) std::llround ((double) target / ratio);
+                    for (int64 x : { guess, guess - 1, guess + 1 })
+                        if (x >= 0 && (int64) std::llround ((double) x * ratio) == target)
+                            return x;
+                    return jmax ((int64) 0, guess);
+                };
+                for (int64 k = firstPass; r.launchedAt + k * pass < r.to; ++k)
+                {
+                    if (k > 0 && ! loops)
+                        break;
+                    const int64 at = r.launchedAt + k * pass;
+                    const int64 from = jmax (r.from, at), to = jmin (r.to, at + pass);
+                    if (to <= from)
+                        continue;
+                    Clip c = src;
+                    c.start = (double) from / spb;
+                    c.length = (double) (to - from) / spb;
+                    c.sourceOffset = offsetFor (from - at);
+                    made.push_back (std::move (c));
+                }
+            }
+        }
+
+        for (auto& [a, b] : silent)
+        {
+            const double from = (double) a / spb, to = (double) b / spb;
+            // An arrangement note that began before the track came back to its arrangement wasn't
+            // heard after it (the arrangement only plays notes that start once it's back), so the
+            // clip left after the cleared stretch leaves it out too.
+            std::vector<std::pair<int, double>> carried;   // pitch, where it ends
+            for (auto& c : t->clips)
+                if (c.kind == ClipKind::midi && c.start < to && c.end() > to)
+                    for (auto& n : c.notes)
+                    {
+                        const double s = c.start + n.start, e = c.start + jmin (n.start + n.length, c.length);
+                        if (s < to && e > to)
+                            carried.push_back ({ n.pitch, e });
+                    }
+            clearRange (*t, from, to);
+            if (carried.empty())
+                continue;
+            for (auto& c : t->clips)
+                if (c.kind == ClipKind::midi && std::abs (c.start - to) < 1.0e-9)
+                    c.notes.erase (std::remove_if (c.notes.begin(), c.notes.end(), [&] (const Note& n)
+                    {
+                        if (std::abs (n.start) > 1.0e-9)
+                            return false;
+                        for (auto& [pitch, end] : carried)
+                            if (pitch == n.pitch && std::abs (c.start + n.length - end) < 1.0e-6)
+                                return true;
+                        return false;
+                    }), c.notes.end());
+        }
+
+        for (auto& c : made)
+        {
+            c.id = newId();
+            t->clips.push_back (std::move (c));
+        }
+        changedTracks.push_back (id);
+    }
+    return changedTracks;
+}
 } // namespace lathe

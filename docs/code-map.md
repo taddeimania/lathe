@@ -6,7 +6,8 @@ Source/
   Model/Session.cpp     the Launch view (docs/launch.md; "session" in the code): scenes and slots on Edit (add,
                         move, paste, copy to and from the arrangement), launch quantize and follow-action names and sentences; the engine
                         side is in Engine.cpp's "Session" section (launch queue, quantized launches, follow
-                        actions, recording into a slot), the assistant's in Assistant/SessionTool.cpp
+                        actions, recording into a slot, the launch log), the assistant's in Assistant/SessionTool.cpp;
+                        writeLaunchRecording puts a recorded performance on the arrangement
   Model/Keys.*          the key lane: scales, key names (read and spelled), the key at a beat; where notes sit on a guitar, bass, ukulele and keyboard
   Model/Chords.*        a key's chords by degree (numerals, 7ths, sus, power; letter spelling) and their voicings on guitar, bass, ukulele and keyboard
   Model/GettingStarted.* Help > Getting Started's steps, ticked in the settings at the milestones' moments (kept locally either way)

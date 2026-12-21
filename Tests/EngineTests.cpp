@@ -4314,6 +4314,468 @@ void sessionTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, con
     }
 }
 
+
+//==============================================================================
+// The Launch view, part 3 (PLAN-session-view.md): recording what you launch onto the arrangement.
+// What's recorded has to play back as the performance played: every note on the same sample, and
+// the same audio (apart from the 64-sample fades where an audio clip starts or stops, which the
+// arrangement makes inside the clip and the Launch view just after it).
+
+void launchRecordingTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    std::cout << "Recording the Launch view to the arrangement" << std::endl;
+    const auto noPlugins = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+    const double spb = 24000.0;   // 120 BPM at 48 kHz
+    const int64 bar = 96000;
+
+    auto addLog = [] (Track& t) -> NoteLog*
+    {
+        auto p = std::make_unique<NoteLog>();
+        auto* raw = p.get();
+        auto slot = makeTestSlot (std::move (p), "Log");
+        slot->description.isInstrument = true;
+        t.plugins.push_back (slot);
+        return raw;
+    };
+    auto logOf = [] (Track& t) -> NoteLog*
+    {
+        for (auto& p : t.plugins)
+            if (auto* l = dynamic_cast<NoteLog*> (p->instance.get()))
+                return l;
+        return nullptr;
+    };
+    auto midiClip = [] (double beats, std::vector<Note> notes, const String& name)
+    {
+        Clip c;
+        c.kind = ClipKind::midi;
+        c.name = name;
+        c.length = beats;
+        c.notes = std::move (notes);
+        return c;
+    };
+    // Every track's notes as one list: "track pitch on/off @sample".
+    auto allNotes = [&] (Edit& e)
+    {
+        StringArray out;
+        for (auto& t : e.tracks)
+            if (auto* l = logOf (*t))
+                for (auto& ev : l->events)
+                    out.add (t->name + " " + String (ev.pitch) + (ev.on ? " on @" : " off @") + String (ev.at));
+        return out;
+    };
+    auto firstDifference = [] (const StringArray& a, const StringArray& b)
+    {
+        for (int i = 0; i < jmax (a.size(), b.size()); ++i)
+            if (a[i] != b[i])
+                return "#" + String (i) + ": " + a[i] + " vs " + b[i];
+        return String ("none");
+    };
+
+    struct Run
+    {
+        Played out;
+        StringArray notes;
+        bool lit = true;          // isSessionActive just after the recording stopped
+        bool wasRecordingLaunches = false;
+        String status;
+    };
+    /** Plays the edit from the start. With `record`, Record is pressed first (so what's launched is
+        written when it stops, at `total`), and `each` runs before every block (launches). */
+    auto play = [&] (Edit& e, int block, int64 total, bool record, const std::function<void (Engine&, int64)>& each = {},
+                     int threads = 1, const std::function<float (int64)>& input = {}) -> Run
+    {
+        for (auto& t : e.tracks)
+            if (auto* l = logOf (*t))
+                l->events.clear(), l->held.reset();
+        Run run;
+        Engine eng (host, pool, props);
+        eng.followSeed = 7;
+        eng.chanceSeed = 3;
+        eng.setProcessingThreads (threads);
+        eng.setAlwaysShareWork (threads != 1);
+        eng.onStatus = [&run] (const String& s) { run.status = s; };
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, block);
+        eng.audioDeviceAboutToStart (&dev);
+        for (auto& t : e.allTracks())
+            for (auto& p : t->plugins)
+                eng.prepareSlot (*p);
+        eng.rebuild();
+        for (auto& t : e.allTracks())
+            t->rtGainValid = false;
+        e.insertMarker = 0.0;
+        if (record)
+            eng.toggleRecord();
+        else
+            eng.play();
+        AudioBuffer<float> outs (2, block), ins (2, block);
+        auto render = [&] (int64 done)
+        {
+            ins.clear();
+            if (input)
+                for (int i = 0; i < block; ++i)
+                    ins.setSample (0, i, input (done + i));
+            eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, block, {});
+        };
+        int64 done = 0;
+        for (; done < total; done += block)
+        {
+            if (each)
+                each (eng, done);
+            run.wasRecordingLaunches = run.wasRecordingLaunches || eng.isRecordingLaunches();
+            render (done);
+            run.out.l.insert (run.out.l.end(), outs.getReadPointer (0), outs.getReadPointer (0) + block);
+            run.out.r.insert (run.out.r.end(), outs.getReadPointer (1), outs.getReadPointer (1) + block);
+        }
+        run.out.l.resize ((size_t) total);
+        run.out.r.resize ((size_t) total);
+        if (record && eng.isRecording())
+        {
+            eng.toggleRecord();   // stops recording; the transport rolls on
+            render (done);        // ...and Back to Arrangement lands
+            run.lit = eng.isSessionActive();
+        }
+        for (auto& t : e.tracks)
+            if (auto* l = logOf (*t))
+                l->events.erase (std::remove_if (l->events.begin(), l->events.end(), [total] (const NoteLog::Event& ev) { return ev.at >= total; }),
+                                 l->events.end());
+        run.notes = allNotes (e);
+        eng.stop();
+        eng.audioDeviceStopped();
+        eng.setEdit (nullptr);
+        return run;
+    };
+    // Runs `fn` in the block that contains sample `at` (launches go in at a block's start).
+    auto inBlock = [] (int64 done, int block, int64 at) { return done <= at && at < done + block; };
+
+    //==========================================================================
+    // MIDI: launches on the bar and right away, follow actions by chance, a one-shot, a stop in
+    // the middle of a loop, Back to Arrangement, and arrangement notes held across all of it.
+    auto makeMidiSong = [&] (Edit& e)
+    {
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;
+        e.workDir = dir.getChildFile ("Launch Recording MIDI");
+        e.ensureScenes();
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto bass = e.addTrack (TrackKind::midi, "Bass");
+        auto pad = e.addTrack (TrackKind::midi, "Pad");
+        for (auto* t : { keys.get(), bass.get(), pad.get() })
+            addLog (*t);
+        // The arrangement: a note every bar on Keys, one held over the launch at bar 2 and one
+        // over Back to Arrangement; a note every 2 beats on Bass; Pad is never launched.
+        std::vector<Note> kn, bn, pn;
+        for (int b = 0; b < 8; ++b)
+            kn.push_back ({ 40, b * 4.0, 1.0, 0.7f });
+        kn.push_back ({ 41, 2.0, 4.0, 0.7f });
+        kn.push_back ({ 42, 22.0, 4.0, 0.7f });
+        for (int b = 0; b < 16; ++b)
+            bn.push_back ({ 30, b * 2.0, 1.0, 0.7f });
+        for (int b = 0; b < 8; ++b)
+            pn.push_back ({ 50 + b, b * 4.0 + 0.5, 3.0, 0.6f });
+        for (auto [t, notes] : { std::pair { keys.get(), &kn }, std::pair { bass.get(), &bn }, std::pair { pad.get(), &pn } })
+        {
+            Clip c = midiClip (32.0, *notes, t->name);
+            c.id = e.newId();
+            t->clips.push_back (c);
+        }
+        // Keys: A loops a bar (with a note held over its loop point), B is 2 beats that play again
+        // or move on by chance, C is a one-shot that launches right away.
+        e.setSlotClip (*keys, 0, midiClip (4.0, { { 60, 0.0, 1.0, 0.8f }, { 64, 1.5, 3.0, 0.8f } }, "A"));
+        Clip b = midiClip (2.0, { { 67, 0.0, 0.5, 0.8f }, { 69, 1.0, 0.5, 0.8f } }, "B");
+        b.launch.actionA = FollowAction::again;
+        b.launch.actionB = FollowAction::next;
+        b.launch.chanceA = 50;
+        e.setSlotClip (*keys, 1, b);
+        Clip c = midiClip (3.0, { { 72, 0.0, 2.5, 0.8f }, { 74, 2.75, 1.0, 0.8f } }, "C");
+        c.launch.loop = false;
+        c.launch.quantize = LaunchQuantize::none;
+        e.setSlotClip (*keys, 2, c);
+        // Bass: a 2-bar line.
+        e.setSlotClip (*bass, 0, midiClip (8.0, { { 36, 0.0, 2.0, 0.8f }, { 38, 4.0, 3.9, 0.8f } }, "Line"));
+        e.commitUndoStep();
+    };
+    auto midiPerformance = [&] (Edit& e, int block)
+    {
+        auto keys = e.tracks[0]->id, bass = e.tracks[1]->id;
+        return [=] (Engine& eng, int64 done)
+        {
+            if (done == 0)                       eng.launchSlot (bass, 0);       // right away: the transport just started
+            if (inBlock (done, block, 30000))    eng.launchSlot (keys, 0);       // A at bar 2
+            if (inBlock (done, block, 150000))   eng.launchSlot (keys, 1);       // B at bar 3, then by chance
+            if (inBlock (done, block, 260000))   eng.stopTrackClips (bass);      // at bar 4: half way through its second pass
+            if (inBlock (done, block, 300000))   eng.launchSlot (keys, 2);       // C right away (its own quantize)
+            if (inBlock (done, block, 420000))   eng.launchSlot (keys, 0);       // A at bar 6
+            if (inBlock (done, block, 530000))   eng.backToArrangement();        // right away
+        };
+    };
+    const int64 total = 8 * bar;
+    std::vector<Run> performances, replays;
+    for (int threads : { 1, 4 })
+        for (int block : { 64, 256, 997 })
+        {
+            Edit e;
+            makeMidiSong (e);
+            const int depth = e.getUndoDepth();
+            auto perf = play (e, block, total, true, midiPerformance (e, block), threads);
+            const auto replay = play (e, block, total, false, {}, threads);
+            const String which = " (blocks of " + String (block) + ", " + String (threads) + " thread" + (threads > 1 ? "s)" : ")");
+            check (perf.wasRecordingLaunches && ! perf.lit, "recording launches, and the tracks go back to the arrangement when it stops" + which);
+            check (perf.notes.size() > 40 && perf.notes == replay.notes,
+                   "the recorded arrangement plays every note on the same sample as the performance" + which + ": first difference "
+                       + firstDifference (perf.notes, replay.notes));
+            check (sameSamples (perf.out.l, replay.out.l) && sameSamples (perf.out.r, replay.out.r), "...and sounds the same, sample for sample" + which);
+            check (e.getUndoDepth() == depth + 1 && e.getDoneSteps().back().label == "Recorded launches onto the arrangement on \"Keys\" and \"Bass\"",
+                   "it's one undo step, labelled: " + e.getDoneSteps().back().label + which);
+            if (block == 256 && threads == 1)
+            {
+                // What it wrote: Bass's 2-bar line once and half again as one clip, notes written out
+                // (the one at the stop isn't), its arrangement cleared up to Back to Arrangement.
+                auto& bassClips = e.tracks[1]->clips;
+                const Clip* line = nullptr;
+                for (auto& c : bassClips)
+                    if (c.name == "Line")
+                        line = &c;
+                check (line != nullptr && line->start == 0.0 && line->length == 12.0 && line->notes.size() == 3
+                           && line->notes[2].pitch == 36 && line->notes[2].start == 8.0,
+                       "a loop's passes become one MIDI clip with the notes written out, cut where it stopped");
+                bool cleared = true;
+                for (auto& c : bassClips)
+                    if (c.name != "Line")
+                        cleared = cleared && c.start * spb >= 530000.0 - 256.0;
+                check (cleared && bassClips.size() == 2, "the arrangement under it is cleared until Back to Arrangement (and comes back after)");
+                StringArray keysClips;
+                std::vector<Clip> sorted (e.tracks[0]->clips);
+                std::sort (sorted.begin(), sorted.end(), [] (const Clip& a, const Clip& b) { return a.start < b.start; });
+                for (auto& c : sorted)
+                    keysClips.add (c.name);
+                const auto seq = keysClips.joinIntoString (" ");
+                check (seq.startsWith ("Keys A B") && seq.endsWith ("C A Keys"), "Keys: its arrangement, A, B (and where its follow actions went), C, A, its arrangement: " + seq);
+                check (e.tracks[2]->clips.size() == 1 && e.tracks[2]->clips[0].notes.size() == 8, "a track that wasn't launched is left alone");
+
+                // Undo puts the arrangement back as it was; redo brings the recording back.
+                const auto recorded = e.toVar (false);
+                e.undo();
+                check (e.tracks[0]->clips.size() == 1 && e.tracks[1]->clips.size() == 1 && e.tracks[0]->clips[0].notes.size() == 10
+                           && e.slotClip (*e.tracks[0], 1) != nullptr,
+                       "undo takes the whole recording back, and leaves the launch clips alone");
+                e.redo();
+                check (JSON::toString (e.toVar (false)) == JSON::toString (recorded), "redo brings it back");
+
+                // Saved and opened again, it still plays back the same.
+                Edit back;
+                check (back.loadFrom (recorded, File(), noPlugins).wasOk(), "a recorded song opens again");
+                for (auto& t : back.tracks)
+                {
+                    t->plugins.clear();
+                    addLog (*t);
+                }
+                const auto reopened = play (back, block, total, false);
+                check (reopened.notes == perf.notes && sameSamples (perf.out.l, reopened.out.l), "...and plays back as the performance did");
+            }
+            performances.push_back (std::move (perf));
+            replays.push_back (replay);
+        }
+    for (size_t i = 0; i < 3; ++i)
+        check (sameSamples (performances[i].out.l, performances[i + 3].out.l) && sameSamples (replays[i].out.l, replays[i + 3].out.l)
+                   && performances[i].notes == performances[i + 3].notes,
+               "1 and 4 threads record and play back bit for bit the same (blocks of " + String (i == 0 ? 64 : i == 1 ? 256 : 997) + ")");
+
+    //==========================================================================
+    // Audio: a loop's passes (clips that join with no fade), a switch to a warped clip, a stop in the
+    // middle of its loop, and the arrangement under it.
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;
+        e.workDir = dir.getChildFile ("Launch Recording Audio");
+        e.getAudioDir().createDirectory();
+        e.ensureScenes();
+        std::vector<float> wave ((size_t) bar), bedWave ((size_t) (4 * bar));
+        Random r (11);
+        for (auto& x : wave)
+            x = r.nextFloat() * 0.5f - 0.25f;
+        for (auto& x : bedWave)
+            x = r.nextFloat() * 0.2f - 0.1f;
+        const auto loopFile = writeSampleWav (e.getAudioDir().getChildFile ("loop.wav"), wave);
+        const auto bedFile = writeSampleWav (e.getAudioDir().getChildFile ("bed.wav"), bedWave);
+        auto loop = e.addTrack (TrackKind::audio, "Loop");
+        auto other = e.addTrack (TrackKind::audio, "Other");
+        loop->input.channel = other->input.channel = -1;
+        auto audioClip = [] (const File& f, double beats)
+        {
+            Clip c;
+            c.kind = ClipKind::audio;
+            c.file = f;
+            c.name = f.getFileNameWithoutExtension();
+            c.length = beats;
+            return c;
+        };
+        for (auto* t : { loop.get(), other.get() })
+        {
+            Clip bed = audioClip (bedFile, 16.0);
+            bed.id = e.newId();
+            t->clips.push_back (bed);
+        }
+        e.setSlotClip (*loop, 0, audioClip (loopFile, 4.0));
+        Clip warped = audioClip (loopFile, 3.0);
+        e.setClipTempo (warped, 100.0, true);
+        warped.length = 3.0;
+        e.setSlotClip (*loop, 1, warped);
+        auto* sc = e.slotClip (*loop, 1);
+        StretchCache& cache = pool.getStretches();
+        auto job = cache.get (loopFile, sc->stretchRatio (e.tempo), sc->pitchShift());
+        String error;
+        check (job != nullptr && cache.waitFor ({ job }, {}, error), "the stretched render is ready (" + error + ")");
+        e.commitUndoStep();
+
+        const int block = 256;
+        int64 backAt = -1;
+        const auto perf = play (e, block, 8 * bar, true, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0)                       eng.launchSlot (loop->id, 0);
+            if (inBlock (done, block, 250000))   eng.launchSlot (loop->id, 1);     // the warped clip, at bar 4
+            if (inBlock (done, block, 440000))   eng.stopTrackClips (loop->id);    // at bar 6, in its third pass
+            if (inBlock (done, block, 600000))   { backAt = done; eng.backToArrangement(); }
+        });
+        const auto replay = play (e, block, 8 * bar, false);
+        // Where clips start and stop over something else, the fade is in a different place.
+        const std::vector<int64> edges { 0, 3 * bar, 5 * bar, backAt };
+        auto sameOutsideEdges = [&] (const std::vector<float>& a, const std::vector<float>& b, String& where)
+        {
+            for (size_t i = 0; i < a.size(); ++i)
+            {
+                bool nearEdge = false;
+                for (auto at : edges)
+                    nearEdge = nearEdge || ((int64) i >= at - 64 && (int64) i < at + 64);
+                if (! nearEdge && a[i] != b[i])
+                {
+                    where = String ((int64) i) + " (" + String (a[i]) + " vs " + String (b[i]) + ")";
+                    return false;
+                }
+            }
+            return true;
+        };
+        String where;
+        float peak = 0.0f;
+        for (size_t i = (size_t) (3 * bar); i < (size_t) (5 * bar); ++i)
+            peak = jmax (peak, std::abs (perf.out.l[i]));
+        check (peak > 0.1f && sameOutsideEdges (perf.out.l, replay.out.l, where) && sameOutsideEdges (perf.out.r, replay.out.r, where),
+               "recorded audio plays back sample for sample, warped too, with no fade between a loop's passes (first difference: " + where + ")");
+        int passes = 0, warpedPasses = 0;
+        for (auto& c : loop->clips)
+        {
+            if (c.file == loopFile && ! c.warp) ++passes;
+            if (c.file == loopFile && c.warp) ++warpedPasses;
+        }
+        check (passes == 3 && warpedPasses == 3 && other->clips.size() == 1, "a clip per pass, sharing the slot's file; the other track is left alone");
+        check (e.getAudioDir().getNumberOfChildFiles (File::findFiles, "*.wav") == 2, "...and no new audio files");
+    }
+
+    //==========================================================================
+    // Clips of one file that touch play straight on: a split clip plays as it did before the split.
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;
+        e.workDir = dir.getChildFile ("Launch Recording Split");
+        std::vector<float> wave ((size_t) (2 * bar));
+        Random r (5);
+        for (auto& x : wave)
+            x = r.nextFloat() * 0.5f - 0.25f;
+        const auto file = writeSampleWav (e.getAudioDir().getChildFile ("take.wav"), wave);
+        auto t = e.addTrack (TrackKind::audio, "Take");
+        t->input.channel = -1;
+        Clip c;
+        c.kind = ClipKind::audio;
+        c.file = file;
+        c.length = 8.0;
+        c.id = e.newId();
+        t->clips.push_back (c);
+        const auto whole = play (e, 256, 2 * bar, false);
+        e.splitClip (*t, c.id, 4.0);
+        const auto split = play (e, 256, 2 * bar, false);
+        check (t->clips.size() == 2 && sameSamples (whole.out.l, split.out.l), "a split clip plays sample for sample as it did whole (no dip where it was split)");
+    }
+
+    //==========================================================================
+    // Armed tracks record their input as always; nothing launched writes nothing; Record with
+    // nothing armed and no launch clips still asks for an armed track.
+    {
+        Edit e;
+        makeMidiSong (e);
+        e.workDir = dir.getChildFile ("Launch Recording Armed");
+        auto gtr = e.addTrack (TrackKind::audio, "Gtr");
+        gtr->input.channel = 0;
+        gtr->arm = true;
+        Clip slot;
+        slot.kind = ClipKind::audio;
+        slot.file = e.getAudioDir().getChildFile ("none.wav");
+        slot.length = 4.0;
+        e.setSlotClip (*gtr, 0, slot);
+        e.commitUndoStep();
+        const auto keys = e.tracks[0]->id;
+        play (e, 256, 4 * bar, true, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) { eng.launchSlot (keys, 0); eng.launchSlot (gtr->id, 0); }
+        }, 1, [] (int64 n) { return (float) (n % 100) * 0.001f; });
+        check (gtr->clips.size() == 1 && gtr->clips[0].file != slot.file && e.tracks[0]->clips.size() == 2,
+               "an armed track records its input, not its launch clip; the others' launches are recorded alongside, in one step ("
+                   + e.getDoneSteps().back().label + ")");
+        check (e.getDoneSteps().back().label.startsWith ("Recorded takes, and launches onto the arrangement"), "...whose label says both");
+
+        const int depth = e.getUndoDepth();
+        gtr->arm = false;
+        const auto quiet = play (e, 256, bar, true);
+        check (e.getUndoDepth() == depth && e.tracks[0]->clips.size() == 2 && quiet.status.startsWith ("Recording what you launch"),
+               "recording with nothing armed records launches; with nothing launched, nothing changes");
+
+        Edit plain;
+        plain.sampleRate = 48000.0;
+        plain.workDir = dir.getChildFile ("Launch Recording Plain");
+        plain.addTrack (TrackKind::midi, "Synth");
+        const auto refused = play (plain, 256, 4096, true);
+        check (! refused.wasRecordingLaunches && refused.status.startsWith ("Arm a track"), "with no launch clips, Record still asks for an armed track: " + refused.status);
+    }
+
+    //==========================================================================
+    // The assistant: launches work while the person records, and say they're being recorded;
+    // describe_session and describe_track say so too.
+    {
+        Edit e;
+        makeMidiSong (e);
+        String toolText, described, track;
+        int64 launchedAt = -1;
+        {
+            // Through play(), with the tools bound to its engine on the first block.
+            std::unique_ptr<assistant::Tools> tools;
+            String status;
+            auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+            play (e, 256, 3 * bar, true, [&] (Engine& en, int64 done)
+            {
+                if (tools == nullptr && launchedAt < 0)
+                    tools = std::make_unique<assistant::Tools> (e, en);
+                if (done == 25600)
+                {
+                    toolText = text (tools->call ("launch_view", JSON::parse (R"({"action":"launch","track":"Keys","scene":1})"), status));
+                    described = text (tools->call ("describe_session", JSON::parse ("{}"), status));
+                    track = text (tools->call ("describe_track", JSON::parse (R"({"track":"Keys"})"), status));
+                    launchedAt = done;
+                    tools.reset();
+                }
+            });
+        }
+        check (toolText.contains ("goes onto the arrangement when the recording stops"), "launch_view launches while recording, and says it's recorded: " + toolText);
+        check ((bool) JSON::parse (described)["transport"]["recording_launches"] && JSON::parse (described)["launch_view"]["recording_launches"].toString().isNotEmpty(),
+               "describe_session says Lathe is recording launches");
+        check (JSON::parse (track)["launch_recording"].toString().contains ("goes onto its arrangement"), "describe_track says so for the track");
+        bool landed = false;
+        for (auto& c : e.tracks[0]->clips)
+            landed = landed || (c.name == "A" && c.start == 4.0 && c.length == 8.0);
+        check (launchedAt > 0 && landed, "the assistant's launch is on the arrangement after the recording");
+    }
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI juce;
@@ -11906,6 +12368,7 @@ int main (int argc, char** argv)
     midiInputCloseTests (host, pool, props);
     drumSequencerTests (host, pool, props, dir);
     sessionTests (host, pool, props, dir);
+    launchRecordingTests (host, pool, props, dir);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

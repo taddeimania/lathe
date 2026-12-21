@@ -327,6 +327,8 @@ var Tools::describeSession() const
     var transport = obj();
     set (transport, "playing", engine.isPlaying());
     set (transport, "recording", engine.isRecording());
+    if (engine.isRecordingLaunches())
+        set (transport, "recording_launches", true);   // what's launched goes onto the arrangement
     set (transport, "counting_in", engine.isCountingIn());
     set (transport, "position_bar", rounded (toBar (engine.getPlayheadBeats()), 0.01));
     set (transport, "insert_marker_bar", rounded (toBar (edit.insertMarker), 0.01));
@@ -591,6 +593,9 @@ var Tools::describeTrack (const Track& t) const
         const auto st = engine.getSessionStatus (t.id);
         if (st.playing >= 0)
             set (o, "launch_plays", "scene " + String (st.playing + 1) + " (" + edit.sceneName (st.playing) + ")");
+        if (engine.isRecordingLaunches())
+            set (o, "launch_recording", t.arm.load() ? "Lathe is recording; this track is armed, so it records its input, not its launch clips."
+                                                     : "Lathe is recording: what this track's launch clips play goes onto its arrangement when the recording stops.");
     }
     return o;
 }

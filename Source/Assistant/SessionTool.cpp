@@ -89,6 +89,12 @@ var Tools::slotsOf (const Track& t) const
     return list;
 }
 
+namespace
+{
+    const char* const kRecordingLaunches = "Lathe is recording: what the launch clips play now goes onto the arrangement as clips "
+                                           "when the person stops recording (armed tracks record their input instead).";
+}
+
 var Tools::sessionSummary() const
 {
     if (! edit.hasSession())
@@ -108,6 +114,8 @@ var Tools::sessionSummary() const
     set (o, "launch_quantize", session::quantizeName (edit.launchQuantize));
     set (o, "playing", playing.isEmpty() ? String ("nothing") : playing.joinIntoString (", "));
     set (o, "back_to_arrangement_lit", engine.isSessionActive());
+    if (engine.isRecordingLaunches())
+        set (o, "recording_launches", kRecordingLaunches);
     set (o, "more", "The launch_view tool (get) shows the grid.");
     return o;
 }
@@ -117,6 +125,8 @@ var Tools::sessionGrid() const
     var o = obj();
     set (o, "launch_quantize", session::quantizeName (edit.launchQuantize));
     set (o, "back_to_arrangement_lit", engine.isSessionActive());
+    if (engine.isRecordingLaunches())
+        set (o, "recording_launches", kRecordingLaunches);
     Array<var> scenes;
     for (int row = 0; row < (int) edit.scenes.size(); ++row)
     {
@@ -560,17 +570,19 @@ var Tools::session (const var& args, String& status)
         }
         const auto qName = session::quantizeName (edit.launchQuantize);
         String error;
+        // While the person records, launches are recorded onto the arrangement.
+        const String recorded = engine.isRecordingLaunches() ? " Lathe is recording, so this goes onto the arrangement when the recording stops." : "";
         if (what == "back" || what == "back_to_arrangement")
         {
             engine.backToArrangement();
             status = "AI assistant: back to the arrangement";
-            return toolText ("Every track plays its arrangement again (right away).");
+            return toolText ("Every track plays its arrangement again (right away)." + recorded);
         }
         if (what == "stop_all")
         {
             engine.stopAllClips();
             status = "AI assistant: stopped the launch clips";
-            return toolText ("Every launch clip stops at the next " + qName + ". The tracks' arrangements stay off until back_to_arrangement.");
+            return toolText ("Every launch clip stops at the next " + qName + ". The tracks' arrangements stay off until back_to_arrangement." + recorded);
         }
         if (what == "stop")
         {
@@ -579,7 +591,7 @@ var Tools::session (const var& args, String& status)
                 return toolText (error, true);
             engine.stopTrackClips (t->id);
             status = "AI assistant: stopped " + q (t->name) + " in the Launch view";
-            return toolText (q (t->name) + " stops its launch clip at the next " + qName + ". Its arrangement stays off until back_to_arrangement.");
+            return toolText (q (t->name) + " stops its launch clip at the next " + qName + ". Its arrangement stays off until back_to_arrangement." + recorded);
         }
         if (what == "scene")
         {
@@ -590,7 +602,7 @@ var Tools::session (const var& args, String& status)
             engine.launchScene (row);
             status = "AI assistant: launched " + edit.sceneName (row);
             return toolText ("Launched scene " + String (row + 1) + " " + q (edit.sceneName (row)) + (wasPlaying ? ": it lands on the next " + qName
-                             : ": the transport started and it plays right away") + ". Tracks with an empty slot in that row stop.");
+                             : ": the transport started and it plays right away") + ". Tracks with an empty slot in that row stop." + recorded);
         }
         if (what == "slot")
         {
@@ -613,7 +625,7 @@ var Tools::session (const var& args, String& status)
             return toolText ("Launched " + q (c->name) + " (scene " + String (row + 1) + ") on " + q (t->name)
                              + (! wasPlaying ? ": the transport started and it plays right away."
                                 : lq == LaunchQuantize::none ? ": it plays right away." : ": it lands on the next " + session::quantizeName (lq) + ".")
-                             + " " + session::describeFollow (c->launch, c->length, edit.beatsPerBar()));
+                             + " " + session::describeFollow (c->launch, c->length, edit.beatsPerBar()) + recorded);
         }
         return toolText ("launch is slot (track and scene), scene, stop (a track), stop_all or back_to_arrangement.", true);
     }

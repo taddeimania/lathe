@@ -84,6 +84,12 @@ LaunchView::LaunchView (AppContext& c) : ctx (c)
     };
     addAndMakeVisible (quantizeBox);
 
+    recordingLabel.setText (String (CharPointer_UTF8 ("\xe2\x97\x8f")) + " Recording what you launch onto the arrangement", dontSendNotification);
+    recordingLabel.setFont (theme::font (12.0f));
+    recordingLabel.setColour (Label::textColourId, theme::record);
+    recordingLabel.setTooltip ("Record is on: the clips you launch go onto the arrangement when you stop recording.");
+    addChildComponent (recordingLabel);
+
     addAudioButton.onClick = [this] { ctx.selectTrack (ctx.edit.addTrack (TrackKind::audio)->id); };
     addMidiButton.onClick = [this] { ctx.selectTrack (ctx.edit.addTrack (TrackKind::midi)->id); };
     addAudioButton.setTooltip ("Add an audio track  (Ctrl/Cmd+T)");
@@ -170,6 +176,8 @@ void LaunchView::resized()
     auto bar = getLocalBounds().removeFromTop (kToolbar).reduced (8, 5);
     quantizeLabel.setBounds (bar.removeFromLeft (94));
     quantizeBox.setBounds (bar.removeFromLeft (136));
+    bar.removeFromLeft (14);
+    recordingLabel.setBounds (bar.removeFromLeft (jmin (bar.getWidth(), 330)));
 
     const auto grid = gridArea();
     hbar.setBounds (grid.getX(), getHeight() - kScroll, grid.getWidth(), kScroll);
@@ -194,6 +202,7 @@ void LaunchView::tick()
             repaint (columnX (t), kToolbar, kColumn, getHeight() - kToolbar);
         scenes = scenes || busy || changed;
     }
+    recordingLabel.setVisible (ctx.engine.isRecordingLaunches());
     // The levels under each column.
     if (ctx.engine.isPlaying())
         repaint (0, getHeight() - kScroll - 8, gridArea().getWidth(), 8);

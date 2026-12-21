@@ -539,6 +539,29 @@ public:
     /** An empty one-bar MIDI clip in a slot, named after the track. Its id, or -1. */
     int newSlotClip (Track&, int row);
 
+    /** A stretch of what one track did in the Launch view while Record was on, on the song's
+        timeline in samples (the engine logs these; writeLaunchRecording puts them on the
+        arrangement). */
+    struct LaunchSpan
+    {
+        int trackId = -1;
+        int64 from = 0, to = 0;
+        /** The launch clip that played (its scene's tag), or empty: none. */
+        String sceneUid;
+        /** Where that clip's first pass began (its launch), so `from` can be part way in. */
+        int64 launchedAt = 0;
+        /** The track's arrangement was silent (a launch clip played, or it was stopped and kept off
+            its arrangement until Back to Arrangement). */
+        bool overriding = false;
+    };
+    /** Writes a recorded performance onto the arrangement (docs/launch.md, "Recording what you
+        launch"): on each track, where its arrangement was silent is cleared, and what its launch
+        clips played goes there as clips. A MIDI clip's passes become one clip with the notes
+        written out; audio gets a clip per pass, sharing the file. Plays back sample for sample as
+        it played live (audio apart from the short fades where a clip starts and stops). Returns
+        the tracks that changed; call changed() after. */
+    std::vector<int> writeLaunchRecording (const std::vector<LaunchSpan>&, double samplesPerBeat);
+
     // --- where the project lives
     File projectFile;   // empty until saved
     File workDir;       // holds Audio/ and Exports/

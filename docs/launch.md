@@ -28,7 +28,7 @@ Exporting renders the arrangement. To put what you like there, copy clips across
 - Copy a clip in one view (Cmd/Ctrl+C), press Tab, click where it should go in the other, and paste (Cmd/Ctrl+V). Clips copied from one track of the arrangement go down the column; clips copied from one column follow each other on the arrangement.
 - Or right-click a clip: **Copy to Arrangement at Start Marker** in the grid, **Copy to Launch View** on the arrangement.
 
-Dragging or copying leaves the original where it was.
+Dragging or copying leaves the original where it was. Or record a performance straight onto it: see [Recording what you launch](#recording-what-you-launch).
 
 ## Making clips
 
@@ -49,6 +49,24 @@ Right-click a scene to insert, duplicate, move or delete one. Double-click its n
 3. Click it again to stop. The take ends on a bar and starts looping straight away.
 
 Recording this way is for loops you build up part by part. For a take along the whole song, record on the [arrangement](recording.md).
+
+## Recording what you launch
+
+Play the song live in the grid and keep it: everything you launch goes onto the arrangement, where it was played.
+
+1. Press **R** (or the record button). With nothing armed, the song starts and the top of the grid says **Recording what you launch onto the arrangement**.
+2. Launch clips and scenes, stop them, let them move on by themselves. Click **Back to Arrangement** to let tracks play the song again for a while.
+3. Press **R** again, or Stop. What you played is on the arrangement, and every track plays its arrangement again, so press Play to hear it back.
+
+What you get:
+
+- **Each clip goes on its track where it started, and ends where it stopped.** A MIDI clip that went round four times is one clip with its notes written out four times. An audio clip gets a clip per time round, all playing the same file, joined with no gap or fade.
+- **Clips that moved on by themselves** are recorded like the ones you launched.
+- **Where a track was kept off its arrangement,** its arrangement is cleared, because that's what you heard: a track you stopped stays silent until **Back to Arrangement**. Tracks you didn't touch keep their arrangement as it was.
+- **It plays back exactly as you played it.** A note that was already sounding when you pressed record isn't written, since it started before the recording.
+- **One undo** takes the whole recording back.
+
+**Armed tracks** record their input, as they always do, so you can sing or play over your launches in the same pass. Their own launch clips aren't recorded (an armed track plays what comes in while it records). With nothing armed, record doesn't arm the selected track while the Launch view is open or launch clips are playing: it records what you launch. **Recording into a slot** works as before while you record; once the new loop plays, that goes onto the arrangement too.
 
 ## What a clip does when it's launched
 
@@ -88,4 +106,4 @@ Put the loop in the slot under the intro. On the intro, set **Then** to Next cli
 
 ## Sharing and the assistant
 
-Launch clips are saved with the song and go through [Lathe Cloud](lathe-cloud.md); a song that has them needs Lathe 0.24 or newer to push. The [AI assistant](ai-assistant.md) can fill the grid, set launch settings and launch clips. Only you can record.
+Launch clips are saved with the song and go through [Lathe Cloud](lathe-cloud.md); a song that has them needs Lathe 0.24 or newer to push. The [AI assistant](ai-assistant.md) can fill the grid, set launch settings and launch clips. Only you can record, but while you do, what the assistant launches is recorded too.

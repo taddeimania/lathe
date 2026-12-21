@@ -104,6 +104,7 @@ private:
     ScrollBar hbar { false }, vbar { true };
     ComboBox quantizeBox;
     Label quantizeLabel;
+    Label recordingLabel;   // "Recording to the arrangement", while Record is on
     TextButton addAudioButton { "+ Audio" }, addMidiButton { "+ MIDI" };
     int scrollX = 0, scrollY = 0;
     int selectedScene = -1;

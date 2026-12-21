@@ -68,6 +68,10 @@ struct RenderClip
     /** A clip with a tempo or pitch change plays this instead of `source` (sourceOffset is then
         into it), and nothing until it's rendered. */
     std::shared_ptr<StretchedAudio> stretched;
+    /** Another clip of the same file (and the same tempo and pitch) ends where this one starts, or
+        starts where it ends: they play straight on, with no fade there (a split clip, a loop laid
+        end to end, a recorded launch clip's passes). */
+    bool joinStart = false, joinEnd = false;
 };
 
 struct RenderMidi
@@ -140,6 +144,12 @@ struct SessionPlay
     std::bitset<128> held, arrHeld;
     float arrGain = 1.0f;        // the arrangement's audio, ramped when it's silenced or comes back
     Random dice;                 // follow actions' chance
+    // what was last written to the launch log while recording (logLaunches): which log, the row
+    // (-1: none), the arrangement silent, and where the clip's first pass began (song samples)
+    int64 logGen = 0;
+    int logRow = -1;
+    bool logOverriding = false;
+    int64 logLaunch = 0;
 
     bool idle() const noexcept
     {
@@ -313,6 +323,7 @@ struct RenderGraph
     // the session: the scenes' tags in row order (to find rows again after a rebuild), and the
     // song's launch quantize
     std::vector<String> sceneUids;
+    std::vector<int64> sceneTags;   // their hashes, for the launch log (no strings on the audio thread)
     double launchQuantizeBeats = 4.0;
 
     std::unique_ptr<AutomationSet> automation;
@@ -388,10 +399,33 @@ struct Engine::SessionCell
     std::array<std::atomic<uint64>, Edit::kMaxScenes / 64> filled {};   // which rows hold a clip
 };
 
+/** What the session did while Record was on (docs/launch.md, "Recording what you launch"): every
+    change in what a track plays, in order. Made on the message thread with room for all of it;
+    the audio thread writes it (advanceSession, in order) and finishRecording reads it. */
+struct LaunchLog
+{
+    struct Entry
+    {
+        int trackId = -1;        // -1: the playhead jumped, so everything stops at `at`
+        int64 scene = 0;         // the clip's scene (RenderGraph::sceneTags), when `playing`
+        int64 at = 0;            // song sample from which this holds
+        int64 launchedAt = 0;    // song sample where the clip's first pass began
+        bool playing = false;    // a launch clip plays
+        bool overriding = false; // the arrangement is silent
+    };
+    std::vector<Entry> entries;   // sized up front: the audio thread never reallocates it
+    size_t count = 0;
+    bool overflow = false;
+    int64 gen = 0;                // SessionPlay::logGen: which log a track's last entry went to
+    int64 expectedPos = -1;       // where the next chunk should start (a jump means a seek)
+    static constexpr size_t kSize = 1 << 16;
+};
+
 struct RecordSession
 {
     std::vector<std::unique_ptr<RecordTake>> audio;
     std::vector<std::unique_ptr<MidiTake>> midi;
+    std::unique_ptr<LaunchLog> launches;   // when the song has launch clips
     int audioOffset = 0;   // samples to skip: input + output + plug-in latency
     int midiOffset = 0;
 };
@@ -963,7 +997,10 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
     g->loopEnd = (int64) std::llround (edit->loopEnd * g->samplesPerBeat);
     g->scratch.setSize (2, bs);
     for (auto& sc : edit->scenes)
+    {
         g->sceneUids.push_back (sc.uid);
+        g->sceneTags.push_back (sc.uid.hashCode64());
+    }
     g->launchQuantizeBeats = session::quantizeBeats (edit->launchQuantize, edit->beatsPerBar());
 
     std::map<int, int> busIndex;
@@ -1096,6 +1133,15 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
             }
         }
         std::sort (rt.clips.begin(), rt.clips.end(), [] (auto& a, auto& b) { return a.start < b.start; });
+        // Clips of one file that touch play straight on, with no fade where they meet.
+        for (size_t a = 0; a < rt.clips.size(); ++a)
+            for (size_t b = a + 1; b < rt.clips.size() && rt.clips[b].start <= rt.clips[a].end; ++b)
+                if (rt.clips[b].start == rt.clips[a].end && rt.clips[b].source == rt.clips[a].source
+                    && rt.clips[b].stretched == rt.clips[a].stretched && ! rt.clips[b].joinStart)
+                {
+                    rt.clips[a].joinEnd = rt.clips[b].joinStart = true;
+                    break;
+                }
 
         // Notes that play by chance roll their own dice (a fixed seed in tests).
         rt.chanceDice.setSeed (chanceSeed.load() != 0 ? chanceSeed.load() + t->id : Random::getSystemRandom().nextInt64());
@@ -1967,14 +2013,26 @@ void Engine::startRecording()
         }
     }
 
-    if (session->audio.empty() && session->midi.empty())
+    // A song with launch clips: what you launch is recorded onto the arrangement too.
+    if (edit->hasSessionClips())
+    {
+        session->launches = std::make_unique<LaunchLog>();
+        session->launches->entries.resize (LaunchLog::kSize);
+    }
+
+    if (session->audio.empty() && session->midi.empty() && session->launches == nullptr)
     {
         status ("Arm a track to record (the round button on the track).");
         return;
     }
+    if (session->audio.empty() && session->midi.empty())
+        status ("Recording what you launch: the launch clips you play go onto the arrangement.");
 
     {
         const ScopedLock sl (graphLock);
+        if (session->launches != nullptr)
+            session->launches->gen = (int64) ++launchLogGen << 20;   // (a seek moves it on by one)
+        launchRecording = session->launches != nullptr;
         recordSession = std::move (session);
         if (graph != nullptr)
         {
@@ -2010,6 +2068,7 @@ void Engine::finishRecording()
     {
         const ScopedLock sl (graphLock);
         recording = false;
+        launchRecording = false;
         session = std::move (recordSession);
         if (graph != nullptr)
             for (auto& rt : graph->tracks)
@@ -2124,6 +2183,41 @@ void Engine::finishRecording()
                             + take->generatedBy + " now, or it plays along with the new clip.";
     }
 
+    // What was launched goes onto the arrangement, in the same undo step as any takes.
+    bool launched = false;
+    if (session->launches != nullptr && session->launches->count > 0)
+    {
+        const auto spans = launchSpans (*session->launches);
+        const bool tookTakes = addedAny;
+        if (! spans.empty())
+        {
+            if (! addedAny)
+                edit->beginClipEdit();
+            const auto changed = edit->writeLaunchRecording (spans, spb);
+            if (! changed.empty())
+            {
+                StringArray names;
+                for (int id : changed)
+                    if (auto t = edit->findTrack (id))
+                        names.add ("\"" + t->name + "\"");
+                String where = String (names.size()) + " tracks";
+                if (names.size() <= 3)
+                {
+                    const auto last = names[names.size() - 1];
+                    names.remove (names.size() - 1);
+                    where = names.isEmpty() ? last : names.joinIntoString (", ") + " and " + last;
+                }
+                edit->labelNextStep ((tookTakes ? "Recorded takes, and launches onto the arrangement on " : "Recorded launches onto the arrangement on ") + where, false);
+                status ("What you launched is on the arrangement now (" + where + "), and the tracks play their arrangement again.");
+                addedAny = launched = true;
+            }
+            // So the result plays straight away.
+            backToArrangement();
+        }
+        if (session->launches->overflow)
+            status ("Warning: that was a lot of launching in one go; only the first part went onto the arrangement.");
+    }
+
     if (generatedNote.isNotEmpty())
         status (generatedNote);
     if (overflowed)
@@ -2131,9 +2225,66 @@ void Engine::finishRecording()
 
     if (addedAny)
         edit->changed();
+    if (launched)
+        edit->commitUndoStep();   // one step for the whole recording, under its label
 
     if (onRecordingFinished)
         onRecordingFinished();
+}
+
+std::vector<Edit::LaunchSpan> Engine::launchSpans (const LaunchLog& log) const
+{
+    std::vector<Edit::LaunchSpan> spans;
+    if (edit == nullptr)
+        return spans;
+    std::map<int64, String> uids;
+    for (auto& sc : edit->scenes)
+        uids[sc.uid.hashCode64()] = sc.uid;
+
+    std::map<int, Edit::LaunchSpan> open;
+    auto close = [&] (int trackId, int64 at)
+    {
+        if (auto it = open.find (trackId); it != open.end())
+        {
+            it->second.to = at;
+            if (it->second.to > it->second.from)
+                spans.push_back (it->second);
+            open.erase (it);
+        }
+    };
+    auto closeAll = [&] (int64 at)
+    {
+        std::vector<int> ids;
+        for (auto& [id, span] : open)
+            ids.push_back (id);
+        for (int id : ids)
+            close (id, at);
+    };
+    for (size_t i = 0; i < log.count; ++i)
+    {
+        const auto& e = log.entries[i];
+        if (e.trackId < 0)
+        {
+            closeAll (e.at);
+            continue;
+        }
+        close (e.trackId, e.at);
+        if (! e.playing && ! e.overriding)
+            continue;   // back on its arrangement
+        Edit::LaunchSpan span;
+        span.trackId = e.trackId;
+        span.from = e.at;
+        span.overriding = e.overriding;
+        if (e.playing)
+        {
+            if (auto it = uids.find (e.scene); it != uids.end())
+                span.sceneUid = it->second;
+            span.launchedAt = e.launchedAt;
+        }
+        open[e.trackId] = span;
+    }
+    closeAll (log.expectedPos);
+    return spans;
 }
 
 //==============================================================================
@@ -3131,7 +3282,12 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
                         continue;
                 }
                 if (type == 0x90 && it->data[2] > 0)    held.set (it->data[1] & 0x7f);
-                else if (type == 0x80 || type == 0x90)  held.reset (it->data[1] & 0x7f);
+                else if (type == 0x80 || type == 0x90)
+                {
+                    if (! held[(size_t) (it->data[1] & 0x7f)])
+                        continue;   // it never started here (playback began after it, or the track was in the Launch view)
+                    held.reset (it->data[1] & 0x7f);
+                }
                 rt.midi.addEvent (it->data, it->size, (int) (it->sample - pos));
             }
         }
@@ -3359,16 +3515,16 @@ void Engine::renderClips (RenderGraph&, RenderTrack& rt, int64 pos, int len)
         if (numCh == 1)
             FloatVectorOperations::copy (tmp[1], tmp[0], n);
 
-        // Short fades at clip edges so cuts never click.
+        // Short fades at clip edges so cuts never click (not where it joins a clip of its file).
         const int64 fade = jmin ((int64) 64, (c.end - c.start) / 2);
-        if (fade > 0 && (from < c.start + fade || to > c.end - fade))
+        if (fade > 0 && ((! c.joinStart && from < c.start + fade) || (! c.joinEnd && to > c.end - fade)))
         {
             for (int i = 0; i < n; ++i)
             {
                 const int64 s = from + i;
                 float gain = 1.0f;
-                if (s - c.start < fade) gain = (float) (s - c.start) / (float) fade;
-                if (c.end - s < fade)   gain = jmin (gain, (float) (c.end - s) / (float) fade);
+                if (! c.joinStart && s - c.start < fade) gain = (float) (s - c.start) / (float) fade;
+                if (! c.joinEnd && c.end - s < fade)     gain = jmin (gain, (float) (c.end - s) / (float) fade);
                 tmp[0][i] *= gain;
                 tmp[1][i] *= gain;
             }
@@ -4001,6 +4157,10 @@ void Engine::advanceSession (RenderGraph& g, int64 pos, int len, bool rolling)
         }
     }
 
+    // Recording: what each track played goes into the launch log.
+    if (rolling && recordSession != nullptr && recordSession->launches != nullptr && recording.load (std::memory_order_relaxed))
+        logLaunches (g, *recordSession->launches, pos, len);
+
     if (rolling)
         sessionClock = end;
 
@@ -4023,6 +4183,74 @@ void Engine::advanceSession (RenderGraph& g, int64 pos, int len, bool rolling)
             beats = (double) (sl.loop ? elapsed % jmax ((int64) 1, sl.length) : jmin (elapsed, sl.length)) / g.samplesPerBeat;
         }
         cell.beats.store (beats, std::memory_order_relaxed);
+    }
+}
+
+// Recording what you launch: after advanceSession has cut the chunk into segments, every change in
+// what a track plays (a launch, a stop, a follow action, Back to Arrangement) is logged at its song
+// sample. Tracks recording a take of their own are left out: they record their input instead.
+void Engine::logLaunches (RenderGraph& g, LaunchLog& log, int64 pos, int len)
+{
+    auto add = [&log] (const LaunchLog::Entry& e)
+    {
+        if (log.count < log.entries.size())
+            log.entries[log.count++] = e;
+        else
+            log.overflow = true;
+    };
+    if (log.expectedPos >= 0 && pos != log.expectedPos)
+    {
+        // The playhead jumped (a seek while recording): everything ends where it was, and what's
+        // playing starts again from here.
+        LaunchLog::Entry cut;
+        cut.at = log.expectedPos;
+        add (cut);
+        ++log.gen;
+    }
+    log.expectedPos = pos + len;
+
+    for (auto& rt : g.tracks)
+    {
+        if (! rt.track->holdsClips() || rt.take != nullptr || rt.midiTake != nullptr)
+            continue;
+        auto& s = rt.session;
+        if (s.logGen != log.gen)
+        {
+            // Not in this log yet: as far as it knows, the track plays its arrangement.
+            s.logGen = log.gen;
+            s.logRow = -1;
+            s.logOverriding = false;
+            s.logLaunch = 0;
+        }
+        auto note = [&] (int row, bool overriding, int64 at, int64 launchedAt)
+        {
+            if (row < 0 || row >= (int) rt.slots.size() || ! rt.slots[(size_t) row].filled)
+            {
+                row = -1;
+                launchedAt = 0;
+            }
+            if (row == s.logRow && overriding == s.logOverriding && launchedAt == s.logLaunch)
+                return;
+            s.logRow = row;
+            s.logOverriding = overriding;
+            s.logLaunch = launchedAt;
+            LaunchLog::Entry e;
+            e.trackId = rt.track->id;
+            e.scene = row >= 0 && row < (int) g.sceneTags.size() ? g.sceneTags[(size_t) row] : 0;
+            e.at = at;
+            e.launchedAt = launchedAt;
+            e.playing = row >= 0;
+            e.overriding = overriding;
+            add (e);
+        };
+        if (rt.numSegs == 0)
+            note (-1, false, pos, 0);
+        for (int i = 0; i < rt.numSegs; ++i)
+        {
+            const auto& seg = rt.segs[(size_t) i];
+            if (seg.to > seg.from || i == 0)
+                note (seg.row, ! seg.arrangement, pos + seg.from, pos + seg.from - seg.elapsed);
+        }
     }
 }
 
@@ -4096,7 +4324,12 @@ void Engine::arrangementMidi (RenderTrack& rt, int64 pos, int len)
                 continue;
         }
         if (type == 0x90 && it->data[2] > 0)       s.arrHeld.set (it->data[1] & 0x7f);
-        else if (type == 0x80 || type == 0x90)     s.arrHeld.reset (it->data[1] & 0x7f);
+        else if (type == 0x80 || type == 0x90)
+        {
+            if (! s.arrHeld[(size_t) (it->data[1] & 0x7f)])
+                continue;   // a note that began while it was silent: it never played, so nothing ends
+            s.arrHeld.reset (it->data[1] & 0x7f);
+        }
         rt.midi.addEvent (it->data, it->size, at);
     }
 }
@@ -4157,7 +4390,13 @@ void Engine::sessionMidi (RenderTrack& rt, int len)
             n += count;
             elapsed += count;
             if (! slot.loop && elapsed >= L)
-                flushHeld (s.held, rt.midi, rt.midiChannel, jmin (n, len - 1));   // its end
+            {
+                // Its end: its notes end there (at the next chunk's start when that's where it is).
+                if (n < len)
+                    flushHeld (s.held, rt.midi, rt.midiChannel, n);
+                else
+                    s.needFlush = true;
+            }
         }
     }
 }

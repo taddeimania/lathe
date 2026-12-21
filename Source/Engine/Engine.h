@@ -14,6 +14,7 @@ struct RecordSession;
 struct RecordTake;
 struct MidiTake;
 struct SlotTake;
+struct LaunchLog;
 
 /** Tempo and position for plug-ins (tempo-synced delays, arpeggiators, ...). */
 struct HostPlayHead : public AudioPlayHead
@@ -63,6 +64,9 @@ public:
     void toggleRecord();
     bool isPlaying() const noexcept    { return playing.load(); }
     bool isRecording() const noexcept  { return recording.load(); }
+    /** Recording, in a song with launch clips: what's launched goes onto the arrangement when
+        recording stops (docs/launch.md, "Recording what you launch"). Any thread. */
+    bool isRecordingLaunches() const noexcept   { return recording.load() && launchRecording.load(); }
     double getPlayheadBeats() const;
     void seekTo (double beats);
     std::atomic<bool> metronomeOn { false };
@@ -309,6 +313,8 @@ private:
     MidiOutput* getMidiOutput (const String& name);
     void startRecording();
     void finishRecording();
+    /** The launch log as spans per track, for Edit::writeLaunchRecording. Message thread. */
+    std::vector<Edit::LaunchSpan> launchSpans (const LaunchLog&) const;
     Array<int> latencySignature() const;
     void status (const String&);
 
@@ -345,6 +351,7 @@ private:
     void pushSessionCommand (const SessionCommand&);
     void advanceSession (RenderGraph&, int64 pos, int len, bool rolling);
     void applySessionCommand (RenderGraph&, const SessionCommand&, int64 pos, bool immediate);
+    void logLaunches (RenderGraph&, LaunchLog&, int64 pos, int len);
     void arrangementAudio (RenderGraph&, RenderTrack&, int64 pos, int len);
     void arrangementMidi (RenderTrack&, int64 pos, int len);
     void sessionAudio (RenderTrack&, int len);
@@ -372,6 +379,8 @@ private:
     MidiDeviceListConnection midiDeviceConnection;
 
     std::atomic<bool> playing { false }, recording { false }, exporting { false };
+    std::atomic<bool> launchRecording { false };   // the record session has a launch log
+    int64 launchLogGen = 0;                        // message thread: one per recording
     std::set<int> exportOnly;   // during an export of some tracks: the ids that play (export thread only)
     std::atomic<bool> notesOffRequest { false };
     std::atomic<int> requestedThreads { 0 };
