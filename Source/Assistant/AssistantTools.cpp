@@ -594,8 +594,15 @@ var Tools::describeTrack (const Track& t) const
         if (st.playing >= 0)
             set (o, "launch_plays", "scene " + String (st.playing + 1) + " (" + edit.sceneName (st.playing) + ")");
         if (engine.isRecordingLaunches())
-            set (o, "launch_recording", t.arm.load() ? "Lathe is recording; this track is armed, so it records its input, not its launch clips."
-                                                     : "Lathe is recording: what this track's launch clips play goes onto its arrangement when the recording stops.");
+        {
+            bool anyArmed = false;
+            for (auto& other : edit.tracks)
+                anyArmed = anyArmed || other->arm.load();
+            set (o, "launch_recording", t.arm.load() || ! anyArmed
+                     ? "Lathe is recording: what this track's launch clips play goes onto its arrangement when the recording stops"
+                       + String (t.arm.load() ? " (if none are launched on it, it records its input instead)." : ".")
+                     : "Lathe is recording the armed tracks; this one isn't armed, so its launch clips just play along.");
+        }
     }
     return o;
 }

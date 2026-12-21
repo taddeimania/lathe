@@ -814,7 +814,8 @@ var toolDefinitions()
                          "rename, move or duplicate); launch (launch: slot, scene, stop, stop_all or back_to_arrangement; starts the "
                          "transport if it's stopped). Changes are one undo step each; launching isn't a change to the song. Only the "
                          "person records into slots, and only the person presses Record: while they record, what's launched (by "
-                         "them or by you) goes onto the arrangement as clips when the recording stops (get says recording_launches).",
+                         "them or by you) goes onto the arrangement as clips when the recording stops, on the armed tracks (or every "
+                         "track when none is armed; get says recording_launches).",
                          schema ({ { "action", prop ("string", "get (default), set_clip, set_launch, scenes or launch") },
                                    { "track", prop ("string", "The track: name or id") },
                                    { "scene", any ("The scene: its row (1 is the top) or its name") },

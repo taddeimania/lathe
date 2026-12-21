@@ -54,9 +54,10 @@ Recording this way is for loops you build up part by part. For a take along the 
 
 Play the song live in the grid and keep it: everything you launch goes onto the arrangement, where it was played.
 
-1. Press **R** (or the record button). With nothing armed, the song starts and the top of the grid says **Recording what you launch onto the arrangement**.
-2. Launch clips and scenes, stop them, let them move on by themselves. Click **Back to Arrangement** to let tracks play the song again for a while.
-3. Press **R** again, or Stop. What you played is on the arrangement, and every track plays its arrangement again, so press Play to hear it back.
+1. Choose what to record. **Arm the tracks you want**, and the others just play along as a guide. Or arm nothing to record every track you launch on. You can arm more tracks while you record: each is recorded from the moment you arm it.
+2. Press **R** (or the record button). The song starts and the top of the grid says **Recording what you launch onto the arrangement**.
+3. Launch clips and scenes, stop them, let them move on by themselves. Click **Back to Arrangement** to let tracks play the song again for a while.
+4. Press **R** again, or Stop. What you played is on the arrangement, and every track plays its arrangement again, so press Play to hear it back.
 
 What you get:
 
@@ -66,7 +67,7 @@ What you get:
 - **It plays back exactly as you played it.** A note that was already sounding when you pressed record isn't written, since it started before the recording.
 - **One undo** takes the whole recording back.
 
-**Armed tracks** record their input, as they always do, so you can sing or play over your launches in the same pass. Their own launch clips aren't recorded (an armed track plays what comes in while it records). With nothing armed, record doesn't arm the selected track while the Launch view is open or launch clips are playing: it records what you launch. **Recording into a slot** works as before while you record; once the new loop plays, that goes onto the arrangement too.
+**An armed track you launch nothing on** records its input, as always, so you can sing or play over your launches in the same pass. An armed track you do launch clips on keeps those instead, and its arrangement is replaced over the whole recording, as a take's would be. With nothing armed, record doesn't arm the selected track while the Launch view is open or launch clips are playing: it records every track you launch on. **Recording into a slot** works as before while you record; once the new loop plays, that goes onto the arrangement too.
 
 ## What a clip does when it's launched
 

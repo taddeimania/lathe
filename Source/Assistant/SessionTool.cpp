@@ -92,7 +92,8 @@ var Tools::slotsOf (const Track& t) const
 namespace
 {
     const char* const kRecordingLaunches = "Lathe is recording: what the launch clips play now goes onto the arrangement as clips "
-                                           "when the person stops recording (armed tracks record their input instead).";
+                                           "when the person stops recording: on the armed tracks, or every track if none is armed (an armed track with "
+                                           "nothing launched on it records its input).";
 }
 
 var Tools::sessionSummary() const

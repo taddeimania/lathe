@@ -4699,8 +4699,63 @@ void launchRecordingTests (PluginHost& host, AudioPool& pool, PropertiesFile& pr
     }
 
     //==========================================================================
-    // Armed tracks record their input as always; nothing launched writes nothing; Record with
-    // nothing armed and no launch clips still asks for an armed track.
+    // Arm picks the tracks: an armed track records what's launched on it (or its input, when nothing
+    // is), and the others just play along. With nothing armed every track is recorded; nothing
+    // launched writes nothing; with no launch clips, Record still asks for an armed track.
+    {
+        Edit e;
+        makeMidiSong (e);
+        auto keys = e.tracks[0], bass = e.tracks[1];
+        keys->arm = true;
+        const auto bassBefore = JSON::toString (e.toVar (false)["tracks"][1]["clips"]);
+        e.commitUndoStep();
+        auto onKeys = [] (const StringArray& notes)
+        {
+            StringArray out;
+            for (auto& n : notes)
+                if (n.startsWith ("Keys "))
+                    out.add (n);
+            return out;
+        };
+        const auto perf = play (e, 256, 4 * bar, true, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) eng.launchSlot (bass->id, 0);
+            if (done == 25600) eng.launchSlot (keys->id, 0);   // at bar 2
+        });
+        const auto replay = play (e, 256, 4 * bar, false);
+        check (JSON::toString (e.toVar (false)["tracks"][1]["clips"]) == bassBefore, "an unarmed track's launches just play along: its arrangement is as it was");
+        std::sort (keys->clips.begin(), keys->clips.end(), [] (const Clip& a, const Clip& b) { return a.start < b.start; });
+        check (keys->clips.size() == 2 && keys->clips[0].name == "A" && keys->clips[0].start == 4.0 && keys->clips[1].start == 16.0
+                   && e.getDoneSteps().back().label == "Recorded launches onto the arrangement on \"Keys\"",
+               "the armed track gets what was launched on it, and its arrangement is replaced over the recording, as a take's would be: "
+                   + e.getDoneSteps().back().label);
+        check (onKeys (perf.notes).size() > 4 && onKeys (perf.notes) == onKeys (replay.notes),
+               "an armed track plays its launch clips while it records, and plays back the same: " + firstDifference (onKeys (perf.notes), onKeys (replay.notes)));
+    }
+    // Arming a track while recording counts from then on: what it launched before stays off the
+    // arrangement (its arrangement is kept there), what it plays once armed is written.
+    {
+        Edit e;
+        makeMidiSong (e);
+        auto keys = e.tracks[0], bass = e.tracks[1];
+        keys->arm = true;
+        e.commitUndoStep();
+        play (e, 256, 4 * bar, true, [&] (Engine& eng, int64 done)
+        {
+            if (done == 0) { eng.launchSlot (bass->id, 0); eng.launchSlot (keys->id, 0); }
+            if (done == 2 * bar) bass->arm = true;   // at bar 3, mid-recording
+        });
+        std::sort (bass->clips.begin(), bass->clips.end(), [] (const Clip& a, const Clip& b) { return a.start < b.start; });
+        String got;
+        for (auto& c : bass->clips)
+            got << c.name << "@" << c.start << "+" << c.length << " ";
+        check (bass->clips.size() == 3 && bass->clips[0].name == "Bass" && bass->clips[0].start == 0.0 && bass->clips[0].length == 8.0
+                   && bass->clips[1].name == "Line" && bass->clips[1].start == 8.0 && bass->clips[1].length == 8.0
+                   && bass->clips[2].start == 16.0 && keys->clips.size() == 2,
+               "a track armed mid-recording is recorded from when it was armed; before that its arrangement is kept: " + got.trim());
+        check (e.getDoneSteps().back().label == "Recorded launches onto the arrangement on \"Keys\" and \"Bass\"",
+               "...in the same step: " + e.getDoneSteps().back().label);
+    }
     {
         Edit e;
         makeMidiSong (e);
@@ -4715,19 +4770,19 @@ void launchRecordingTests (PluginHost& host, AudioPool& pool, PropertiesFile& pr
         e.setSlotClip (*gtr, 0, slot);
         e.commitUndoStep();
         const auto keys = e.tracks[0]->id;
-        play (e, 256, 4 * bar, true, [&] (Engine& eng, int64 done)
-        {
-            if (done == 0) { eng.launchSlot (keys, 0); eng.launchSlot (gtr->id, 0); }
-        }, 1, [] (int64 n) { return (float) (n % 100) * 0.001f; });
-        check (gtr->clips.size() == 1 && gtr->clips[0].file != slot.file && e.tracks[0]->clips.size() == 2,
-               "an armed track records its input, not its launch clip; the others' launches are recorded alongside, in one step ("
-                   + e.getDoneSteps().back().label + ")");
-        check (e.getDoneSteps().back().label.startsWith ("Recorded takes, and launches onto the arrangement"), "...whose label says both");
-
+        const auto input = [] (int64 n) { return (float) (n % 100) * 0.001f; };
+        play (e, 256, 2 * bar, true, [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (keys, 0); }, 1, input);
+        check (gtr->clips.size() == 1 && gtr->clips[0].file != slot.file && gtr->clips[0].file.existsAsFile() && e.tracks[0]->clips.size() == 1,
+               "an armed track with nothing launched on it records its input; launches on unarmed tracks aren't written");
+        e.undo();
+        play (e, 256, 2 * bar, true, [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (gtr->id, 0); }, 1, input);
+        check (gtr->clips.size() == 2 && gtr->clips[0].file == slot.file && gtr->clips[1].file == slot.file
+                   && e.getAudioDir().getNumberOfChildFiles (File::findFiles, "Gtr*.wav") == 1,
+               "one with a clip launched on it keeps the launch (a clip per pass), not its input (the take's file goes)");
         const int depth = e.getUndoDepth();
         gtr->arm = false;
         const auto quiet = play (e, 256, bar, true);
-        check (e.getUndoDepth() == depth && e.tracks[0]->clips.size() == 2 && quiet.status.startsWith ("Recording what you launch"),
+        check (e.getUndoDepth() == depth && e.tracks[0]->clips.size() == 1 && quiet.status.startsWith ("Recording what you launch"),
                "recording with nothing armed records launches; with nothing launched, nothing changes");
 
         Edit plain;

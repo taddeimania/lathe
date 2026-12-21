@@ -295,8 +295,8 @@ TransportBar::TransportBar (AppContext& c) : ctx (c)
 void TransportBar::record()
 {
     // Nothing armed? Arm the selected track, so record "just works". Not while you're launching
-    // clips: then Record records what you launch onto the arrangement (docs/launch.md), and an
-    // armed track would record its input instead.
+    // clips: then Record records every track's launches (docs/launch.md), and arming one track
+    // would record only that one.
     bool anyArmed = false;
     for (auto& t : ctx.edit.tracks)
         anyArmed = anyArmed || t->arm.load();

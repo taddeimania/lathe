@@ -150,6 +150,7 @@ struct SessionPlay
     int logRow = -1;
     bool logOverriding = false;
     int64 logLaunch = 0;
+    bool logArmed = false;
 
     bool idle() const noexcept
     {
@@ -412,12 +413,17 @@ struct LaunchLog
         int64 launchedAt = 0;    // song sample where the clip's first pass began
         bool playing = false;    // a launch clip plays
         bool overriding = false; // the arrangement is silent
+        bool armed = false;      // the track is armed from here (arm picks what's recorded)
     };
     std::vector<Entry> entries;   // sized up front: the audio thread never reallocates it
     size_t count = 0;
     bool overflow = false;
     int64 gen = 0;                // SessionPlay::logGen: which log a track's last entry went to
     int64 expectedPos = -1;       // where the next chunk should start (a jump means a seek)
+    int64 startPos = -1;          // where the recording began on the song's timeline
+    /** A track was armed at some point: then only what armed tracks launched, while armed, is
+        written. Nothing armed the whole time: every track's launches are. */
+    bool anyArmed = false;
     static constexpr size_t kSize = 1 << 16;
 };
 
@@ -2018,6 +2024,8 @@ void Engine::startRecording()
     {
         session->launches = std::make_unique<LaunchLog>();
         session->launches->entries.resize (LaunchLog::kSize);
+        // Arm picks the tracks, from the moment each is armed (logLaunches notes it): armed ones
+        // record what's launched on them (or their input, if nothing is), the rest play along.
     }
 
     if (session->audio.empty() && session->midi.empty() && session->launches == nullptr)
@@ -2062,6 +2070,40 @@ void Engine::startRecording()
         play();
 }
 
+namespace
+{
+    /** Makes a track's arrangement silent from `from` to `to`: its gaps become silent spans. */
+    void fillSilence (std::vector<Edit::LaunchSpan>& spans, int trackId, int64 from, int64 to)
+    {
+        std::vector<Edit::LaunchSpan> mine;
+        for (auto& sp : spans)
+            if (sp.trackId == trackId)
+                mine.push_back (sp);
+        std::sort (mine.begin(), mine.end(), [] (auto& a, auto& b) { return a.from < b.from; });
+        int64 at = from;
+        auto gap = [&] (int64 a, int64 b)
+        {
+            if (b <= a)
+                return;
+            Edit::LaunchSpan sp;
+            sp.trackId = trackId;
+            sp.from = a;
+            sp.to = b;
+            sp.overriding = true;
+            spans.push_back (sp);
+        };
+        for (auto& sp : mine)
+        {
+            gap (at, sp.from);
+            at = jmax (at, sp.to);
+        }
+        gap (at, to);
+        for (auto& sp : spans)
+            if (sp.trackId == trackId)
+                sp.overriding = true;
+    }
+}
+
 void Engine::finishRecording()
 {
     std::unique_ptr<RecordSession> session;
@@ -2083,9 +2125,27 @@ void Engine::finishRecording()
     bool overflowed = false;
     String generatedNote;
 
+    // What was launched. An armed track you launched clips on keeps those, not its input; one you
+    // launched nothing on keeps its take, as always.
+    std::vector<Edit::LaunchSpan> spans;
+    std::set<int> launchedOn, tookInput;
+    if (session->launches != nullptr && session->launches->count > 0)
+    {
+        spans = launchSpans (*session->launches);
+        for (auto& sp : spans)
+            if (sp.sceneUid.isNotEmpty())
+                launchedOn.insert (sp.trackId);
+    }
+
     for (auto& take : session->audio)
     {
         take->writer.reset();   // flushes to disk
+        if (launchedOn.count (take->track->id) > 0)
+        {
+            take->file.deleteFile();
+            continue;
+        }
+        tookInput.insert (take->track->id);
 
         const int64 usable = take->numSamples - take->offset;
         if (take->startSample < 0 || usable <= 0)
@@ -2114,6 +2174,9 @@ void Engine::finishRecording()
 
     for (auto& take : session->midi)
     {
+        if (launchedOn.count (take->track->id) > 0)
+            continue;
+        tookInput.insert (take->track->id);
         if (take->startSample < 0 || take->events.empty())
             continue;
 
@@ -2187,7 +2250,17 @@ void Engine::finishRecording()
     bool launched = false;
     if (session->launches != nullptr && session->launches->count > 0)
     {
-        const auto spans = launchSpans (*session->launches);
+        // A track that recorded its input keeps its take. One that was recording (armed) and had
+        // clips launched on it was silent until they played, as a take replaces what's under it:
+        // its arrangement is cleared over the whole recording.
+        std::set<int> wasRecording;
+        for (auto& t : session->audio) wasRecording.insert (t->track->id);
+        for (auto& t : session->midi)  wasRecording.insert (t->track->id);
+        spans.erase (std::remove_if (spans.begin(), spans.end(), [&] (const Edit::LaunchSpan& sp) { return tookInput.count (sp.trackId) > 0; }),
+                     spans.end());
+        for (int id : wasRecording)
+            if (launchedOn.count (id) > 0)
+                fillSilence (spans, id, session->launches->startPos, session->launches->expectedPos);
         const bool tookTakes = addedAny;
         if (! spans.empty())
         {
@@ -2242,12 +2315,14 @@ std::vector<Edit::LaunchSpan> Engine::launchSpans (const LaunchLog& log) const
         uids[sc.uid.hashCode64()] = sc.uid;
 
     std::map<int, Edit::LaunchSpan> open;
+    std::map<int, bool> openArmed;
     auto close = [&] (int trackId, int64 at)
     {
         if (auto it = open.find (trackId); it != open.end())
         {
             it->second.to = at;
-            if (it->second.to > it->second.from)
+            // Once anything was armed, only what armed tracks did while armed is written.
+            if (it->second.to > it->second.from && (! log.anyArmed || openArmed[trackId]))
                 spans.push_back (it->second);
             open.erase (it);
         }
@@ -2282,6 +2357,7 @@ std::vector<Edit::LaunchSpan> Engine::launchSpans (const LaunchLog& log) const
             span.launchedAt = e.launchedAt;
         }
         open[e.trackId] = span;
+        openArmed[e.trackId] = e.armed;
     }
     closeAll (log.expectedPos);
     return spans;
@@ -3191,6 +3267,8 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
                 sessionAudio (rt, len);
             }
         }
+        else if (rolling && rt.numSegs > 0)
+            sessionAudio (rt, len);   // recording (armed): its launch clips play, its arrangement doesn't
 
         if (realtime && (monitorInput || recordingHere || slotTake != nullptr) && (rt.inputChannel >= 0 || rt.inputTrack >= 0))
         {
@@ -3264,6 +3342,8 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
             arrangementMidi (rt, pos, len);   // where the session lets it
             sessionMidi (rt, len);
         }
+        else if (rolling && recordingHere && rt.numSegs > 0)
+            sessionMidi (rt, len);            // recording (armed): its launch clips play, its arrangement doesn't
         else if (rolling && ! recordingHere)
         {
             auto& ev = rt.midiEvents;
@@ -4208,11 +4288,15 @@ void Engine::logLaunches (RenderGraph& g, LaunchLog& log, int64 pos, int len)
         ++log.gen;
     }
     log.expectedPos = pos + len;
+    if (log.startPos < 0)
+        log.startPos = pos;
 
     for (auto& rt : g.tracks)
     {
-        if (! rt.track->holdsClips() || rt.take != nullptr || rt.midiTake != nullptr)
+        if (! rt.track->holdsClips())
             continue;
+        const bool armed = rt.track->arm.load (std::memory_order_relaxed);
+        log.anyArmed = log.anyArmed || armed;
         auto& s = rt.session;
         if (s.logGen != log.gen)
         {
@@ -4221,6 +4305,7 @@ void Engine::logLaunches (RenderGraph& g, LaunchLog& log, int64 pos, int len)
             s.logRow = -1;
             s.logOverriding = false;
             s.logLaunch = 0;
+            s.logArmed = false;
         }
         auto note = [&] (int row, bool overriding, int64 at, int64 launchedAt)
         {
@@ -4229,8 +4314,9 @@ void Engine::logLaunches (RenderGraph& g, LaunchLog& log, int64 pos, int len)
                 row = -1;
                 launchedAt = 0;
             }
-            if (row == s.logRow && overriding == s.logOverriding && launchedAt == s.logLaunch)
+            if (row == s.logRow && overriding == s.logOverriding && launchedAt == s.logLaunch && armed == s.logArmed)
                 return;
+            s.logArmed = armed;
             s.logRow = row;
             s.logOverriding = overriding;
             s.logLaunch = launchedAt;
@@ -4241,6 +4327,7 @@ void Engine::logLaunches (RenderGraph& g, LaunchLog& log, int64 pos, int len)
             e.launchedAt = launchedAt;
             e.playing = row >= 0;
             e.overriding = overriding;
+            e.armed = armed;
             add (e);
         };
         if (rt.numSegs == 0)

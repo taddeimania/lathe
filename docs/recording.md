@@ -11,7 +11,7 @@ Arm a track, press **R**, and play. This page covers the basics, then the count-
 
 If nothing is armed, record arms the selected track. A new take replaces whatever was underneath it on that track, and Undo (Cmd/Ctrl+Z) brings the old material back. Recording while the song is playing punches in at once.
 
-In a song with [launch clips](launch.md), recording also writes what you launch onto the arrangement, on the tracks that aren't armed. With nothing armed, while the Launch view is open or launch clips are playing, record doesn't arm the selected track: it records what you launch. See [Recording what you launch](launch.md#recording-what-you-launch).
+In a song with [launch clips](launch.md), recording also writes what you launch onto the arrangement: on the armed tracks (an armed track you launch nothing on records its input, as usual), or on every track if nothing is armed. With nothing armed, while the Launch view is open or launch clips are playing, record doesn't arm the selected track: it records what you launch. See [Recording what you launch](launch.md#recording-what-you-launch).
 
 ![Six tracks, each with its input below its name. The Vocal track is armed: its record button is lit.](https://getlathe.app/img/docs/docs-tracks.jpg)
 
