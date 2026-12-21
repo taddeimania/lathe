@@ -88,6 +88,7 @@ private:
     int noteAt (Point<int>, Zone&) const;
     int velocityStemAt (Point<int>) const;
     float velocityAtY (int y) const;
+    bool inSession() const;           // the clip is in a slot of the Launch view, not on the arrangement
     double startMarkerBeat() const;   // the song's start marker, relative to the clip
 
     // the readout in the toolbar

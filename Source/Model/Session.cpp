@@ -1,6 +1,6 @@
 #include "Edit.h"
 
-// The Session view's model (docs/session.md): scenes, slots, and the words for launch settings.
+// The Launch view's model (docs/launch.md): scenes, slots, and the words for launch settings.
 // The engine plays it (Engine.cpp, "Session"); this is the message-thread side.
 
 namespace lathe
@@ -284,5 +284,154 @@ int Edit::copySlotToArrangement (Track& t, int row, double beat)
     clearRange (t, c.start, c.end());
     t.clips.push_back (c);
     return c.id;
+}
+
+//==============================================================================
+std::vector<Edit::SessionItem> Edit::slotItems (const std::set<SlotRef>& refs, int& topTrack, int& topRow) const
+{
+    std::vector<SessionItem> items;
+    topTrack = topRow = -1;
+    for (int t = 0; t < (int) tracks.size(); ++t)
+        for (int row = 0; row < (int) scenes.size(); ++row)
+            if (refs.count ({ tracks[(size_t) t]->id, row }) > 0)
+                if (const auto* c = slotClip (*tracks[(size_t) t], row))
+                {
+                    items.push_back ({ *c, t, row, tracks[(size_t) t]->kind });
+                    topTrack = topTrack < 0 ? t : jmin (topTrack, t);
+                    topRow = topRow < 0 ? row : jmin (topRow, row);
+                }
+    for (auto& i : items)
+    {
+        i.trackOffset -= topTrack;
+        i.rowOffset -= topRow;
+    }
+    return items;
+}
+
+std::vector<Edit::SessionItem> Edit::arrangementItems (const std::set<std::pair<int, int>>& picked, int& topTrack) const
+{
+    std::vector<SessionItem> items;
+    topTrack = -1;
+    for (int t = 0; t < (int) tracks.size(); ++t)
+    {
+        auto& track = *tracks[(size_t) t];
+        std::vector<const Clip*> clips;
+        for (auto& c : track.clips)
+            if (picked.count ({ track.id, c.id }) > 0)
+                clips.push_back (&c);
+        std::sort (clips.begin(), clips.end(), [] (const Clip* a, const Clip* b) { return a->start < b->start; });
+        if (! clips.empty() && topTrack < 0)
+            topTrack = t;
+        for (int row = 0; row < (int) clips.size(); ++row)
+            items.push_back ({ *clips[(size_t) row], t - topTrack, row, track.kind });
+    }
+    return items;
+}
+
+bool Edit::fitsInSlots (const std::vector<SessionItem>& items, int topTrack, int topRow) const
+{
+    for (auto& i : items)
+    {
+        const int t = topTrack + i.trackOffset, row = topRow + i.rowOffset;
+        if (t < 0 || t >= (int) tracks.size() || tracks[(size_t) t]->kind != i.kind || row < 0 || row >= kMaxScenes)
+            return false;
+    }
+    return ! items.empty();
+}
+
+std::set<Edit::SlotRef> Edit::placeInSlots (const std::vector<SessionItem>& items, int topTrack, int topRow)
+{
+    std::set<SlotRef> placed;
+    if (! fitsInSlots (items, topTrack, topRow))
+        return placed;
+    ensureScenes();
+    for (auto& i : items)
+    {
+        const int row = topRow + i.rowOffset;
+        while ((int) scenes.size() <= row)
+            scenes.push_back ({ Scene::newUid(), {}, {} });
+        auto& t = *tracks[(size_t) (topTrack + i.trackOffset)];
+        if (setSlotClip (t, row, i.clip))
+            placed.insert ({ t.id, row });
+    }
+    return placed;
+}
+
+std::set<Edit::SlotRef> Edit::moveSlots (const std::set<SlotRef>& refs, int tracksBy, int rowsBy)
+{
+    int topTrack = -1, topRow = -1;
+    const auto items = slotItems (refs, topTrack, topRow);
+    if ((tracksBy == 0 && rowsBy == 0) || ! fitsInSlots (items, topTrack + tracksBy, topRow + rowsBy))
+        return {};
+    for (auto& r : refs)
+        if (auto t = findTrack (r.trackId))
+            clearSlot (*t, r.row);
+    const auto placed = placeInSlots (items, topTrack + tracksBy, topRow + rowsBy);
+    for (auto& i : items)   // the same clips, somewhere else
+        if (auto* c = slotClip (*tracks[(size_t) (topTrack + tracksBy + i.trackOffset)], topRow + rowsBy + i.rowOffset))
+            c->id = i.clip.id;
+    return placed;
+}
+
+std::set<Edit::SlotRef> Edit::duplicateSlots (const std::set<SlotRef>& refs)
+{
+    int topTrack = -1, topRow = -1;
+    const auto items = slotItems (refs, topTrack, topRow);
+    if (items.empty())
+        return {};
+    int height = 1;
+    for (auto& i : items)
+        height = jmax (height, i.rowOffset + 1);
+    for (int row = topRow + height; row < kMaxScenes; ++row)
+    {
+        bool free = true;
+        for (auto& i : items)
+            free = free && slotClip (*tracks[(size_t) (topTrack + i.trackOffset)], row + i.rowOffset) == nullptr;
+        if (free)
+            return placeInSlots (items, topTrack, row);
+    }
+    return {};
+}
+
+std::set<std::pair<int, int>> Edit::placeOnArrangement (const std::vector<SessionItem>& source, int topTrack, double beat)
+{
+    std::set<std::pair<int, int>> placed;
+    if (! fitsInSlots (source, topTrack, 0))
+        return placed;
+    auto items = source;
+    std::stable_sort (items.begin(), items.end(), [] (const SessionItem& a, const SessionItem& b)
+                      { return std::tie (a.trackOffset, a.rowOffset) < std::tie (b.trackOffset, b.rowOffset); });
+    beat = jmax (0.0, beat);
+    int onTrack = -1;
+    double at = beat;
+    for (auto& i : items)
+    {
+        if (i.trackOffset != onTrack)
+        {
+            onTrack = i.trackOffset;
+            at = beat;
+        }
+        auto& t = *tracks[(size_t) (topTrack + i.trackOffset)];
+        Clip c = i.clip;
+        c.id = newId();
+        c.start = at;
+        at = c.end();
+        clearRange (t, c.start, c.end());
+        t.clips.push_back (c);
+        placed.insert ({ t.id, c.id });
+    }
+    return placed;
+}
+
+int Edit::newSlotClip (Track& t, int row)
+{
+    ensureScenes();
+    Clip c;
+    c.kind = ClipKind::midi;
+    c.name = t.name;
+    c.length = beatsPerBar();
+    if (! t.isMidi() || ! setSlotClip (t, row, c))
+        return -1;
+    return slotClip (t, row)->id;
 }
 } // namespace lathe

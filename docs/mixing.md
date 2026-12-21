@@ -2,7 +2,7 @@
 
 Balance the song in the mixer: levels and pans, where each track's sound goes, shared effects on returns, buses for groups, separate headphone mixes, and an EQ on every channel.
 
-Press **Tab** (or **Mix** in the transport) to open the mixer, and Tab again to go back to the song.
+Press **Shift+Tab** (or **Mix** in the transport) to open the mixer, and Shift+Tab again to go back to the song.
 
 ![The mixer for the Night Drive demo: a strip per track, the returns, and the master on the right.](https://getlathe.app/img/docs/docs-mixer.jpg)
 

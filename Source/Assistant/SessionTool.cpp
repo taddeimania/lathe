@@ -2,8 +2,8 @@
 #include "AssistantShared.h"
 #include "Notation.h"
 
-// The `session` tool: the Session view's grid for the AI assistant (docs/ai-assistant.md), 1:1 with
-// what the Session view does: read the grid, put clips in slots, set how they launch and what
+// The `session` tool: the Launch view's grid for the AI assistant (docs/ai-assistant.md), 1:1 with
+// what the Launch view does: read the grid, put clips in slots, set how they launch and what
 // follows, add and arrange scenes, and launch, stop and go back to the arrangement.
 
 namespace lathe::assistant
@@ -38,6 +38,14 @@ std::optional<double> parseLength (const var& v, double beatsPerBar)
     return n;
 }
 } // namespace
+
+double Tools::longestClip (const Clip& c) const
+{
+    if (c.kind == ClipKind::audio)
+        if (auto src = engine.getPool().get (c.file))
+            return (double) (src->lengthInSamples - c.sourceOffset) / edit.clipSamplesPerBeat (c, src->sampleRate);
+    return 1.0e9;
+}
 
 var Tools::slotsOf (const Track& t) const
 {
@@ -100,7 +108,7 @@ var Tools::sessionSummary() const
     set (o, "launch_quantize", session::quantizeName (edit.launchQuantize));
     set (o, "playing", playing.isEmpty() ? String ("nothing") : playing.joinIntoString (", "));
     set (o, "back_to_arrangement_lit", engine.isSessionActive());
-    set (o, "more", "The session tool (get) shows the grid.");
+    set (o, "more", "The launch_view tool (get) shows the grid.");
     return o;
 }
 
@@ -119,7 +127,7 @@ var Tools::sessionGrid() const
     }
     set (o, "scenes", scenes);
     if (edit.scenes.empty())
-        set (o, "note", "This song has no session yet. set_clip (or scenes add) makes its first 8 scenes.");
+        set (o, "note", "This song has no launch clips yet. set_clip (or scenes add) makes its first 8 scenes.");
 
     Array<var> tracks;
     for (auto& t : edit.tracks)
@@ -172,14 +180,14 @@ var Tools::session (const var& args, String& status)
             const int row = (int) v - 1;
             if (row >= 0 && row < (int) edit.scenes.size())
                 return row;
-            error = "There's no scene " + v.toString() + (edit.scenes.empty() ? String (" (the song has no session yet)")
+            error = "There's no scene " + v.toString() + (edit.scenes.empty() ? String (" (the song has no launch clips yet)")
                                                                                : " (rows 1 to " + String ((int) edit.scenes.size()) + ")") + ".";
             return -1;
         }
         for (int row = 0; row < (int) edit.scenes.size(); ++row)
             if (edit.scenes[(size_t) row].name.equalsIgnoreCase (v.toString().trim()))
                 return row;
-        error = "No scene called " + q (v.toString()) + ". session get lists them.";
+        error = "No scene called " + q (v.toString()) + ". launch_view get lists them.";
         return -1;
     };
     auto trackArg = [&] (String& error) -> std::shared_ptr<Track>
@@ -190,7 +198,7 @@ var Tools::session (const var& args, String& status)
                                                : String ("Say which track.");
         else if (! t->holdsClips())
         {
-            error = q (t->name) + " is " + (t->isMaster() ? String ("the master") : String ("a return")) + "; only audio and MIDI tracks have session clips.";
+            error = q (t->name) + " is " + (t->isMaster() ? String ("the master") : String ("a return")) + "; only audio and MIDI tracks have launch clips.";
             t = nullptr;
         }
         return t;
@@ -239,7 +247,7 @@ var Tools::session (const var& args, String& status)
             if (id < 0)
                 return toolText ("The slot in " + where + " on " + q (t->name) + " is empty: there's nothing to copy.", true);
             edit.changed();
-            return done ("Copied a session clip onto the arrangement of " + q (t->name),
+            return done ("Copied a launch clip onto the arrangement of " + q (t->name),
                          "Copied the clip in " + where + " onto " + q (t->name) + "'s arrangement at bar " + barText (toBeats (bar))
                          + " (clip " + String (id) + "; it plays one pass, whatever was under it there is replaced).");
         }
@@ -255,15 +263,73 @@ var Tools::session (const var& args, String& status)
             }
             edit.changed();
             return done ("Copied a clip into " + where + " on " + q (t->name),
-                         "Copied clip " + args["from_clip"].toString() + " into " + where + " on " + q (t->name) + " (session clip " + String (id) + ").");
+                         "Copied clip " + args["from_clip"].toString() + " into " + where + " on " + q (t->name) + " (launch clip " + String (id) + ").");
+        }
+
+        if (args.hasProperty ("from_scene"))
+        {
+            // Another slot's clip, from this track or another of its kind: a copy, or moved.
+            auto from = args.hasProperty ("from_track") ? findTrack (args["from_track"]) : t;
+            if (from == nullptr)
+                return toolText ("No track called " + q (args["from_track"].toString()) + ". describe_session lists them.", true);
+            const int fromRow = sceneRow (args["from_scene"], error);
+            if (fromRow < 0)
+                return toolText (error, true);
+            const auto* source = edit.slotClip (*from, fromRow);
+            if (source == nullptr)
+                return toolText ("The slot in scene " + String (fromRow + 1) + " on " + q (from->name) + " is empty: there's nothing to copy.", true);
+            if (from->kind != t->kind)
+                return toolText (q (from->name) + " and " + q (t->name) + " are different kinds of track, so the clip can't go there.", true);
+            if (from == t && fromRow == row)
+                return toolText ("That clip is already in " + where + " on " + q (t->name) + ".", true);
+            const bool move = (bool) args.getProperty ("move", false);
+            const auto name = source->name;
+            Clip c = *source;
+            const int id = c.id;
+            if (move)
+                edit.clearSlot (*from, fromRow);
+            edit.setSlotClip (*t, row, c);
+            if (move)
+                edit.slotClip (*t, row)->id = id;   // the same clip, somewhere else
+            edit.changed();
+            const String verb = move ? "Moved " : "Copied ";
+            return done (verb + "a launch clip to " + where + " on " + q (t->name),
+                         verb + q (name) + " from scene " + String (fromRow + 1) + " on " + q (from->name) + " to " + where + " on " + q (t->name)
+                         + " (launch clip " + String (edit.slotClip (*t, row)->id) + ").");
         }
 
         if (! args.hasProperty ("pattern"))
         {
+            auto* c = edit.slotClip (*t, row);
+            if (c != nullptr && (args.hasProperty ("length_bars") || args.hasProperty ("name")))
+            {
+                // Just its length or its name.
+                StringArray what;
+                if (args.hasProperty ("length_bars"))
+                {
+                    const double beats = (double) args["length_bars"] * edit.beatsPerBar();
+                    if (! (beats > 0.0) || beats > edit.beatsPerBar() * 64.0)
+                        return toolText ("length_bars must be more than 0 and at most 64.", true);
+                    const double longest = longestClip (*c);
+                    if (beats > longest + 1.0e-6)
+                        return toolText ("That's longer than its audio, which is " + String (rounded (longest / edit.beatsPerBar(), 0.01)) + " bars.", true);
+                    c->length = beats;
+                    what.add ("is " + String (rounded (beats / edit.beatsPerBar(), 0.01)) + " bars long");
+                }
+                if (args.hasProperty ("name"))
+                {
+                    c->name = args["name"].toString().trim();
+                    what.add ("is called " + q (c->name));
+                }
+                edit.changed();
+                return done ("Changed the launch clip in " + where + " on " + q (t->name),
+                             "The clip in " + where + " on " + q (t->name) + " now " + what.joinIntoString (" and ") + ".");
+            }
             if (! hadScenes)
                 edit.scenes.clear();
             return toolText ("set_clip needs pattern (notes in write_notes' notation, MIDI tracks), from_clip (an arrangement clip to "
-                             "copy in), to_bar (to copy the slot onto the arrangement) or clear.", true);
+                             "copy in), from_scene (another slot's clip), to_bar (to copy the slot onto the arrangement) or clear. "
+                             "On a slot with a clip, length_bars or name alone changes just that.", true);
         }
         if (! t->isMidi())
         {
@@ -305,7 +371,7 @@ var Tools::session (const var& args, String& status)
         edit.changed();
         const int count = (int) parsed.size();
         const double bars = rounded (lengthBeats / edit.beatsPerBar(), 0.01);
-        return done ("Wrote a session clip in " + where + " on " + q (t->name),
+        return done ("Wrote a launch clip in " + where + " on " + q (t->name),
                      "Wrote " + String (count) + (count == 1 ? " note" : " notes") + " into " + where + " on " + q (t->name) + " ("
                      + String (bars) + (bars == 1.0 ? " bar" : " bars")
                      + ", clip " + String (edit.slotClip (*t, row)->id) + ")."
@@ -491,8 +557,8 @@ var Tools::session (const var& args, String& status)
         if (what == "stop_all")
         {
             engine.stopAllClips();
-            status = "AI assistant: stopped the session's clips";
-            return toolText ("Every session clip stops at the next " + qName + ". The tracks' arrangements stay off until back_to_arrangement.");
+            status = "AI assistant: stopped the launch clips";
+            return toolText ("Every launch clip stops at the next " + qName + ". The tracks' arrangements stay off until back_to_arrangement.");
         }
         if (what == "stop")
         {
@@ -500,8 +566,8 @@ var Tools::session (const var& args, String& status)
             if (t == nullptr)
                 return toolText (error, true);
             engine.stopTrackClips (t->id);
-            status = "AI assistant: stopped " + q (t->name) + " in the session";
-            return toolText (q (t->name) + " stops its session clip at the next " + qName + ". Its arrangement stays off until back_to_arrangement.");
+            status = "AI assistant: stopped " + q (t->name) + " in the Launch view";
+            return toolText (q (t->name) + " stops its launch clip at the next " + qName + ". Its arrangement stays off until back_to_arrangement.");
         }
         if (what == "scene")
         {

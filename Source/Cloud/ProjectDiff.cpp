@@ -298,10 +298,10 @@ struct DiffContext
 {
     double beatsPerBar = 4.0;
     std::map<String, String> returnNamesByUid;
-    std::map<String, String> sceneNames;   // the Session view's scenes by uid: "scene 3 \"Chorus\""
+    std::map<String, String> sceneNames;   // the Launch view's scenes by uid: "scene 3 \"Chorus\""
 };
 
-/** The Session view's clips on a track, slot by slot (by their scene's uid). */
+/** The Launch view's clips on a track, slot by slot (by their scene's uid). */
 void diffSlots (const var& a, const var& b, const DiffContext& dc, StringArray& changes)
 {
     std::map<String, var> before, after;
@@ -326,9 +326,9 @@ void diffSlots (const var& a, const var& b, const DiffContext& dc, StringArray& 
     {
         return w.size() <= 2 ? one + " in " + w.joinIntoString (" and ") : String (w.size()) + " " + many;
     };
-    if (! added.isEmpty())   changes.add (list (added, "new session clip", "new session clips"));
-    if (! removed.isEmpty()) changes.add (list (removed, "session clip removed", "session clips removed").replace ("session clip removed in", "session clip removed from"));
-    if (! edited.isEmpty())  changes.add (list (edited, "session clip changed", "session clips changed"));
+    if (! added.isEmpty())   changes.add (list (added, "new launch clip", "new launch clips"));
+    if (! removed.isEmpty()) changes.add (list (removed, "launch clip removed", "launch clips removed").replace ("launch clip removed in", "launch clip removed from"));
+    if (! edited.isEmpty())  changes.add (list (edited, "launch clip changed", "launch clips changed"));
 }
 
 void diffAutomation (const var& a, const var& b, const DiffContext& dc, StringArray& changes,
@@ -502,7 +502,7 @@ StringArray describeChanges (const var& before, const var& after)
     if (const auto& sig = arrayOf (after["timeSignature"]); sig.size() >= 2 && (int) sig[1] > 0)
         dc.beatsPerBar = (int) sig[0] * 4.0 / (int) sig[1];
 
-    // --- the Session view: launch quantize and scenes
+    // --- the Launch view: launch quantize and scenes
     auto sceneLabel = [] (const var& sc, int row)
     {
         return "scene " + String (row + 1) + (sc["name"].toString().isNotEmpty() ? " " + quoted (sc["name"].toString()) : String());

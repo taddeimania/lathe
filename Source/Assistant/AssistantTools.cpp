@@ -142,7 +142,7 @@ var Tools::call (const String& name, const var& args, String& status)
         return drumPattern (args, status);
     if (name == "getting_started")
         return gettingStarted (args, status);
-    if (name == "session")
+    if (name == "launch_view")
         return session (args, status);
 
     return toolText ("Unknown tool: " + name, true);
@@ -374,7 +374,7 @@ var Tools::describeSession() const
     if (! groups.isEmpty())
         set (o, "groups", groups);
     if (auto sessionView = sessionSummary(); ! sessionView.isVoid())
-        set (o, "session_view", sessionView);
+        set (o, "launch_view", sessionView);
 
     Array<var> problems;
     for (auto& p : findProblems())
@@ -587,10 +587,10 @@ var Tools::describeTrack (const Track& t) const
     set (o, "clip_list", clips);
     if (auto slots = slotsOf (t); ! slots.isVoid())
     {
-        set (o, "session_clips", slots);
+        set (o, "launch_clips", slots);
         const auto st = engine.getSessionStatus (t.id);
         if (st.playing >= 0)
-            set (o, "session_plays", "scene " + String (st.playing + 1) + " (" + edit.sceneName (st.playing) + ")");
+            set (o, "launch_plays", "scene " + String (st.playing + 1) + " (" + edit.sceneName (st.playing) + ")");
     }
     return o;
 }
@@ -623,7 +623,7 @@ StringArray Tools::findProblems() const
         const auto quoted = "\"" + t.name + "\"";
 
         if (engine.getSessionStatus (t.id).overriding)
-            out.add (quoted + " is playing the Session view, so its arrangement is silent until Back to Arrangement (session launch back_to_arrangement).");
+            out.add (quoted + " is playing launch clips, so its arrangement is silent until Back to Arrangement (launch_view launch back_to_arrangement).");
 
         if (t.mute.load())
             out.add (quoted + " is muted.");
@@ -691,7 +691,8 @@ var Tools::getNotes (const var& args) const
 
     const bool oneClip = args.hasProperty ("clip") && ! args["clip"].isVoid();
     const int clipId = oneClip ? (int) args["clip"] : -1;
-    if (oneClip && t->findClip (clipId) == nullptr)
+    const auto* only = oneClip ? t->findAnyClip (clipId) : nullptr;   // a launch clip counts too
+    if (oneClip && only == nullptr)
         return toolText ("\"" + t->name + "\" has no clip " + String (clipId) + ". describe_track lists its clips.", true);
 
     const double from = args.hasProperty ("from_bar") ? toBeats ((double) args["from_bar"]) : -1.0e9;
@@ -699,9 +700,16 @@ var Tools::getNotes (const var& args) const
 
     struct Row { double beat; const Note* n; int clip; };
     std::vector<Row> rows;
-    for (auto& c : t->clips)
+    std::vector<const Clip*> clips;
+    if (only != nullptr)
+        clips.push_back (only);
+    else
+        for (auto& c : t->clips)
+            clips.push_back (&c);
+    for (auto* clip : clips)
     {
-        if (c.kind != ClipKind::midi || (oneClip && c.id != clipId))
+        auto& c = *clip;
+        if (c.kind != ClipKind::midi)
             continue;
         for (auto& n : c.notes)
         {
@@ -723,7 +731,7 @@ var Tools::getNotes (const var& args) const
         auto barFloor = [bpb] (double beat) { return std::floor (beat / bpb + 1.0e-9) * bpb; };
         auto barCeil  = [bpb] (double beat) { return std::ceil (beat / bpb - 1.0e-9) * bpb; };
         double first = 0.0, last = bpb;
-        if (const auto* c = oneClip ? t->findClip (clipId) : nullptr)
+        if (const auto* c = only)
         {
             first = c->start;
             last = c->end();
@@ -747,8 +755,13 @@ var Tools::getNotes (const var& args) const
         text << "# \"" << t->name << "\", bars " << barText (rangeFrom) << " to " << barText (rangeTo) << " ("
              << edit.timeSigNum << "/" << edit.timeSigDen << ", " << String (edit.tempo, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".")
              << " BPM), " << (int) list.size() << (list.size() == 1 ? " note" : " notes")
-             << ". Lines loop to fill the bars. write_notes from_bar " << barText (rangeFrom) << ", to_bar "
-             << barText (rangeTo) << " with this pattern gives the same notes.\n";
+             << ". Lines loop to fill the bars. ";
+        if (oneClip && t->isSlotClip (clipId))
+            text << "It's a launch clip: launch_view set_clip on its slot with this pattern and length_bars "
+                 << String (rounded ((rangeTo - rangeFrom) / bpb, 0.001)) << " gives the same notes.\n";
+        else
+            text << "write_notes from_bar " << barText (rangeFrom) << ", to_bar "
+                 << barText (rangeTo) << " with this pattern gives the same notes.\n";
         int byChance = 0;
         for (auto& r : rows)
             byChance += r.beat >= rangeFrom - 1.0e-9 && r.beat < rangeTo - 1.0e-9 && r.n->chance < 1.0f ? 1 : 0;
@@ -1139,6 +1152,8 @@ var Tools::clipTempoPitch (const var& args, String& status)
     for (auto& c : t->clips)
         if (c.kind == ClipKind::audio && (! oneClip || c.id == (int) args["clip"]))
             ids.push_back (c.id);
+    if (oneClip && t->isSlotClip ((int) args["clip"]))
+        ids.push_back ((int) args["clip"]);   // a launch clip
     if (ids.empty())
         return toolText (oneClip ? "\"" + t->name + "\" has no clip " + args["clip"].toString() + ". describe_track lists its clips."
                                  : "\"" + t->name + "\" has no audio clips.", true);
@@ -1148,7 +1163,7 @@ var Tools::clipTempoPitch (const var& args, String& status)
     {
         Array<var> list;
         for (int id : ids)
-            if (auto* c = t->findClip (id))
+            if (auto* c = t->findAnyClip (id))
                 list.add (tempoPitchOf (*t, *c));
         var o = obj();
         set (o, "track", t->name);
@@ -1212,7 +1227,7 @@ var Tools::clipTempoPitch (const var& args, String& status)
     formats.registerBasicFormats();
     for (int id : ids)
     {
-        const auto* c = t->findClip (id);
+        const auto* c = t->findAnyClip (id);
         const bool needs = action == "detect_tempo" || (action == "match_song_tempo" && c->sourceBpm <= 0.0 && ! bpm.has_value());
         if (! needs)
             continue;
@@ -1226,7 +1241,7 @@ var Tools::clipTempoPitch (const var& args, String& status)
         if (edit.keysFor (t.get()).empty())
             return toolText ("The song has no key yet: set one with edit_session set_keys first. Nothing was changed.", true);
         for (int id : ids)
-            if (! key.has_value() && ! t->findClip (id)->hasKey())
+            if (! key.has_value() && ! t->findAnyClip (id)->hasKey())
                 return toolText ("Clip " + String (id) + "'s key isn't known: give it as key (\"A minor\"). Nothing was changed.", true);
     }
 
@@ -1234,7 +1249,7 @@ var Tools::clipTempoPitch (const var& args, String& status)
     StringArray done;
     for (int id : ids)
     {
-        auto* c = t->findClip (id);
+        auto* c = t->findAnyClip (id);
         if (key.has_value())
         {
             c->keyRoot = key->first;
@@ -1286,7 +1301,7 @@ var Tools::exportMidi (const var& args, String& status)
         midiexport::Item item { t->name, jlimit (1, 16, t->midiChannel), {} };
         if (oneClip)
         {
-            const auto* c = t->findClip ((int) args["clip"]);
+            const auto* c = t->findAnyClip ((int) args["clip"]);
             if (c == nullptr || c->kind != ClipKind::midi)
                 return toolText ("\"" + t->name + "\" has no clip " + args["clip"].toString() + ". describe_track lists its clips.", true);
             item.clips.push_back (*c);
@@ -1371,7 +1386,7 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         return add (args.getProperty ("track", {}));
     if (tool == "import_midi")
         return args.hasProperty ("track") && ! args["track"].isVoid() && add (args["track"]);   // new tracks: song-wide
-    if (tool == "session")   // a slot's clip or launch settings: that track; scenes: the song
+    if (tool == "launch_view")   // a slot's clip or launch settings: that track; scenes: the song
     {
         const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
         return (action == "set_clip" || (action == "set_launch" && args.hasProperty ("track"))) && add (args.getProperty ("track", {}));
@@ -4741,7 +4756,7 @@ var Tools::drumPattern (const var& args, String& status)
         }
     if (args.hasProperty ("clip") && ! args["clip"].isVoid())
     {
-        clip = t->findClip ((int) args["clip"]);
+        clip = t->findAnyClip ((int) args["clip"]);   // a launch clip counts too
         if (clip == nullptr || clip->kind != ClipKind::midi)
             return toolText (quoted (t->name) + " has no MIDI clip " + args["clip"].toString() + ". Its clips: " + clipList.joinIntoString (", ") + ".", true);
     }

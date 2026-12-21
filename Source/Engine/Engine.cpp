@@ -95,7 +95,7 @@ struct RenderSend
     int busIndex = 0;
 };
 
-/** A session clip, compiled for playback (positions in samples from the start of a pass). */
+/** A launch clip, compiled for playback (positions in samples from the start of a pass). */
 struct RenderSlot
 {
     bool filled = false, midi = false;
@@ -136,7 +136,7 @@ struct SessionPlay
     int tailRow = -1;
     int64 tailElapsed = 0;
     int tailLeft = 0;
-    // notes on at the instrument: the session clip's, and the arrangement's
+    // notes on at the instrument: the launch clip's, and the arrangement's
     std::bitset<128> held, arrHeld;
     float arrGain = 1.0f;        // the arrangement's audio, ramped when it's silenced or comes back
     Random dice;                 // follow actions' chance
@@ -151,10 +151,10 @@ struct SessionPlay
 struct SessionSegment
 {
     int from = 0, to = 0;
-    int row = -1;                // the session clip playing, or -1
+    int row = -1;                // the launch clip playing, or -1
     int64 elapsed = 0;           // samples since it launched, at `from`
     bool arrangement = true;     // the arrangement plays here
-    bool flush = false;          // end the session clip's held notes at `from`
+    bool flush = false;          // end the launch clip's held notes at `from`
 };
 
 struct RenderTrack
@@ -207,7 +207,7 @@ struct RenderTrack
     RecordTake* take = nullptr;       // set while recording
     MidiTake* midiTake = nullptr;
 
-    // the session (docs/session.md)
+    // the session (docs/launch.md)
     std::vector<RenderSlot> slots;    // by row (Edit::scenes)
     SessionPlay session;
     // this chunk, from advanceSession: no segments = the arrangement as always
@@ -1102,7 +1102,7 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
         // ...and so do follow actions (installGraph keeps a playing track's dice going).
         rt.session.dice.setSeed (followSeed.load() != 0 ? followSeed.load() + t->id * 7919 : Random::getSystemRandom().nextInt64());
 
-        // Session clips, by row.
+        // Launch clips, by row.
         if (t->holdsClips())
         {
             const auto chan = (uint8) (rt.midiChannel - 1);
@@ -3408,7 +3408,7 @@ void Engine::renderMetronome (RenderGraph& g, int64 pos, int len)
 }
 
 //==============================================================================
-// Session (docs/session.md)
+// Session (docs/launch.md)
 //==============================================================================
 namespace
 {
@@ -3679,7 +3679,7 @@ void Engine::advanceSession (RenderGraph& g, int64 pos, int len, bool rolling)
     const bool stopped = ! rolling && sessionWasRolling;
     sessionWasRolling = rolling;
 
-    // The transport stopped: every session clip stops (the transport's note-offs end their notes);
+    // The transport stopped: every launch clip stops (the transport's note-offs end their notes);
     // the tracks stay off their arrangement until Back to Arrangement, as in Ableton.
     if (stopped)
         for (auto& rt : g.tracks)
@@ -4148,7 +4148,7 @@ void Engine::sessionMidi (RenderTrack& rt, int len)
 
 namespace
 {
-    /** Adds `count` samples of a session clip's audio into `out` at `dst`, from `elapsed` samples
+    /** Adds `count` samples of a launch clip's audio into `out` at `dst`, from `elapsed` samples
         after its launch, with the fade-in after a launch, the fade-out at the end of a clip that
         doesn't loop, and an extra fade-out (fadeFrom >= 0: a switch, fadeFrom samples ago). */
     void addSlotAudio (const RenderSlot& slot, AudioBuffer<float>& out, AudioBuffer<float>& scratch, int dst, int count,
@@ -4357,7 +4357,7 @@ int Engine::finishSlotRecordings()
                 {
                     used = true;
                     ++added;
-                    edit->labelNextStep ("Recorded a session clip in " + edit->sceneName (row) + " on \"" + take.track->name + "\"", false);
+                    edit->labelNextStep ("Recorded a launch clip in " + edit->sceneName (row) + " on \"" + take.track->name + "\"", false);
                     edit->changed();
                     edit->commitUndoStep();
                 }

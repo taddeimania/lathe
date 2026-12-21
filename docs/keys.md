@@ -9,7 +9,8 @@ Every shortcut in one place. On the Mac use Cmd; on Windows and Linux, Ctrl.
 | C | Metronome |
 | L | Loop on/off (drag in the top strip of the ruler to set the loop) |
 | F | Follow Playhead on/off. On, the arrangement scrolls to keep the playhead in view while playing; off, you can scroll anywhere while it plays. Also the transport's **Follow** button and View > Follow Playhead; Lathe remembers it. |
-| Tab | Arrangement / mixer |
+| Tab | Arrangement / [Launch view](launch.md) |
+| Shift+Tab | Mixer, and back |
 | Cmd/Ctrl+S, +Shift+S | Save / Save As. These and the other File shortcuts (Cmd/Ctrl+O open, Cmd/Ctrl+N new, Cmd/Ctrl+Shift+E export audio) also work with a plug-in's window in front; the plug-in keeps the rest of its keys (its own undo and copy, say). |
 | Cmd/Ctrl+B | Plug-in browser |
 | Cmd/Ctrl+G, +Shift+G | Group the selected tracks / ungroup |
@@ -28,5 +29,6 @@ Every shortcut in one place. On the Mac use Cmd; on Windows and Linux, Ctrl.
 | Cmd/Ctrl+Alt+Z | Undo History: every step, who made it (you or the AI assistant) and when; click one to go back to just before it |
 | File > New from Template > Delete Template | Delete any template, built-in ones too (**Restore Built-in Templates** brings those back) |
 | Cmd/Ctrl+scroll | Zoom. Shift+scroll scrolls sideways. Hold Alt while dragging to ignore the grid. |
+| Launch view | Click a clip's triangle to launch it, its name to select it; double-click to edit it, or an empty MIDI slot for a new clip. Arrows move around the grid, Enter launches. Drag to move, Alt-drag to copy. Cmd/Ctrl+C/X/V/D and Delete work on the selected slots. See [The Launch view](launch.md) |
 | Piano roll | Double-click (and drag) to add a note, or B for Draw to add them with a click; double-click a note to delete it. Drag to move, Alt-drag to copy, drag either end to resize, Cmd/Ctrl to ignore the grid. ↑↓ transpose (Shift: an octave), ←→ nudge by the grid (Shift: shorter/longer), Cmd/Ctrl+C/X/V/D copy, cut, paste and duplicate notes, Cmd/Ctrl+E split, Cmd/Ctrl+J glue, Q quantize, Z zoom to fit, Alt+scroll for taller rows. Right-click for Legato, Reverse and Invert. See [MIDI and the piano roll](midi.md) |
 | Drum Sequencer | Click a step to add or remove a hit, drag to keep going; click a row's name to hear it, ↑↓ for the next row; M and S mute or solo a row while you edit; the dice roll a new part; the number sets a row's own length; drag in the Velocity or Chance lane; Cmd/Ctrl+scroll for wider steps; Escape closes. See [The Drum Sequencer](midi.md#the-drum-sequencer) |

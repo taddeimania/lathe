@@ -16,6 +16,7 @@ Everything Lathe does, one task at a time: setting it up, recording, arranging, 
 | Page | What's in it |
 |---|---|
 | [Arranging](arranging.md) | Tracks and clips: selecting, moving, copying, splitting and joining, the loop, track groups |
+| [The Launch view](launch.md) | A grid of clips to launch in time: scenes, recording loops, and what plays next |
 | [Recording](recording.md) | Arming, count-in, latency, recording one track into another, recording a note generator |
 | [Tempo and pitch](tempo-and-pitch.md) | An audio clip's own tempo and key: stretch it to the song's tempo, shift it to the song's key, for mashups |
 | [MIDI and the piano roll](midi.md) | Writing and editing notes in the piano roll and the Drum Sequencer, importing and exporting MIDI files |

@@ -797,8 +797,8 @@ var toolDefinitions()
                                    { "view", prop ("string", "set_view: drum_sequencer, piano_roll or auto") } },
                                  { "track" }),
                          false));
-        tools.add (tool ("session", "Session view: clips in slots, scenes and launching",
-                         "Lathe's Session view is a grid of clip slots: a column per audio or MIDI track, a row per scene. Session clips "
+        tools.add (tool ("launch_view", "Launch clips: slots, scenes and launching",
+                         "Lathe's Launch view is a grid of clip slots: a column per audio or MIDI track, a row per scene. Launch clips "
                          "are separate from the arrangement: launching one plays it on its track (looping, or once) in time with the "
                          "song, and silences that track's arrangement until back_to_arrangement. A launch lands on the next quantize "
                          "point (the song's launch quantize, 1 bar by default, or the clip's own); launching a scene launches its whole "
@@ -806,8 +806,10 @@ var toolDefinitions()
                          "by default) do \"then\" (stop, again, next, previous, first, last, or clip N: row N on the same track), or with "
                          "a chance do \"or\" instead (e.g. then next, or again, chance 75: 3 times in 4 it moves on). Actions: get (the "
                          "grid: scenes, every track's slots and what each plays now); set_clip (scene and track: pattern + length_bars "
-                         "writes notes in write_notes' notation into a MIDI slot; from_clip copies an arrangement clip in; to_bar copies "
-                         "the slot onto the arrangement; clear empties it); set_launch (a slot's quantize, loop, then, or, chance, after, "
+                         "writes notes in write_notes' notation into a MIDI slot; from_clip copies an arrangement clip in; from_scene "
+                         "(and from_track) copies another slot's clip, or moves it with move; to_bar copies the slot onto the "
+                         "arrangement; clear empties it; length_bars or name alone changes just that. get_notes, drum_pattern, "
+                         "clip_tempo_pitch and export_midi work on a launch clip too, by its clip id); set_launch (a slot's quantize, loop, then, or, chance, after, "
                          "then_clip, or_clip, colour; with no track, quantize sets the song's launch quantize); scenes (op add, remove, "
                          "rename, move or duplicate); launch (launch: slot, scene, stop, stop_all or back_to_arrangement; starts the "
                          "transport if it's stopped). Changes are one undo step each; launching isn't a change to the song. Only the "
@@ -816,9 +818,12 @@ var toolDefinitions()
                                    { "track", prop ("string", "The track: name or id") },
                                    { "scene", any ("The scene: its row (1 is the top) or its name") },
                                    { "pattern", prop ("string", "set_clip: notes in write_notes' notation (MIDI tracks), from the start of the clip") },
-                                   { "length_bars", prop ("number", "set_clip with pattern: the clip's length in bars (default 1)") },
+                                   { "length_bars", prop ("number", "set_clip with pattern: the clip's length in bars (default 1). Without one: how long the slot's clip is, so how long its loop is") },
                                    { "name", prop ("string", "set_clip: the clip's name. scenes add/rename: the scene's name") },
                                    { "from_clip", prop ("integer", "set_clip: an arrangement clip on the same track to copy into the slot (describe_track lists them)") },
+                                   { "from_scene", any ("set_clip: copy the clip from this scene's slot (its row or name)") },
+                                   { "from_track", prop ("string", "set_clip with from_scene: the track to copy it from (default: the same track)") },
+                                   { "move", prop ("boolean", "set_clip with from_scene: move the clip instead of copying it") },
                                    { "to_bar", prop ("number", "set_clip: copy the slot's clip onto the track's arrangement at this bar") },
                                    { "clear", prop ("boolean", "set_clip: empty the slot") },
                                    { "quantize", prop ("string", "set_launch: song (the clip follows the song), none, 1/16, 1/8, 1/4, 1/2, 1 bar, 2 bars, 4 bars or 8 bars") },

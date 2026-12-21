@@ -1,6 +1,6 @@
 # A tour of the window
 
-Lathe has one window. The transport is along the top, the song in the middle, and the selected track's plug-ins at the bottom. **Tab** swaps the song for the mixer.
+Lathe has one window. The transport is along the top, the song in the middle, and the selected track's plug-ins at the bottom. **Tab** swaps the arrangement for the [Launch view](launch.md), and **Shift+Tab** shows the mixer.
 
 ![Lathe's window with the Night Drive demo song: the transport, six tracks with their clips, and the Vocal track's plug-ins and EQ at the bottom.](https://getlathe.app/img/docs/docs-window.jpg)
 
@@ -17,7 +17,8 @@ From left to right:
 - **Follow** (**F**) keeps the playhead in view while the song plays. Turn it off to scroll anywhere while it plays.
 - The **position**, in bar, beat and sixteenth, and the time in minutes and seconds.
 - **Comments** opens the song's comments (see [Lathe Cloud](lathe-cloud.md#comments-and-conversations)).
-- **Arrange** and **Mix** switch between the song and the mixer (**Tab**).
+- **Arrange**, **Launch** and **Mix** choose what fills the middle of the window: the arrangement, the grid of clips to launch, or the mixer. **Tab** swaps the first two; **Shift+Tab** shows the mixer.
+- **Back to Arrangement** appears while tracks play clips from the Launch view. Click it to hear the arrangement again.
 - **CPU** is how much of each audio block's time Lathe needs: see [Performance](performance.md#the-cpu-meter).
 - The **audio interface**, its sample rate and buffer size. Click it to change them.
 
@@ -39,6 +40,12 @@ The **Key** strip under the bar numbers shows the song's key, bar by bar. Click 
 
 Speech bubbles on a lane are comments about that moment in the song. Click one to open the conversation.
 
+## The Launch view
+
+![The Launch view: a column of clips per track, with scenes on the right.](https://getlathe.app/img/docs/docs-launch.jpg)
+
+**Tab** (or **Launch** in the transport) shows a grid of clips to start with a click, in time with the song. See [The Launch view](launch.md).
+
 ## The device panel
 
 ![The device panel for one track: Add plug-in and Browse on the left, then each plug-in and the channel EQ in the order the sound goes through them.](https://getlathe.app/img/docs/docs-devices.jpg)
@@ -49,7 +56,7 @@ Below the song, the selected track's plug-ins and its channel EQ, in signal orde
 
 ![The mixer: a strip for each track, the returns, and the master.](https://getlathe.app/img/mixer.jpg)
 
-**Tab** (or **Mix** in the transport) shows the mixer: a strip per track, then the returns, group buses and the master. Each strip has its EQ curve, sends, pan, fader and meter, and where its sound goes. See [Mixing](mixing.md).
+**Shift+Tab** (or **Mix** in the transport) shows the mixer: a strip per track, then the returns, group buses and the master. Each strip has its EQ curve, sends, pan, fader and meter, and where its sound goes. See [Mixing](mixing.md).
 
 ## The piano roll
 

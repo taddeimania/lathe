@@ -32,7 +32,7 @@ namespace menu
         newProject = 1, open, save, saveAs, saveTemplate, importAudio, exportAudio, showFolder, quit, openWelcome, importMidi, exportMidi, importFolder,
         undo = 100, redo, undoHistory, compareMixes, deleteClip, duplicate, split, cutClips, copyClips, pasteClips, joinClips, selectAllClips,
         addAudio = 200, addMidi, addReturn, deleteTrack, groupTracks, ungroupTracks,
-        toggleView = 300, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong,
+        showArrangement = 300, showSession, showMixer, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong,
         settings = 400, scan, metronome, browser, checkUpdates, autoUpdates, assistant,
         guide = 500, contactLathe, reportProblem, gettingStartedItem,
         templateBase = 1000, deleteTemplateBase = 1500, restoreTemplates = 1999, recentBase = 2000
@@ -236,6 +236,8 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
       ctx { edit, engine, host, pool, s, {}, {}, {}, {}, {}, {} },
       transport (ctx),
       arrangement (ctx),
+      session (ctx),
+      launchPanel (ctx),
       mixer (ctx),
       devices (ctx),
       pianoRoll (ctx),
@@ -250,6 +252,8 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
         if (browserWindow != nullptr && browserWindow->isVisible())
             browserWindow->getBrowser().refreshSoon();
         arrangement.repaint();
+        session.repaint();
+        launchPanel.refresh();
         mixer.repaint();
         for (auto* c : mixer.getChildren())
             c->repaint();
@@ -311,7 +315,7 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     };
     pianoRoll.onViewChange = [this, switchView] (NoteView v)        { switchView (pianoRoll.getTrackId(), pianoRoll.getClipId(), v); };
     drumSequencer.onViewChange = [this, switchView] (NoteView v)    { switchView (drumSequencer.getTrackId(), drumSequencer.getClipId(), v); };
-    transport.onViewChange = [this] (bool m) { setMixerShown (m); };
+    transport.onViewChange = [this] (MainView v) { showView (v); };
     transport.onOpenSettings = [this] { showSettingsDialog (ctx); };
 
     engine.onStatus = [this] (const String& m) { setStatus (m); };
@@ -362,6 +366,8 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
 
     addAndMakeVisible (transport);
     addAndMakeVisible (arrangement);
+    addChildComponent (session);
+    addChildComponent (launchPanel);
     addChildComponent (mixer);
     addAndMakeVisible (devices);
     addChildComponent (pianoRoll);
@@ -433,8 +439,7 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     ctx.notes = notes.get();
     notes->reveal = [this] (int trackId, double beat)
     {
-        if (mixerShown)
-            setMixerShown (false);
+        showView (MainView::arrange);
         arrangement.reveal (trackId, beat);
     };
     notes->addChangeListener (this);
@@ -1535,7 +1540,9 @@ void MainComponent::refreshAll()
 {
     transport.refresh();
     arrangement.refresh();
+    session.refresh();
     mixer.refresh();
+    launchPanel.refresh();
     devices.setTrack (edit.findTrack (ctx.selection.trackId));
     devices.refresh();
     if (pianoRollShown)
@@ -1544,7 +1551,7 @@ void MainComponent::refreshAll()
         // away): open the clip in the other one.
         const int shownTrack = drumsShown ? drumSequencer.getTrackId() : pianoRoll.getTrackId();
         const int shownClip = drumsShown ? drumSequencer.getClipId() : pianoRoll.getClipId();
-        if (auto t = edit.findTrack (shownTrack); t != nullptr && t->findClip (shownClip) != nullptr
+        if (auto t = edit.findTrack (shownTrack); t != nullptr && t->findAnyClip (shownClip) != nullptr
                                                    && (t->effectiveNoteView() == NoteView::drums) != drumsShown)
             openNoteEditor (shownTrack, shownClip, t->effectiveNoteView());
         if (drumsShown ? drumSequencer.hasClip() : pianoRoll.hasClip())
@@ -1573,8 +1580,15 @@ void MainComponent::setStatus (const String& message)
 void MainComponent::timerCallback()
 {
     transport.refresh();
-    if (mixerShown) mixer.tick();
-    else            arrangement.tick();
+    if (mixerShown)        mixer.tick();
+    else if (sessionShown) session.tick();
+    else                   arrangement.tick();
+
+    // Clips held over Arrange or Session for a moment: that view opens, to drop them on.
+    if (const auto over = transport.getDragOverView(); ! over.has_value())
+        dragHover = 0;
+    else if (++dragHover == 10)
+        showView (*over);
     if (pianoRollShown)
     {
         if (drumsShown) drumSequencer.tick();
@@ -1619,14 +1633,30 @@ void MainComponent::timerCallback()
 
 void MainComponent::setMixerShown (bool m)
 {
-    mixerShown = m;
-    transport.setMixerShown (m);
-    arrangement.setVisible (! m);
-    mixer.setVisible (m);
-    if (m)
-        mixer.refresh();
-    else
-        arrangement.refresh();
+    showView (m ? MainView::mixer : sessionShown ? MainView::session : MainView::arrange);
+}
+
+void MainComponent::showView (MainView v)
+{
+    mixerShown = v == MainView::mixer;
+    if (! mixerShown)
+        sessionShown = v == MainView::session;
+    transport.setView (v);
+    arrangement.setVisible (v == MainView::arrange);
+    session.setVisible (v == MainView::session);
+    mixer.setVisible (mixerShown);
+    if (v == MainView::mixer)        mixer.refresh();
+    else if (v == MainView::session) session.refresh();
+    else                             arrangement.refresh();
+    resized();   // the Launch panel comes and goes with the Launch view
+    menuItemsChanged();
+}
+
+void MainComponent::dragOperationEnded (const DragAndDropTarget::SourceDetails&)
+{
+    ctx.clipDrag = nullptr;   // dropped nowhere, or let go of with Escape
+    session.repaint();
+    arrangement.repaint();
 }
 
 void MainComponent::showDetail (bool roll)
@@ -1672,7 +1702,9 @@ void MainComponent::showPadInSequencer (devices::DrumSampler& d, int pad)
     const Clip* clip = nullptr;
     auto midi = [] (const Clip* c) { return c != nullptr && c->kind == ClipKind::midi ? c : nullptr; };
     if (pianoRollShown && (drumsShown ? drumSequencer.getTrackId() : pianoRoll.getTrackId()) == track->id)
-        clip = midi (track->findClip (drumsShown ? drumSequencer.getClipId() : pianoRoll.getClipId()));
+        clip = midi (track->findAnyClip (drumsShown ? drumSequencer.getClipId() : pianoRoll.getClipId()));
+    if (clip == nullptr && sessionShown && ctx.selection.slot.trackId == track->id)
+        clip = midi (edit.slotClip (*track, ctx.selection.slot.row));
     if (clip == nullptr && ctx.selection.clipTrackId == track->id)
         clip = midi (track->findClip (ctx.selection.clipId));
     for (auto& c : track->clips)
@@ -1846,6 +1878,10 @@ void MainComponent::resized()
     if (detailShown)
     {
         auto detail = r.removeFromBottom (jmin (detailHeight, jmax (90, r.getHeight() - 200)));
+        const bool launching = sessionShown && ! mixerShown;
+        launchPanel.setVisible (launching);
+        if (launching)
+            launchPanel.setBounds (detail.removeFromLeft (LaunchPanel::width));
         devices.setBounds (detail);
         pianoRoll.setBounds (detail);
         drumSequencer.setBounds (detail);
@@ -1853,6 +1889,7 @@ void MainComponent::resized()
     }
     else
     {
+        launchPanel.setVisible (false);
         devices.setBounds ({});
         pianoRoll.setBounds ({});
         drumSequencer.setBounds ({});
@@ -1860,6 +1897,7 @@ void MainComponent::resized()
     }
 
     arrangement.setBounds (r);
+    session.setBounds (r);
     mixer.setBounds (r);
     songArea = r;
     placeGettingStarted();
@@ -2016,6 +2054,21 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
             item (menu::selectAllClips, "Select All Notes", cmd + "A", true);
             return m;
         }
+        if (sessionShown)
+        {
+            // The Launch view: the same commands act on its slots.
+            const int n = session.numSelectedClips();
+            const String c = n > 1 ? "Launch Clips" : "Launch Clip";
+            item (menu::cutClips, "Cut " + c, cmd + "X", n > 0);
+            item (menu::copyClips, "Copy " + c, cmd + "C", n > 0);
+            item (menu::pasteClips, "Paste into Slot", cmd + "V", session.canPaste());
+            item (menu::duplicate, "Duplicate " + c, cmd + "D", n > 0);
+            m.addSeparator();
+            item (menu::deleteClip, "Delete " + c, "Delete", n > 0);
+            m.addSeparator();
+            item (menu::selectAllClips, "Select All Launch Clips", cmd + "A", true);
+            return m;
+        }
         const int numClips = arrangement.numSelectedClips();
         const bool hasClip = numClips > 0;
         const String clips = numClips > 1 ? "Clips" : "Clip";
@@ -2049,7 +2102,10 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
     }
     else if (index == 3)
     {
-        item (menu::toggleView, mixerShown ? "Show Arrangement" : "Show Mixer", "Tab");
+        item (menu::showArrangement, "Arrangement", sessionShown || mixerShown ? "Tab" : "", true, ! mixerShown && ! sessionShown);
+        item (menu::showSession, "Launch", sessionShown || mixerShown ? "" : "Tab", true, ! mixerShown && sessionShown);
+        item (menu::showMixer, "Mixer", "Shift+Tab", true, mixerShown);
+        m.addSeparator();
         item (menu::toggleDetail, "Show Bottom Panel", {}, true, detailShown);
         item (menu::followPlayhead, "Follow Playhead", "F", true, ctx.followPlayhead);
         item (menu::keyLane, "Key Lane", {}, true, arrangement.isKeyLaneShown());
@@ -2201,14 +2257,14 @@ void MainComponent::menuItemSelected (int id, int)
                                      },
                                      [this] (const String& st) { setStatus (st); });
             break;
-        case menu::deleteClip:    if (onNotes) pianoRoll.deleteNotes();    else arrangement.deleteSelectedClip(); break;
-        case menu::duplicate:     if (onNotes) pianoRoll.duplicateNotes(); else arrangement.duplicateSelectedClip(); break;
-        case menu::split:         if (onNotes) pianoRoll.splitNotes();     else arrangement.splitSelectedClip(); break;
-        case menu::cutClips:      if (onNotes) pianoRoll.cutNotes();       else arrangement.cutSelectedClips(); break;
-        case menu::copyClips:     if (onNotes) pianoRoll.copyNotes();      else arrangement.copySelectedClips(); break;
-        case menu::pasteClips:    if (onNotes) pianoRoll.pasteNotes();     else arrangement.pasteClips(); break;
-        case menu::joinClips:     if (onNotes) pianoRoll.glueNotes();      else arrangement.joinSelectedClips(); break;
-        case menu::selectAllClips: if (onNotes) pianoRoll.selectAllNotes(); else arrangement.selectAllClips(); break;
+        case menu::deleteClip:    if (onNotes) pianoRoll.deleteNotes();    else if (sessionShown) session.deleteSelected(); else arrangement.deleteSelectedClip(); break;
+        case menu::duplicate:     if (onNotes) pianoRoll.duplicateNotes(); else if (sessionShown) session.duplicateSelected(); else arrangement.duplicateSelectedClip(); break;
+        case menu::split:         if (onNotes) pianoRoll.splitNotes(); else if (sessionShown) break; else arrangement.splitSelectedClip(); break;
+        case menu::cutClips:      if (onNotes) pianoRoll.cutNotes();       else if (sessionShown) session.cutSelected(); else arrangement.cutSelectedClips(); break;
+        case menu::copyClips:     if (onNotes) pianoRoll.copyNotes();      else if (sessionShown) session.copySelected(); else arrangement.copySelectedClips(); break;
+        case menu::pasteClips:    if (onNotes) pianoRoll.pasteNotes();     else if (sessionShown) session.paste(); else arrangement.pasteClips(); break;
+        case menu::joinClips:     if (onNotes) pianoRoll.glueNotes(); else if (sessionShown) break; else arrangement.joinSelectedClips(); break;
+        case menu::selectAllClips: if (onNotes) pianoRoll.selectAllNotes(); else if (sessionShown) session.selectAll(); else arrangement.selectAllClips(); break;
 
         case menu::addAudio:      ctx.selectTrack (edit.addTrack (TrackKind::audio)->id); break;
         case menu::addMidi:       ctx.selectTrack (edit.addTrack (TrackKind::midi)->id); break;
@@ -2223,7 +2279,9 @@ void MainComponent::menuItemSelected (int id, int)
                 showTrackMenu (ctx, *this, t);
             break;
 
-        case menu::toggleView:    setMixerShown (! mixerShown); break;
+        case menu::showArrangement: showView (MainView::arrange); break;
+        case menu::showSession:   showView (MainView::session); break;
+        case menu::showMixer:     showView (MainView::mixer); break;
         case menu::toggleDetail:  detailShown = ! detailShown; resized(); menuItemsChanged(); break;
         case menu::followPlayhead: ctx.setFollowPlayhead (! ctx.followPlayhead); menuItemsChanged(); break;
         case menu::keyLane:       arrangement.setKeyLaneShown (! arrangement.isKeyLaneShown()); menuItemsChanged(); break;
@@ -2235,8 +2293,7 @@ void MainComponent::menuItemSelected (int id, int)
         case menu::addNote:
             if (auto t = edit.findTrack (ctx.selection.trackId); t != nullptr && t->holdsClips())
             {
-                if (mixerShown)
-                    setMixerShown (false);
+                showView (MainView::arrange);
                 arrangement.reveal (t->id, edit.insertMarker);
                 notes->showCompose (t->id, edit.insertMarker, arrangement.screenAreaFor (t->id, edit.insertMarker));
             }
@@ -2307,7 +2364,14 @@ bool MainComponent::keyPressed (const KeyPress& k)
     if (code == KeyPress::spaceKey && ! cmd && ! shift && ! mods.isAltDown())
         return globalkeys::handleSpace();   // where there's no app-wide hook (Linux); see GlobalKeys.h
     if (code == KeyPress::homeKey)             { edit.insertMarker = 0.0; engine.seekTo (0.0); edit.sendChangeMessage(); return true; }
-    if (code == KeyPress::tabKey && ! cmd)     { setMixerShown (! mixerShown); return true; }
+    if (code == KeyPress::tabKey && ! cmd)
+    {
+        // Tab: the arrangement or the session. Shift+Tab: the mixer, and back.
+        if (shift)           setMixerShown (! mixerShown);
+        else if (mixerShown) setMixerShown (false);
+        else                 showView (sessionShown ? MainView::arrange : MainView::session);
+        return true;
+    }
 
     if (cmd)
     {
@@ -2338,7 +2402,7 @@ bool MainComponent::keyPressed (const KeyPress& k)
     }
 
     if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey)
-        return arrangement.deleteSelectedClip();
+        return sessionShown ? session.deleteSelected() : arrangement.deleteSelectedClip();
 
     if (is ('r')) { transport.record(); return true; }
     if (is ('c')) { engine.metronomeOn = ! engine.metronomeOn.load(); settings.setValue ("metronome", engine.metronomeOn.load()); return true; }
@@ -3150,19 +3214,96 @@ void MainComponent::runDocShots (const File& outDir, const File& song, std::func
                 me.ctx.openClipEditor (beat->id, beatClip);
                 me.drumSequencer.focusPitch (42);
 
-                Timer::callAfterDelay (800, [self, run, shot, done]
+                Timer::callAfterDelay (800, [self, run, shot, done, beat]
                 {
                     if (self == nullptr) return;
                     auto& me = *self;
                     shot (me, "docs-drum-sequencer.jpg", me.drumSequencer.getBounds());
                     shot (me, "daw-drumsequencer.jpg");
                     me.showDetail (false);
-                    me.detailShown = false;
                     me.detailHeight = 190;
-                    me.edit.clearUndo();
-                    me.edit.dirty = false;
-                    me.resized();
-                    done (run->ok, run->written);
+
+                    // The Launch view: the song's own parts in four-bar pieces, a scene playing and
+                    // two clips waiting for the next bar.
+                    {
+                        auto& e = me.edit;
+                        e.ensureScenes();
+                        const double piece = 4.0 * e.beatsPerBar();
+                        const char* const names[] { "Intro", "Verse", "Chorus", "Break", "Outro" };
+                        for (int row = 0; row < 5; ++row)
+                        {
+                            e.scenes[(size_t) row].name = names[row];
+                            for (auto& t : e.tracks)
+                                for (auto& c : t->clips)
+                                {
+                                    const double from = row * piece;
+                                    if (from < c.start - 1.0e-6 || from >= c.end() - 1.0e-6)
+                                        continue;
+                                    Clip s = c;
+                                    s.name = t->name + " " + String (row + 1);
+                                    s.length = jmin (piece, c.end() - from);
+                                    if (c.kind == ClipKind::audio)
+                                    {
+                                        if (auto src = me.pool.get (c.file))
+                                            s.sourceOffset += (int64) ((from - c.start) * e.clipSamplesPerBeat (c, src->sampleRate));
+                                    }
+                                    else
+                                    {
+                                        s.notes.clear();
+                                        for (auto n : c.notes)
+                                            if ((n.start -= from - c.start) >= -1.0e-6 && n.start < s.length)
+                                                s.notes.push_back (n);
+                                    }
+                                    e.setSlotClip (*t, row, s);
+                                    break;
+                                }
+                        }
+                        if (auto* c = e.slotClip (*beat, 0))
+                        {
+                            c->launch.actionA = FollowAction::next;
+                            c->launch.actionB = FollowAction::again;
+                            c->launch.chanceA = 25;
+                        }
+                        e.tracks.front()->arm = true;
+                        e.changed();
+                        e.needsRebuild = false;
+                        me.engine.rebuild();
+                        me.showView (MainView::session);
+                        me.engine.launchScene (0);
+                        // Nothing plays in a screenshot run: hand the engine its blocks here.
+                        AudioBuffer<float> out (8, 128);
+                        auto play = [&me, &out] (double seconds)
+                        {
+                            for (int i = 0; i < (int) (seconds * 48000.0 / 128.0); ++i)
+                                me.engine.audioDeviceIOCallbackWithContext (nullptr, 0, out.getArrayOfWritePointers(), 8, 128, {});
+                        };
+                        play (3.1);
+                        for (size_t i = 0; i < e.tracks.size(); ++i)
+                            if (i % 3 == 1 && e.slotClip (*e.tracks[i], 1) != nullptr)
+                                me.engine.launchSlot (e.tracks[i]->id, 1);
+                        play (0.05);
+                        me.session.refresh();
+                        me.session.reveal (beat->id, 0);
+                        me.openNoteEditor (beat->id, e.slotClip (*beat, 0) != nullptr ? e.slotClip (*beat, 0)->id : -1, NoteView::pianoRoll);
+                        me.session.tick();
+                    }
+
+                    Timer::callAfterDelay (440, [self, run, shot, done]
+                    {
+                        if (self == nullptr) return;
+                        auto& me = *self;
+                        shot (me, "docs-launch.jpg");
+                        shot (me, "docs-launch-settings.jpg", me.launchPanel.getBounds());
+                        me.engine.stop();
+                        me.engine.backToArrangement();
+                        me.showView (MainView::arrange);
+                        me.showDetail (false);
+                        me.detailShown = false;
+                        me.edit.clearUndo();
+                        me.edit.dirty = false;
+                        me.resized();
+                        done (run->ok, run->written);
+                    });
                 });
             });
         });

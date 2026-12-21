@@ -216,6 +216,7 @@ target_sources(Lathe PRIVATE
     Source/UI/GlobalKeys.cpp
     Source/UI/TransportBar.cpp
     Source/UI/Arrangement.cpp
+    Source/UI/LaunchView.cpp
     Source/UI/ClipTempoPitch.cpp
     Source/UI/AutomationLane.cpp
     Source/UI/Mixer.cpp

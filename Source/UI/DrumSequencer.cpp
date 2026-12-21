@@ -101,7 +101,7 @@ DrumSequencer::~DrumSequencer()
 Clip* DrumSequencer::getClip()
 {
     if (auto t = ctx.edit.findTrack (trackId))
-        return t->findClip (clipId);
+        return t->findAnyClip (clipId);
     return nullptr;
 }
 
@@ -248,7 +248,8 @@ void DrumSequencer::tick()
     auto* c = getClip();
     if (c == nullptr)
         return;
-    const float x = ctx.engine.isPlaying() ? beatToX (ctx.engine.getPlayheadBeats() - c->start) : -100.0f;
+    const auto at = playBeatIn (ctx, trackId, *c);
+    const float x = at.has_value() ? beatToX (*at) : -100.0f;
     if (std::abs (x - lastPlayheadX) >= 0.5f)
     {
         // The step under the playhead is lit too, so repaint its column as well as the line.
@@ -394,8 +395,9 @@ void DrumSequencer::paint (Graphics& g)
     const double perBar = ctx.edit.beatsPerBar();
     const bool sampler = drumSampler() != nullptr;
     const float endX = beatToX (c->length);
-    const bool playing = ctx.engine.isPlaying();
-    const double playBeat = ctx.engine.getPlayheadBeats() - c->start;
+    const auto playingAt = playBeatIn (ctx, trackId, *c);
+    const bool playing = playingAt.has_value();
+    const double playBeat = playingAt.value_or (0.0);
     const int playStep = playing && playBeat >= 0.0 && playBeat < c->length ? drumgrid::stepOf (playBeat, step) : -1;
 
     // ruler: bars and beats
@@ -835,6 +837,8 @@ void DrumSequencer::mouseDown (const MouseEvent& e)
 
     if (rulerArea().contains (p))
     {
+        if (auto t = getTrack(); t != nullptr && t->isSlotClip (clipId))
+            return;   // the start marker is in the song; a launch clip isn't
         mode = Mode::ruler;
         mouseDrag (e);
     }

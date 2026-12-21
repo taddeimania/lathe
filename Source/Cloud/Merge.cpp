@@ -311,7 +311,7 @@ public:
             return r;
 
         mergeSongSettings (*out);
-        // The Session view's scenes, one at a time by uid (a slot goes by its scene's uid too).
+        // The Launch view's scenes, one at a time by uid (a slot goes by its scene's uid too).
         mergeByKey (*out, "scenes", base["scenes"], yours["scenes"], theirs["scenes"],
                     [] (const var& sc) { return sc["uid"].toString(); },
                     [] (const var& sc) { return sc["name"].toString().isNotEmpty() ? "Scene \"" + sc["name"].toString() + "\"" : String ("A scene"); },
@@ -385,7 +385,7 @@ private:
             {
                 mergeByKey (out, k, b[k], y[k], t[k],
                             [] (const var& sl) { return sl["scene"].toString(); },
-                            [label] (const var& sl) { return label + ": session clip \"" + sl["clip"]["name"].toString() + "\""; },
+                            [label] (const var& sl) { return label + ": launch clip \"" + sl["clip"]["name"].toString() + "\""; },
                             locate);
                 continue;
             }

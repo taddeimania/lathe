@@ -7,6 +7,21 @@
 
 namespace lathe
 {
+std::optional<double> playBeatIn (AppContext& ctx, int trackId, const Clip& c)
+{
+    if (! ctx.engine.isPlaying())
+        return std::nullopt;
+    if (auto t = ctx.edit.findTrack (trackId); t != nullptr && t->isSlotClip (c.id))
+    {
+        const auto st = ctx.engine.getSessionStatus (trackId);
+        const auto* playing = ctx.edit.slotClip (*t, st.playing);
+        if (playing == nullptr || playing->id != c.id)
+            return std::nullopt;
+        return st.beats;
+    }
+    return ctx.engine.getPlayheadBeats() - c.start;
+}
+
 void styleToggle (TextButton& b, const String& text, Colour onColour, const String& tooltip)
 {
     b.setButtonText (text);

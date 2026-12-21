@@ -10,7 +10,7 @@ namespace
 Clip* findClip (AppContext& ctx, int trackId, int clipId)
 {
     auto t = ctx.edit.findTrack (trackId);
-    return t != nullptr ? t->findClip (clipId) : nullptr;
+    return t != nullptr ? t->findAnyClip (clipId) : nullptr;
 }
 
 String bpmText (double bpm)
@@ -343,7 +343,7 @@ bool toggleFollowSongTempo (AppContext& ctx, int trackId, int clipId)
 bool matchSongKey (AppContext& ctx, int trackId, int clipId)
 {
     auto t = ctx.edit.findTrack (trackId);
-    auto* c = t != nullptr ? t->findClip (clipId) : nullptr;
+    auto* c = t != nullptr ? t->findAnyClip (clipId) : nullptr;
     if (c == nullptr)
         return false;
     const auto move = ctx.edit.semitonesToSongKey (*t, *c);

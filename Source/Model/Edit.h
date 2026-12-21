@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../Common.h"
+#include <set>
+#include <tuple>
 #include "Automation.h"
 #include "ChannelEq.h"
 #include "Keys.h"
@@ -37,15 +39,15 @@ struct MidiEvent
 enum class ClipKind { audio, midi };
 
 //==============================================================================
-// The Session view (docs/session.md): a grid of clips to launch live. Columns are the tracks,
-// rows are scenes. A track's session clips (Track::slots) are separate from its arrangement
+// The Launch view (docs/launch.md): a grid of clips to launch live. Columns are the tracks,
+// rows are scenes. A track's launch clips (Track::slots) are separate from its arrangement
 // clips; while one plays, the track's arrangement clips are silent until Back to Arrangement.
 
 /** When a launch lands: on the song's setting (Edit::launchQuantize), or right away, or on the
     next 1/16, 1/8, 1/4, 1/2 note, or the next 1, 2, 4 or 8 bars (counted from the song's start). */
 enum class LaunchQuantize { song = -1, none = 0, sixteenth, eighth, quarter, half, bar, bars2, bars4, bars8 };
 
-/** What a session clip does when its "after" time is up (always on its own track). */
+/** What a launch clip does when its "after" time is up (always on its own track). */
 enum class FollowAction
 {
     none,       // keep playing (looping, or stop at its end if it doesn't loop)
@@ -58,7 +60,7 @@ enum class FollowAction
     clip        // the slot in row `target` (1-based); the track stops if that slot is empty
 };
 
-/** How a session clip launches and what it does next. Arrangement clips carry it too (unused),
+/** How a launch clip launches and what it does next. Arrangement clips carry it too (unused),
     so a clip dragged between the views keeps it. Saved only when it differs from the default. */
 struct ClipLaunch
 {
@@ -181,7 +183,7 @@ struct Clip
         when the lane is edited. */
     std::map<int, double> laneLoops;
 
-    /** Session view: how it launches (ClipLaunch). Arrangement clips keep it but don't use it. */
+    /** Launch view: how it launches (ClipLaunch). Arrangement clips keep it but don't use it. */
     ClipLaunch launch;
 
     double end() const noexcept { return start + length; }
@@ -361,7 +363,7 @@ struct Track
     std::vector<std::shared_ptr<Send>> sends;
     std::vector<std::shared_ptr<PluginSlot>> plugins;
     std::vector<Clip> clips;
-    /** Session view: the track's session clips, by scene tag (Scene::uid); a missing entry is an
+    /** Launch view: the track's launch clips, by scene tag (Scene::uid); a missing entry is an
         empty slot. Separate from `clips`; a slot clip's `start` is unused (always 0). Audio and
         MIDI tracks only. */
     std::map<String, Clip> slots;
@@ -402,6 +404,11 @@ struct Track
 
     std::shared_ptr<Send> getSend (int busId, bool create);
     Clip* findClip (int clipId);
+    /** The same, but a launch clip (in `slots`) counts too: for the note editors and the Tempo
+        and Pitch panel, which edit either kind. Clip ids are never shared between the two. */
+    Clip* findAnyClip (int clipId);
+    /** Is this one of the track's launch clips? */
+    bool isSlotClip (int clipId) const;
     int indexOfClip (int clipId) const;
 
     /** Which editor the track's MIDI clips open in (the choice, else what suits the instrument).
@@ -454,7 +461,7 @@ public:
     std::vector<std::shared_ptr<CueMix>> cues;      // monitor mixes
     std::atomic<bool> clickInMain { true };         // metronome in the main outputs
 
-    // --- the Session view (docs/session.md)
+    // --- the Launch view (docs/launch.md)
     /** The rows of the session grid, in order. Empty in a song that has never used the session
         (ensureScenes makes the first 8), so such a song saves as it always did. */
     std::vector<Scene> scenes;
@@ -484,7 +491,7 @@ public:
     int duplicateScene (int row);
     /** "Chorus", or "Scene 3" for a scene with no name. */
     String sceneName (int row) const;
-    /** Does any track have a session clip? */
+    /** Does any track have a launch clip? */
     bool hasSessionClips() const;
     /** Is there anything of the session to save (clips, named or added scenes, the quantize)? */
     bool hasSession() const;
@@ -494,6 +501,42 @@ public:
     /** Copies a slot's clip onto the arrangement at `beat`, clearing what's under it there.
         Returns the new clip's id, or -1. Call changed() after. */
     int copySlotToArrangement (Track&, int row, double beat);
+
+    /** Clips being moved, copied or pasted between slots, or between the two views: each with how
+        many tracks and rows it is from the block's top left. */
+    struct SessionItem
+    {
+        Clip clip;
+        int trackOffset = 0, rowOffset = 0;
+        TrackKind kind = TrackKind::audio;
+    };
+    struct SlotRef
+    {
+        int trackId = -1, row = -1;
+        bool operator< (const SlotRef& o) const noexcept    { return std::tie (trackId, row) < std::tie (o.trackId, o.row); }
+        bool operator== (const SlotRef& o) const noexcept   { return trackId == o.trackId && row == o.row; }
+    };
+    /** Copies of the clips in these slots (empty ones left out). topTrack and topRow: where the
+        block's top left is (an index into tracks, a row). */
+    std::vector<SessionItem> slotItems (const std::set<SlotRef>&, int& topTrack, int& topRow) const;
+    /** Arrangement clips as a block for the session: a track's clips go down its rows, in time order. */
+    std::vector<SessionItem> arrangementItems (const std::set<std::pair<int, int>>& trackAndClipIds, int& topTrack) const;
+    /** Would every clip land on a track of its own kind, in a row there can be? */
+    bool fitsInSlots (const std::vector<SessionItem>&, int topTrack, int topRow) const;
+    /** Puts copies in slots, replacing what's there and adding scenes below if it runs past the
+        last one. All of them or (when they don't fit) none. Returns the slots filled. Call
+        changed() after. */
+    std::set<SlotRef> placeInSlots (const std::vector<SessionItem>&, int topTrack, int topRow);
+    /** Moves the clips in these slots by whole tracks and rows; they keep their ids, so an open
+        editor stays on its clip. Returns where they went (empty: they don't fit). */
+    std::set<SlotRef> moveSlots (const std::set<SlotRef>&, int tracksBy, int rowsBy);
+    /** Copies the clips into the first free rows under them. Returns the copies' slots. */
+    std::set<SlotRef> duplicateSlots (const std::set<SlotRef>&);
+    /** Puts copies on the arrangement from `beat`: a track's clips one after another in row order.
+        Clears what they land on. Returns (track id, clip id) of each; empty when they don't fit. */
+    std::set<std::pair<int, int>> placeOnArrangement (const std::vector<SessionItem>&, int topTrack, double beat);
+    /** An empty one-bar MIDI clip in a slot, named after the track. Its id, or -1. */
+    int newSlotClip (Track&, int row);
 
     // --- where the project lives
     File projectFile;   // empty until saved
@@ -679,7 +722,7 @@ public:
     /** ...and one with a Keys Sampler (older Lathes don't have it, so they'd save it without its
         sample and play nothing). */
     static constexpr const char* kKeysSamplerAppVersion = "0.23.0";
-    /** ...and one with a session (scenes or session clips): older Lathes keep them (unknown
+    /** ...and one with a session (scenes or launch clips): older Lathes keep them (unknown
         properties are written back) but can't play them, and wouldn't share their audio. */
     static constexpr const char* kSessionAppVersion = "0.24.0";
 
@@ -711,7 +754,7 @@ public:
     NamedValueSet extras;
 
     // --- undo
-    // Covers tracks, returns, groups, cue mixes, routing, sends, automation lanes, session clips, scenes and
+    // Covers tracks, returns, groups, cue mixes, routing, sends, automation lanes, launch clips, scenes and
     // the launch quantize (launching and stopping aren't steps), plug-ins (added, removed,
     // moved, bypassed), names, colours, tempo, time signature, key changes, clips and notes, and the mix
     // controls: faders, pans, send levels and the channel EQ (a drag is one step). Not
@@ -768,7 +811,7 @@ public:
     // (PluginFactory, which makes plug-in slots from saved state, is declared with the tracks above.)
 
     /** Serialises the project. Templates leave out arrangement clips and the playhead (they keep
-        session clips and scenes). */
+        launch clips and scenes). */
     var toVar (bool asTemplate) const;
     /** Loads from a parsed project file. baseDir resolves relative audio paths. */
     Result loadFrom (const var& data, const File& baseDir, const PluginFactory& makePlugin);

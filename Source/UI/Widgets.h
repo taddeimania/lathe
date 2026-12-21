@@ -9,6 +9,17 @@ namespace lathe
 class NotesController;
 class Compare;
 
+/** Clips being dragged with the mouse from the Launch view or the arrangement, to either one. */
+struct ClipDrag
+{
+    static constexpr const char* description = "lathe clips";
+    std::vector<Edit::SessionItem> items;
+    bool fromSession = false;
+    std::set<Edit::SlotRef> slots;      // fromSession: where they are now
+    int topTrack = 0, topRow = 0;       //   and the block's top left
+    int grabTrack = 0, grabRow = 0;     // the grabbed clip's place in the block
+};
+
 /** Everything a view needs to reach. Owned by MainComponent. */
 struct AppContext
 {
@@ -24,7 +35,10 @@ struct AppContext
         std::set<int> trackIds;         // all selected tracks (Cmd/Ctrl- and Shift-click add more)
         int clipTrackId = -1, clipId = -1;     // the clip clicked last (menus, piano roll)
         std::set<std::pair<int, int>> clips;   // every selected clip as (trackId, clipId), including that one
+        std::set<Edit::SlotRef> slots;         // the Launch view's selected slots (empty ones too),
+        Edit::SlotRef slot;                    // and the one clicked last
     } selection;
+    std::shared_ptr<ClipDrag> clipDrag;        // while clips are dragged between slots or views
 
     std::function<void()> selectionChanged;
     std::function<void (int trackId, int clipId)> openClipEditor;
@@ -143,6 +157,18 @@ struct AppContext
                 return true;
         return false;
     }
+    /** Selects slots in the Launch view; `focus` is the one clicked. */
+    void selectSlots (std::set<Edit::SlotRef> slots, Edit::SlotRef focus)
+    {
+        selection.slots = std::move (slots);
+        selection.slot = focus;
+        if (focus.trackId >= 0)
+        {
+            selection.trackId = focus.trackId;
+            selection.trackIds = { focus.trackId };
+        }
+        if (selectionChanged) selectionChanged();
+    }
     void clearClipSelection()
     {
         selection.clipTrackId = selection.clipId = -1;
@@ -150,6 +176,11 @@ struct AppContext
         if (selectionChanged) selectionChanged();
     }
 };
+
+/** Where playback is in a clip, in beats from its start, or nothing when it isn't playing. An
+    arrangement clip follows the playhead (it can be before the clip or past its end); a session
+    clip follows its own pass, and only while its slot is the one playing. */
+std::optional<double> playBeatIn (AppContext&, int trackId, const Clip&);
 
 //==============================================================================
 /** Arm / solo / mute style toggle: lit with a colour when on. */

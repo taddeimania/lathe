@@ -114,7 +114,7 @@ PianoRoll::~PianoRoll()
 Clip* PianoRoll::getClip()
 {
     if (auto t = ctx.edit.findTrack (trackId))
-        return t->findClip (clipId);
+        return t->findAnyClip (clipId);
     return nullptr;
 }
 
@@ -213,7 +213,8 @@ void PianoRoll::tick()
     if (c == nullptr)
         return;
 
-    const float x = ctx.engine.isPlaying() ? beatToX (ctx.engine.getPlayheadBeats() - c->start) : -100.0f;
+    const auto at = playBeatIn (ctx, trackId, *c);
+    const float x = at.has_value() ? beatToX (*at) : -100.0f;
     if (std::abs (x - lastPlayheadX) >= 0.5f)
     {
         repaint (roundToInt (lastPlayheadX) - 2, toolbarHeight, 5, getHeight());
@@ -347,9 +348,18 @@ float PianoRoll::velocityAtY (int y) const
     return jlimit (0.02f, 1.0f, (float) (vel.getBottom() - y) / (float) (vel.getHeight() - 6));
 }
 
+bool PianoRoll::inSession() const
+{
+    auto t = ctx.edit.findTrack (trackId);
+    return t != nullptr && t->isSlotClip (clipId);
+}
+
 double PianoRoll::startMarkerBeat() const
 {
+    // The start marker is in the song; a launch clip isn't, so it's nowhere in one.
     auto* c = getClip();
+    if (inSession())
+        return -1.0e6;
     return c != nullptr ? ctx.edit.insertMarker - c->start : 0.0;
 }
 
@@ -600,10 +610,10 @@ void PianoRoll::paint (Graphics& g)
             g.drawRect (marquee);
         }
 
-        if (ctx.engine.isPlaying())
+        if (const auto at = playBeatIn (ctx, trackId, *c))
         {
             g.setColour (theme::accent);
-            g.fillRect (Rectangle<float> (beatToX (ctx.engine.getPlayheadBeats() - c->start) - 0.5f, (float) area.getY(), 1.5f, (float) area.getHeight()));
+            g.fillRect (Rectangle<float> (beatToX (*at) - 0.5f, (float) area.getY(), 1.5f, (float) area.getHeight()));
         }
     }
 
@@ -703,7 +713,7 @@ void PianoRoll::mouseMove (const MouseEvent& e)
         }
         else
         {
-            showInfo ("Click to move the start marker to " + positionName (snap (xToBeat ((float) p.x), false)));
+            showInfo (inSession() ? positionName (xToBeat ((float) p.x)) : "Click to move the start marker to " + positionName (snap (xToBeat ((float) p.x), false)));
         }
     }
     else if (velocityArea().contains (p))
@@ -754,7 +764,7 @@ void PianoRoll::mouseDown (const MouseEvent& e)
 
     if (rulerArea().contains (p))
     {
-        mode = std::abs ((float) p.x - beatToX (c->length)) <= 5.0f ? Mode::clipEnd : Mode::marker;
+        mode = std::abs ((float) p.x - beatToX (c->length)) <= 5.0f ? Mode::clipEnd : inSession() ? Mode::none : Mode::marker;
         mouseDrag (e);
         return;
     }
@@ -910,7 +920,7 @@ void PianoRoll::mouseDrag (const MouseEvent& e)
     {
         // As long as there's room before the track's next clip.
         double maxLength = 100000.0;
-        if (auto t = ctx.edit.findTrack (trackId))
+        if (auto t = ctx.edit.findTrack (trackId); t != nullptr && ! inSession())
             for (auto& other : t->clips)
                 if (other.id != c->id && other.start >= c->start + 1.0e-9)
                     maxLength = jmin (maxLength, other.start - c->start);
@@ -1241,7 +1251,8 @@ void PianoRoll::pasteNotes()
     auto trial = c->notes;
     if (noteedit::paste (trial, clipboard(), at, c->length).empty())
     {
-        ctx.showStatus ("Nothing to paste there: it's past the clip's end. Click the ruler to move the start marker.");
+        ctx.showStatus ("Nothing to paste there: it's past the clip's end."
+                        + String (inSession() ? "" : " Click the ruler to move the start marker."));
         return;
     }
 
@@ -1253,7 +1264,7 @@ void PianoRoll::pasteNotes()
                     + (left > 0 ? " (" + String (left) + " past the clip's end left out)" : String()) + ".");
 
     // Move the marker on past them, so pasting again adds the next copy.
-    if (! ctx.engine.isPlaying())
+    if (! ctx.engine.isPlaying() && ! inSession())
     {
         double length = 0.0;
         for (auto& n : clipboard())

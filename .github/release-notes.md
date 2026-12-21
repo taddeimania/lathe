@@ -3,6 +3,22 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.24.0
+
+- **The Launch view.** A grid of clips you start with a click, in time with the song: a column per track, a
+  row per scene. Launch one clip, or a whole row. Try parts against each other, or play a song live.
+- **Next to the arrangement, not instead of it.** A track you launch a clip on plays that until you click
+  **Back to Arrangement**; the others carry on with the song. Drag clips between the two.
+- **Record loops.** Arm a track and click a slot's red circle: recording starts on the bar, and when you
+  stop, the take loops straight away.
+- **What plays next.** Each clip can move on by itself: after so many bars, play the next one, or this one
+  again, with a chance for each. A sentence says what it will do. The guide has recipes: a fill every fourth
+  bar, a shuffle between variations.
+- **Tab now swaps the arrangement and the Launch view.** The mixer is **Shift+Tab**.
+- **The assistant can use it too:** `launch_view` writes and moves clips, sets what they do, and launches
+  them. Only you can record.
+- Songs with launch clips need Lathe 0.24.0 to push to Lathe Cloud (older Lathes don't have them).
+
 ## New in 0.23.0
 
 - **Keys Sampler.** A new instrument that plays one sample across the keyboard: a piano note, a choir "ah",

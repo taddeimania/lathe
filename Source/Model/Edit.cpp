@@ -134,6 +134,24 @@ Clip* Track::findClip (int clipId)
     return nullptr;
 }
 
+Clip* Track::findAnyClip (int clipId)
+{
+    if (auto* c = findClip (clipId))
+        return c;
+    for (auto& s : slots)
+        if (s.second.id == clipId)
+            return &s.second;
+    return nullptr;
+}
+
+bool Track::isSlotClip (int clipId) const
+{
+    for (auto& s : slots)
+        if (s.second.id == clipId)
+            return true;
+    return false;
+}
+
 int Track::indexOfClip (int clipId) const
 {
     for (size_t i = 0; i < clips.size(); ++i)
@@ -911,7 +929,7 @@ struct TrackState
     int eqPosition = -1;
     std::vector<KeyChange> keys;
     std::vector<Clip> clips;
-    std::map<String, Clip> slots;   // session clips
+    std::map<String, Clip> slots;   // launch clips
     std::vector<AutoLane> automation;
     // The mix controls: fader, pan, send levels (parallel to sends) and the channel EQ.
     float volumeDb = 0.0f, pan = 0.0f;
@@ -1144,6 +1162,24 @@ static bool sameTrack (const TrackState& a, const TrackState& b)
         && sameEq (a.eq, b.eq);
 }
 
+/** The 8 empty scenes a song starts with are made when they're first needed (ensureScenes), which
+    isn't a change to the song: none at all and those 8 count as the same. */
+static bool sameScenes (const std::vector<Scene>& a, const std::vector<Scene>& b)
+{
+    auto untouched = [] (const std::vector<Scene>& list)
+    {
+        if (list.empty())
+            return true;
+        if ((int) list.size() != Edit::kDefaultScenes)
+            return false;
+        for (auto& s : list)
+            if (s.name.isNotEmpty() || s.extras.size() > 0)
+                return false;
+        return true;
+    };
+    return a == b || ((a.empty() || b.empty()) && untouched (a) && untouched (b));
+}
+
 static bool sameTracks (const std::vector<TrackState>& a, const std::vector<TrackState>& b)
 {
     if (a.size() != b.size())
@@ -1159,7 +1195,7 @@ static bool sameSnapshot (const EditSnapshot& a, const EditSnapshot& b)
     if (! exactlyEqual (a.tempo, b.tempo) || a.timeSigNum != b.timeSigNum || a.timeSigDen != b.timeSigDen
         || a.keys != b.keys || ! sameTracks (a.tracks, b.tracks) || ! sameTracks (a.buses, b.buses) || ! sameTrack (a.master, b.master)
         || a.groups.size() != b.groups.size() || a.cues.size() != b.cues.size()
-        || a.scenes != b.scenes || a.launchQuantize != b.launchQuantize)
+        || ! sameScenes (a.scenes, b.scenes) || a.launchQuantize != b.launchQuantize)
         return false;
     for (size_t i = 0; i < a.groups.size(); ++i)
         if (a.groups[i].group != b.groups[i].group || a.groups[i].name != b.groups[i].name
@@ -1367,7 +1403,7 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
         }
         if (! sameSlots (x.slots, y.slots))
         {
-            // "Session clip in "Chorus" on "Bass"": the scene by its name, or its row.
+            // "Launch clip in "Chorus" on "Bass"": the scene by its name, or its row.
             StringArray where;
             auto sceneWords = [&b] (const String& uid)
             {
@@ -1384,7 +1420,7 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
                     if (it == other->end() || ! sameClips ({ c }, { it->second }))
                         where.addIfNotAlreadyThere (sceneWords (uid));
                 }
-            out.add ((where.size() == 1 ? "Session clip in " + where[0] : String ("Session clips")) + " on " + q (name));
+            out.add ((where.size() == 1 ? "Launch clip in " + where[0] : String ("Launch clips")) + " on " + q (name));
         }
     };
 
@@ -1424,7 +1460,7 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
         out.add ("Cue mixes");
     if (a.launchQuantize != b.launchQuantize)
         out.add ("Launch quantize " + session::quantizeName (b.launchQuantize));
-    if (a.scenes != b.scenes)
+    if (! sameScenes (a.scenes, b.scenes))
     {
         std::vector<String> ua, ub;
         for (auto& sc : a.scenes) ua.push_back (sc.uid);
@@ -1753,7 +1789,7 @@ var Edit::clipToVar (const Clip& c) const
             o->setProperty ("events", events);
     }
 
-    // Session view launch settings, only what differs from the default.
+    // Launch view launch settings, only what differs from the default.
     if (! c.launch.isDefault())
     {
         const auto& l = c.launch;
@@ -1986,7 +2022,7 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
         o->setProperty ("clips", clips);
     }
 
-    // Session clips, by scene tag, only when there are any (templates keep them: they're part
+    // Launch clips, by scene tag, only when there are any (templates keep them: they're part
     // of the song, like its tracks).
     if (t.holdsClips() && ! t.slots.empty())
     {
@@ -2471,7 +2507,7 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
         if (g->busId >= 0 && findGroupBus (g->id) == nullptr)
             g->busId = -1;
 
-    // A session clip whose scene isn't in the list (a merge, a hand-edited file): its scene comes
+    // A launch clip whose scene isn't in the list (a merge, a hand-edited file): its scene comes
     // back at the end rather than the clip being lost.
     for (auto& t : tracks)
         for (auto& [uid, c] : t->slots)
@@ -2491,7 +2527,7 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
                 maxId = jmax (maxId, c.id);
         }
     lastId = maxId;
-    // Session clips' ids: an older Lathe (which keeps the slots but doesn't know them) can have
+    // Launch clips' ids: an older Lathe (which keeps the slots but doesn't know them) can have
     // given one's id to a new clip, so any repeat gets a new one.
     {
         std::set<int> used;

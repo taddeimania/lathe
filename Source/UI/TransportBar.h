@@ -5,7 +5,7 @@
 namespace lathe
 {
 /** Number you drag up/down to change, or double-click to type. */
-class DragNumber : public Component
+class DragNumber : public Component, public SettableTooltipClient
 {
 public:
     DragNumber (double minValue, double maxValue, int decimals, double dragStep);
@@ -47,7 +47,11 @@ private:
     Colour onColour;
 };
 
-class TransportBar : public Component
+/** What fills the middle of the window. */
+enum class MainView { arrange, session, mixer };
+
+class TransportBar : public Component,
+                     public DragAndDropTarget
 {
 public:
     explicit TransportBar (AppContext&);
@@ -58,13 +62,19 @@ public:
     void resized() override;
     void paint (Graphics&) override;
 
-    std::function<void (bool mixer)> onViewChange;
+    std::function<void (MainView)> onViewChange;
     std::function<void()> onOpenSettings;
     /** For Help > Getting Started's Show Me, which points at them. */
     Component& getPlayButton()      { return playButton; }
     Component& getRecordButton()    { return recordButton; }
     Component& getSettingsButton()  { return deviceButton; }
-    void setMixerShown (bool);
+    void setView (MainView);
+    /** The view whose button clips are being dragged over: held there for a moment, it opens. */
+    std::optional<MainView> getDragOverView() const   { return dragOver; }
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragMove (const SourceDetails&) override;
+    void itemDragExit (const SourceDetails&) override   { dragOver.reset(); }
+    void itemDropped (const SourceDetails&) override    { dragOver.reset(); }
 
 private:
     AppContext& ctx;
@@ -74,13 +84,16 @@ private:
     TextButton clickButton, clickMenuButton, loopButton, followButton;
     /** Shown while any automation lane is overridden (a control was moved): puts them all back. */
     TextButton backToAutomation;
+    /** Shown while any track plays the Launch view (or is kept off its arrangement by it). */
+    TextButton backToArrangement { "Back to Arrangement" };
+    std::optional<MainView> dragOver;
     void applyCountIn();
     /** Metronome and count-in (from Click's arrow, or right-clicking record). */
     void showClickMenu (Component& target);
     DragNumber tempo { 20.0, 400.0, 2, 0.5 };
     DragNumber sigNum { 1.0, 32.0, 0, 0.2 }, sigDen { 1.0, 32.0, 0, 0.2 };
     Label position, time;
-    TextButton arrangeButton { "Arrange" }, mixButton { "Mix" }, notesButton { "Comments" };
+    TextButton arrangeButton { "Arrange" }, sessionButton { "Launch" }, mixButton { "Mix" }, notesButton { "Comments" };
     Label cpu;
     TextButton deviceButton;
     int refreshCounter = 0;

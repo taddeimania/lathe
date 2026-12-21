@@ -5,6 +5,7 @@
 #include "DeviceChain.h"
 #include "Dialogs.h"
 #include "Mixer.h"
+#include "LaunchView.h"
 #include "Notes.h"
 #include "PianoRoll.h"
 #include "DrumSequencer.h"
@@ -17,6 +18,7 @@ namespace lathe
 {
 class MainComponent : public Component,
                       public MenuBarModel,
+                      public DragAndDropContainer,   // clips between slots and views
                       private ChangeListener,
                       private Timer
 {
@@ -79,7 +81,10 @@ private:
     void refreshAll();
     void updateTitle();
     void setStatus (const String&);
+    /** Shows the mixer, or goes back to the song (the arrangement or the session, whichever was last). */
     void setMixerShown (bool);
+    void showView (MainView);
+    void dragOperationEnded (const DragAndDropTarget::SourceDetails&) override;
     void showDetail (bool pianoRoll);
     /** Opens a MIDI clip in the piano roll or the Drum Sequencer. */
     void openNoteEditor (int trackId, int clipId, NoteView);
@@ -120,6 +125,8 @@ private:
 
     TransportBar transport;
     ArrangementView arrangement;
+    LaunchView session;
+    LaunchPanel launchPanel;
     MixerView mixer;
     DeviceChainView devices;
     PianoRoll pianoRoll;
@@ -175,8 +182,10 @@ private:
     std::unique_ptr<FileChooser> chooser;
 
     // pianoRollShown: a clip's notes are open (in the Drum Sequencer when drumsShown).
-    bool mixerShown = false, pianoRollShown = false, drumsShown = false, detailShown = true;
+    // sessionShown: the song's view is the Launch view (the mixer can be over it).
+    bool mixerShown = false, sessionShown = false, pianoRollShown = false, drumsShown = false, detailShown = true;
     int detailHeight = 190;
+    int dragHover = 0;   // timer ticks a clip drag has been held over a view's button
     uint32 statusTime = 0;
     // The welcome song's "Press Space to play it": it comes back when another message times out,
     // until the song has played or another project is open (it's easy to miss behind the

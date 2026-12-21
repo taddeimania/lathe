@@ -40,7 +40,7 @@ void forEachAudioClip (const var& project, const std::function<void (const var&)
                     for (auto& c : *clips)
                         if (c["kind"].toString() == "audio")
                             fn (c);
-                // The Session view's clips (0.24.0): "slots": [{ "scene", "clip" }].
+                // The Launch view's clips (0.24.0): "slots": [{ "scene", "clip" }].
                 if (auto* slots = t["slots"].getArray())
                     for (auto& sl : *slots)
                         if (sl["clip"]["kind"].toString() == "audio")
@@ -354,7 +354,7 @@ Snapshot Snapshot::capture (const Edit& edit)
                 if (t.clips[i].kind == ClipKind::audio)
                     s.audio.push_back ({ clips->getReference ((int) i), t.clips[i].file, isTrack ? t.id : -1 });
 
-        // Session clips' audio too (written in row order, each with its scene's uid).
+        // Launch clips' audio too (written in row order, each with its scene's uid).
         if (auto* slots = trackVar["slots"].getArray())
             for (auto& sl : *slots)
             {
@@ -474,7 +474,7 @@ String requiredAppVersion (const var& project)
     // drops the plug-ins' tags they go by when it saves).
     auto need = [] (const var& ch)
     {
-        // 7: the Session view's clips (0.24.0): older Lathes would keep them but push without
+        // 7: the Launch view's clips (0.24.0): older Lathes would keep them but push without
         // their audio, and couldn't play or edit them.
         if (ch["slots"].size() > 0)
             return 7;

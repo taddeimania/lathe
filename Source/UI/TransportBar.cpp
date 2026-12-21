@@ -229,6 +229,14 @@ TransportBar::TransportBar (AppContext& c) : ctx (c)
     };
     addChildComponent (backToAutomation);
 
+    backToArrangement.setWantsKeyboardFocus (false);
+    backToArrangement.setColour (TextButton::buttonColourId, theme::accent);
+    backToArrangement.setColour (TextButton::textColourOffId, theme::textDark);
+    backToArrangement.setTooltip ("Tracks you launched launch clips on play those instead of the arrangement. "
+                                  "Click to stop the clips and hear the arrangement again.");
+    backToArrangement.onClick = [this] { ctx.engine.backToArrangement(); };
+    addChildComponent (backToArrangement);
+
     tempo.suffix = " BPM";
     tempo.onChange = [this] (double v) { ctx.edit.setTempo (v); };
     sigNum.onChange = [this] (double v) { ctx.edit.timeSigNum = (int) v; ctx.edit.changed(); };
@@ -254,7 +262,7 @@ TransportBar::TransportBar (AppContext& c) : ctx (c)
     }
     position.setTooltip ("Bar . beat . sixteenth");
 
-    for (auto* b : { &arrangeButton, &mixButton })
+    for (auto* b : { &arrangeButton, &sessionButton, &mixButton })
     {
         b->setClickingTogglesState (false);
         b->setWantsKeyboardFocus (false);
@@ -264,10 +272,12 @@ TransportBar::TransportBar (AppContext& c) : ctx (c)
     notesButton.onClick = [this] { if (ctx.notes != nullptr) ctx.notes->showWindow(); };
     addAndMakeVisible (notesButton);
     arrangeButton.setTooltip ("Arrangement  (Tab)");
-    mixButton.setTooltip ("Mixer  (Tab)");
-    arrangeButton.onClick = [this] { setMixerShown (false); if (onViewChange) onViewChange (false); };
-    mixButton.onClick = [this] { setMixerShown (true); if (onViewChange) onViewChange (true); };
-    setMixerShown (false);
+    sessionButton.setTooltip ("Launch: a grid of clips to launch  (Tab)");
+    mixButton.setTooltip ("Mixer  (Shift+Tab)");
+    arrangeButton.onClick = [this] { if (onViewChange) onViewChange (MainView::arrange); };
+    sessionButton.onClick = [this] { if (onViewChange) onViewChange (MainView::session); };
+    mixButton.onClick     = [this] { if (onViewChange) onViewChange (MainView::mixer); };
+    setView (MainView::arrange);
 
     cpu.setFont (theme::font (12.0f));
     cpu.setColour (Label::textColourId, theme::textDim);
@@ -301,10 +311,23 @@ void TransportBar::record()
     ctx.engine.toggleRecord();
 }
 
-void TransportBar::setMixerShown (bool mixer)
+void TransportBar::setView (MainView v)
 {
-    arrangeButton.setToggleState (! mixer, dontSendNotification);
-    mixButton.setToggleState (mixer, dontSendNotification);
+    arrangeButton.setToggleState (v == MainView::arrange, dontSendNotification);
+    sessionButton.setToggleState (v == MainView::session, dontSendNotification);
+    mixButton.setToggleState (v == MainView::mixer, dontSendNotification);
+}
+
+bool TransportBar::isInterestedInDragSource (const SourceDetails& d)
+{
+    return ctx.clipDrag != nullptr && d.description.toString() == ClipDrag::description;
+}
+
+void TransportBar::itemDragMove (const SourceDetails& d)
+{
+    if (arrangeButton.getBounds().contains (d.localPosition))      dragOver = MainView::arrange;
+    else if (sessionButton.getBounds().contains (d.localPosition)) dragOver = MainView::session;
+    else                                                           dragOver.reset();
 }
 
 void TransportBar::applyCountIn()
@@ -393,8 +416,13 @@ void TransportBar::refresh()
 
     {
         const auto overridden = e.describeOverridden();
-        if (overridden.isEmpty() != ! backToAutomation.isVisible())
+        const bool session = eng.isSessionActive();
+        if (overridden.isEmpty() != ! backToAutomation.isVisible() || session != backToArrangement.isVisible())
+        {
             backToAutomation.setVisible (overridden.isNotEmpty());
+            backToArrangement.setVisible (session);
+            resized();
+        }
         const auto tip = "Back to automation: you moved controls that have lanes (" + overridden
                          + "), so they play as you set them. Click to put every lane back in charge.";
         if (overridden.isNotEmpty() && backToAutomation.getTooltip() != tip)
@@ -464,20 +492,39 @@ void TransportBar::resized()
     clickButton.setBounds (r.removeFromLeft (44));
     clickMenuButton.setBounds (r.removeFromLeft (18));
     r.removeFromLeft (10);
-    backToAutomation.setBounds (r.removeFromLeft (100));
+    if (backToAutomation.isVisible())
+    {
+        backToAutomation.setBounds (r.removeFromLeft (100));
+        r.removeFromLeft (6);
+    }
+    if (backToArrangement.isVisible())
+    {
+        backToArrangement.setBounds (r.removeFromLeft (134));
+        r.removeFromLeft (6);
+    }
 
-    auto right = r.removeFromRight (420 + 112);
-    deviceButton.setBounds (right.removeFromRight (230));
-    right.removeFromRight (8);
-    cpu.setBounds (right.removeFromRight (62));
-    right.removeFromRight (12);
-    mixButton.setBounds (right.removeFromRight (52));
-    arrangeButton.setBounds (right.removeFromRight (70));
-    right.removeFromRight (12);
-    notesButton.setBounds (right.removeFromRight (124));
+    // The interface's name gives way first when the window is narrow.
+    constexpr int fullCluster = 34 * 3 + 4 + 8 + 48 + 4 + 58 + 12 + 92 + 6 + 110, others = 62 + 20 + 48 + 64 + 66 + 12 + 118 + 8;
+    deviceButton.setBounds (r.removeFromRight (jlimit (150, 230, r.getWidth() - fullCluster - others)));
+    r.removeFromRight (8);
+    cpu.setBounds (r.removeFromRight (62));
+    r.removeFromRight (12);
+    mixButton.setBounds (r.removeFromRight (48));
+    sessionButton.setBounds (r.removeFromRight (64));
+    arrangeButton.setBounds (r.removeFromRight (66));
+    r.removeFromRight (12);
+    notesButton.setBounds (r.removeFromRight (118));
 
     // transport cluster in the middle
-    const int clusterWidth = 34 * 3 + 8 + 48 + 4 + 58 + 12 + 92 + 6 + 110;
+    r.removeFromRight (8);
+    // Then the time in minutes, then Follow (F and the View menu still have it).
+    int clusterWidth = fullCluster;
+    time.setVisible (r.getWidth() >= clusterWidth);
+    if (! time.isVisible())
+        clusterWidth -= 6 + 110;
+    followButton.setVisible (r.getWidth() >= clusterWidth);
+    if (! followButton.isVisible())
+        clusterWidth -= 4 + 58;
     auto mid = r.withSizeKeepingCentre (jmin (r.getWidth(), clusterWidth), r.getHeight());
     playButton.setBounds (mid.removeFromLeft (34));
     mid.removeFromLeft (2);
@@ -486,11 +533,15 @@ void TransportBar::resized()
     recordButton.setBounds (mid.removeFromLeft (34));
     mid.removeFromLeft (8);
     loopButton.setBounds (mid.removeFromLeft (48));
-    mid.removeFromLeft (4);
-    followButton.setBounds (mid.removeFromLeft (58));
+    if (followButton.isVisible())
+    {
+        mid.removeFromLeft (4);
+        followButton.setBounds (mid.removeFromLeft (58));
+    }
     mid.removeFromLeft (12);
     position.setBounds (mid.removeFromLeft (92));
     mid.removeFromLeft (6);
-    time.setBounds (mid.removeFromLeft (110));
+    if (time.isVisible())
+        time.setBounds (mid.removeFromLeft (110));
 }
 } // namespace lathe

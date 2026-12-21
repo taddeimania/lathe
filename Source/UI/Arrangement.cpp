@@ -964,6 +964,39 @@ public:
             }
         }
 
+        // A track playing the Launch view: its arrangement is silent until Back to Arrangement.
+        for (int i = 0; i < (int) edit.tracks.size(); ++i)
+            if (owner.isTrackShown (i) && owner.offArrangement.count (edit.tracks[(size_t) i]->id) > 0)
+            {
+                g.setColour (theme::lane.withAlpha (0.72f));
+                g.fillRect (clip.getX(), owner.trackTop (i), clip.getWidth(), theme::trackHeight - 1);
+            }
+
+        // Launch clips dragged over: where they'd land.
+        if (owner.dropTrack >= 0 && ctx.clipDrag != nullptr)
+        {
+            int onTrack = -1;
+            double at = owner.dropBeat;
+            for (auto& item : ctx.clipDrag->items)   // by track, then row
+            {
+                if (item.trackOffset != onTrack)
+                    at = owner.dropBeat;
+                onTrack = item.trackOffset;
+                const int index = owner.dropTrack + item.trackOffset;
+                if (owner.isTrackShown (index))
+                {
+                    const auto r = Rectangle<float> (owner.beatToX (at), (float) owner.trackTop (index) + 1.0f,
+                                                     (float) (item.clip.length * owner.pxPerBeat), (float) theme::trackHeight - 3.0f);
+                    const auto colour = owner.dropFits ? theme::accent : theme::record;
+                    g.setColour (colour.withAlpha (0.25f));
+                    g.fillRect (r);
+                    g.setColour (colour);
+                    g.drawRect (r, 1.5f);
+                }
+                at += item.clip.length;
+            }
+        }
+
         // Shared so you push only some tracks: yours stand out, the rest is dimmed (you can still
         // change it, but it stays on this computer).
         if (ctx.isPushLimited())
@@ -1162,17 +1195,9 @@ public:
         ctx.setClipSelection (selection);
     }
 
-    /** MIDI clips dragged out of Lathe's window (to the Finder or Explorer, or another program):
-        they go back where they were and leave as a .mid file instead. */
-    bool dragOutOfWindow (const MouseEvent& e)
+    /** Undoes what a drag has moved so far: the clips are where they were when it started. */
+    void putMovedClipsBack()
     {
-        auto* top = getTopLevelComponent();
-        if (top == nullptr || top->getLocalBounds().contains (e.getEventRelativeTo (top).getPosition()))
-            return false;
-        if (drag.original.kind != ClipKind::midi)
-            return false;
-
-        // Put the moved clips back first: dragging out copies, it doesn't move.
         if (drag.started)
         {
             auto putBack = [this] (int clipId, int originalTrackIndexOrId, bool isIndex, const Clip& original)
@@ -1202,6 +1227,60 @@ public:
                 ctx.setClipSelection (selection);
             }
         }
+    }
+
+    /** Clips dragged up out of the arrangement, towards the transport's Session button: they go
+        back where they were, and copies come along to drop on a slot. Holding them over the
+        button shows the Launch view (MainComponent). */
+    bool dragTowardsSession (const MouseEvent& e)
+    {
+        auto* top = getTopLevelComponent();
+        auto* container = DragAndDropContainer::findParentDragContainerFor (this);
+        if (container == nullptr || top == nullptr || e.getEventRelativeTo (&owner).y >= -6
+            || ! top->getLocalBounds().contains (e.getEventRelativeTo (top).getPosition()))
+            return false;
+        putMovedClipsBack();
+        auto moving = std::make_shared<ClipDrag>();
+        moving->items = ctx.edit.arrangementItems (ctx.selection.clips, moving->topTrack);
+        for (auto& i : moving->items)
+            if (i.clip.id == drag.clipId)
+            {
+                moving->grabTrack = i.trackOffset;
+                moving->grabRow = i.rowOffset;
+            }
+        const auto colour = ctx.edit.findTrack (drag.originalTrackId) != nullptr ? ctx.edit.findTrack (drag.originalTrackId)->colour : theme::accent;
+        const auto name = drag.original.name;
+        drag = {};
+        owner.repaint();
+        if (moving->items.empty())
+            return true;
+        ctx.clipDrag = moving;
+
+        Image image (Image::ARGB, theme::stripWidth, 30, true);
+        {
+            Graphics g (image);
+            g.setColour (colour);
+            g.fillRoundedRectangle (image.getBounds().toFloat().reduced (1.0f), 3.0f);
+            g.setColour (theme::textOn (colour));
+            g.setFont (theme::font (12.0f));
+            g.drawText (moving->items.size() == 1 ? name : String ((int) moving->items.size()) + " clips", image.getBounds().reduced (8, 0), Justification::centredLeft, true);
+        }
+        const Point<int> offset (-20, -15);
+        container->startDragging (ClipDrag::description, this, ScaledImage (image), false, &offset, &e.source);
+        return true;
+    }
+
+    /** MIDI clips dragged out of Lathe's window (to the Finder or Explorer, or another program):
+        they go back where they were and leave as a .mid file instead. */
+    bool dragOutOfWindow (const MouseEvent& e)
+    {
+        auto* top = getTopLevelComponent();
+        if (top == nullptr || top->getLocalBounds().contains (e.getEventRelativeTo (top).getPosition()))
+            return false;
+        if (drag.original.kind != ClipKind::midi)
+            return false;
+
+        putMovedClipsBack();   // dragging out copies, it doesn't move
 
         drag = {};
         owner.repaint();
@@ -1520,7 +1599,7 @@ public:
             return;
         }
 
-        if (drag.mode == Drag::move && dragOutOfWindow (e))
+        if (drag.mode == Drag::move && (dragOutOfWindow (e) || dragTowardsSession (e)))
             return;
 
         if (drag.mode == Drag::move && ! drag.group.empty())
@@ -1870,6 +1949,7 @@ private:
         m.addItem (21, "Paste at Start Marker", owner.canPaste());
         m.addItem (2, "Duplicate");
         m.addItem (22, "Join " + String (jmax (2, numSelected)) + " Clips", numSelected > 1);
+        m.addItem (23, numSelected > 1 ? "Copy " + String (numSelected) + " Clips to Launch View" : String ("Copy to Launch View"));
         if (ctx.notes != nullptr)
             m.addItem (30, "Add Comment Here...");
         m.addItem (3, "Split at start marker", ctx.edit.insertMarker > c->start && ctx.edit.insertMarker < c->end());
@@ -1926,6 +2006,7 @@ private:
             else if (r == 20) view->copySelectedClips();
             else if (r == 21) view->pasteClips();
             else if (r == 22) view->joinSelectedClips();
+            else if (r == 23) view->copySelectedToSession();
             else if (r == 30 && context->notes != nullptr) context->notes->showCompose (track->id, noteBeat, noteArea);
             else if (r == 3) view->splitSelectedClip();
             else if (r == 4) view->deleteSelectedClip();
@@ -2172,6 +2253,17 @@ void ArrangementView::tick()
         h->tick();
     for (auto* h : laneHeaders)
         h->tick();
+
+    // A track went over to the Launch view, or came back: its clips grey out, or light up again.
+    std::set<int> off;
+    for (auto& t : ctx.edit.tracks)
+        if (ctx.engine.getSessionStatus (t->id).overriding)
+            off.insert (t->id);
+    if (off != offArrangement)
+    {
+        offArrangement = off;
+        lanes->repaint();
+    }
 
     // Recording started or stopped: redraw the lanes so the red take appears / goes.
     // While it runs, redraw the take itself as it grows (its label and outline move).
@@ -2812,6 +2904,89 @@ void ArrangementView::selectAllClips()
     repaint();
 }
 
+void ArrangementView::copySelectedToSession()
+{
+    int topTrack = -1;
+    auto picked = ctx.selection.clips;
+    if (ctx.selection.clipId >= 0)
+        picked.insert ({ ctx.selection.clipTrackId, ctx.selection.clipId });
+    const auto items = ctx.edit.arrangementItems (picked, topTrack);
+    if (items.empty())
+        return;
+    // The first rows where every slot they need is free.
+    int row = 0;
+    auto free = [&]
+    {
+        for (auto& i : items)
+            if (ctx.edit.slotClip (*ctx.edit.tracks[(size_t) (topTrack + i.trackOffset)], row + i.rowOffset) != nullptr)
+                return false;
+        return true;
+    };
+    while (! free())
+        ++row;
+    ctx.edit.commitUndoStep();
+    const auto placed = ctx.edit.placeInSlots (items, topTrack, row);
+    if (placed.empty())
+    {
+        ctx.showStatus ("There's no room for that in the Launch view: a song can have at most " + String (Edit::kMaxScenes) + " scenes.");
+        return;
+    }
+    ctx.edit.labelNextStep ("Copied " + (placed.size() == 1 ? String ("a clip") : String ((int) placed.size()) + " clips") + " to the Launch view", false);
+    ctx.edit.changed();
+    ctx.selectSlots (placed, *placed.begin());
+    ctx.showStatus ("Copied to the Launch view, in " + ctx.edit.sceneName (row) + ". Tab shows it.");
+}
+
+//==============================================================================
+bool ArrangementView::isInterestedInDragSource (const SourceDetails& d)
+{
+    return ctx.clipDrag != nullptr && d.description.toString() == ClipDrag::description;
+}
+
+void ArrangementView::updateDrop (const SourceDetails& d)
+{
+    const auto p = lanes->getLocalPoint (this, d.localPosition);
+    const auto& drag = *ctx.clipDrag;
+    const int over = drag.fromSession && lanes->getLocalBounds().contains (p) ? trackIndexAtY (p.y) : -1;
+    dropTrack = over >= 0 ? jmax (0, over - drag.grabTrack) : -1;
+    // The bar under the pointer.
+    const double bar = ctx.edit.beatsPerBar();
+    dropBeat = jmax (0.0, std::floor (xToBeat ((float) p.x) / bar + 1.0e-9) * bar);
+    dropFits = dropTrack >= 0 && ctx.edit.fitsInSlots (drag.items, dropTrack, 0);
+    lanes->repaint();
+}
+
+void ArrangementView::itemDragMove (const SourceDetails& d)   { updateDrop (d); }
+
+void ArrangementView::itemDragExit (const SourceDetails&)
+{
+    dropTrack = -1;
+    lanes->repaint();
+}
+
+void ArrangementView::itemDropped (const SourceDetails& d)
+{
+    updateDrop (d);
+    const auto drag = ctx.clipDrag;
+    const int track = dropTrack;
+    const bool fits = dropFits;
+    ctx.clipDrag = nullptr;
+    dropTrack = -1;
+    lanes->repaint();
+    if (track < 0)
+        return;
+    if (! fits)
+    {
+        ctx.showStatus ("That doesn't fit there: audio clips go on audio tracks, and MIDI clips on MIDI tracks.");
+        return;
+    }
+    ctx.edit.commitUndoStep();
+    const auto placed = ctx.edit.placeOnArrangement (drag->items, track, dropBeat);
+    ctx.edit.labelNextStep ("Copied " + (placed.size() == 1 ? String ("a launch clip") : String ((int) placed.size()) + " launch clips") + " to the arrangement", false);
+    ctx.edit.changed();
+    ctx.setClipSelection (placed);
+}
+
 void ArrangementView::splitSelectedClip()
 {
     const double at = ctx.edit.insertMarker;
@@ -3185,6 +3360,14 @@ private:
     StringArray errors;
 };
 } // namespace
+
+void copyAudioIntoProject (AppContext& ctx, const Array<File>& files,
+                           std::function<void (std::vector<File>, StringArray, bool)> done)
+{
+    ctx.edit.ensureWorkDir();
+    const double rate = ctx.engine.getSampleRate() > 0 ? ctx.engine.getSampleRate() : ctx.edit.sampleRate;
+    (new ImportThread (ctx.pool, files, ctx.edit.getAudioDir(), rate, std::move (done)))->launchThread();
+}
 
 void ArrangementView::importFiles (const Array<File>& files, int trackIndex, double atBeat,
                                    std::function<void (const std::vector<ImportedFile>&)> then, bool inBackground)

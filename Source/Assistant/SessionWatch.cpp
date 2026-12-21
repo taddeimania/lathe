@@ -142,7 +142,7 @@ SessionChange SessionWatch::compare (const var& project, const File& file) const
 
 bool SessionWatch::changesSong (const String& tool, const var& args)
 {
-    if (tool == "session")   // get and launch don't change the song
+    if (tool == "launch_view")   // get and launch don't change the song
     {
         const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
         return action != "get" && action != "launch";

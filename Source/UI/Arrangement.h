@@ -7,8 +7,15 @@
 namespace lathe
 {
 struct JoinPlan;
+/** Copies audio files into the project's Audio folder (converted if need be) on a background
+    thread, in a progress window with Cancel. `done` gets one file per source (a missing one
+    where it failed, with why in errors), on the message thread. */
+void copyAudioIntoProject (AppContext&, const Array<File>&,
+                           std::function<void (std::vector<File> imported, StringArray errors, bool cancelled)> done);
+
 class ArrangementView : public Component,
                         public FileDragAndDropTarget,
+                        public DragAndDropTarget,
                         private ScrollBar::Listener
 {
 public:
@@ -36,6 +43,8 @@ public:
     /** Joins the selected clips on each track into one clip (Cmd+J). */
     void joinSelectedClips();
     void selectAllClips();
+    /** Copies the selected clips into the Launch view: each track's go down its first free rows. */
+    void copySelectedToSession();
     int numSelectedClips() const;
     bool canPaste() const   { return ! clipboard.empty(); }
     /** One file of an import: the track it went on, or why it didn't. */
@@ -78,6 +87,12 @@ public:
     // FileDragAndDropTarget
     bool isInterestedInFileDrag (const StringArray&) override;
     void filesDropped (const StringArray&, int x, int y) override;
+
+    // clips dragged here from the Launch view
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragMove (const SourceDetails&) override;
+    void itemDragExit (const SourceDetails&) override;
+    void itemDropped (const SourceDetails&) override;
 
     // geometry shared with the inner components
     float beatToX (double beat) const noexcept       { return (float) ((beat - scrollBeats) * pxPerBeat); }
@@ -156,6 +171,13 @@ private:
 
     // recording display
     bool wasRecording = false;
+    /** Tracks the Launch view keeps off their arrangement: their clips are drawn greyed out. */
+    std::set<int> offArrangement;
+    // Launch clips dragged over the lanes: the track and bar they'd land on.
+    int dropTrack = -1;
+    double dropBeat = 0.0;
+    bool dropFits = false;
+    void updateDrop (const SourceDetails&);
 
     void scrollBarMoved (ScrollBar*, double newRangeStart) override;
     void updateScrollBars();

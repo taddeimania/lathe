@@ -1,0 +1,88 @@
+# The Launch view
+
+A grid of clips you start with a click, in time with the song. Build a song by trying parts against each other, or play one live, before anything has a place on the arrangement.
+
+![The Launch view: a column of clips per track, scenes on the right, and the selected clip's launch settings beside its notes.](https://getlathe.app/img/docs/docs-launch.jpg)
+
+Press **Tab**, or click **Launch** in the transport, to switch between the arrangement and the grid. **Shift+Tab** (or **Mix**) shows the mixer.
+
+## The grid
+
+Each audio or MIDI track is a column, and each row is a **scene**. A square in the grid is a **slot**, and holds one clip. A new song starts with 8 empty scenes; **+ Scene** adds more.
+
+- **Play a clip:** click its triangle. It waits for the next bar, then plays round and round. A track plays one clip at a time, so another clip in the same column takes over from it.
+- **Play a scene:** click the triangle beside its name, on the right. The whole row starts together, and tracks with an empty slot in that row stop.
+- **Stop a track:** click the square under its column, or an empty slot's square. **Stop All Clips** stops everything.
+
+If the song is stopped, launching a clip starts it. While a clip plays, a ring round its triangle shows how far through it is. While it waits its turn, it blinks.
+
+**Clips launch on**, at the top left, is how long a launch waits: the next bar unless you change it. **None** starts clips the moment you click.
+
+## The grid and the arrangement
+
+The clips here are separate from the ones on the arrangement. When you launch a clip, its track plays that instead of its arrangement, which turns grey. It stays that way, even after you stop the clip, until you click **Back to Arrangement** in the transport. The other tracks keep playing the arrangement, so you can try a new bass line against the song you have.
+
+Exporting renders the arrangement. To put what you like there, copy clips across:
+
+- Drag a clip up to the **Arrange** button, wait for the arrangement to open, and drop it on a bar. The other way works too, with the **Launch** button.
+- Or right-click a clip: **Copy to Arrangement at Start Marker** in the grid, **Copy to Launch View** on the arrangement.
+
+Between the two, clips are always copied. The original stays where it was.
+
+## Making clips
+
+- **Notes:** double-click an empty slot on a MIDI track. A one-bar clip appears and opens in the [piano roll or the Drum Sequencer](midi.md). Double-click any MIDI clip to edit it, even while it plays.
+- **Audio files:** drop them on an audio track's slot; several go down the column. Drop them on the empty space after the last track for a new track. MIDI files work the same way on MIDI tracks.
+- **Audio clips' tempo and pitch:** double-click one, or right-click it. See [Tempo and pitch](tempo-and-pitch.md).
+
+Drag a clip to move it, or Alt-drag to copy it. Shift-click and Cmd/Ctrl-click select several. Copy, cut, paste, duplicate, delete and undo work as they do on the arrangement. The arrow keys move around the grid, and Enter launches the selected slot.
+
+Right-click a scene to insert, duplicate, move or delete one. Double-click its name to call it "Chorus".
+
+## Recording into a slot
+
+1. Arm the track. Its empty slots show a red circle.
+2. Click a circle. Recording starts on the next bar.
+3. Click it again to stop. The take ends on a bar and starts looping straight away.
+
+Recording this way is for loops you build up part by part. For a take along the whole song, record on the [arrangement](recording.md).
+
+## What a clip does when it's launched
+
+Click a clip and its launch settings appear at the bottom left, with a sentence that says what will happen.
+
+![The launch settings: Launch on, Length, Then, Or, After and Chance, and a sentence that reads them out.](https://getlathe.app/img/docs/docs-launch-settings.jpg)
+
+- **Launch on:** when it comes in. The song's setting, or one of its own.
+- **Loop:** on, it goes round. Off, it plays once.
+- **Length:** how long the loop is.
+- **Then:** what plays after it on the same track, such as the next clip down. **Keep playing** means nothing changes.
+- **After:** how long it plays before that. Usually the clip's own length.
+- **Or** and **Chance:** a second choice, and how often the first one wins. With Then on **Next clip**, Or on **Play again** and Chance at 25%, it moves on one time in four and repeats the other three.
+
+With several clips selected, a change goes to all of them.
+
+"Next" and "previous" skip empty slots, and go round: after the bottom clip in the column comes the top one. To jump somewhere else in particular, choose **Clip in row** and give the row.
+
+### A fill every fourth bar
+
+1. Put a one-bar beat in a slot, and a one-bar fill in the slot under it.
+2. On the beat: **Then** Next clip, **After** 3 bars.
+3. On the fill: **Then** Previous clip, **After** the clip's length.
+
+Launch the beat. It plays three bars, the fill plays one, and round it goes.
+
+### Shuffle between variations
+
+1. Put four versions of a part in one track's slots, with nothing else in the column.
+2. Select all four. Set **Then** to Next clip, **Or** to Play again, and **Chance** to 50%.
+
+Launch any of them. Each time round, it either repeats or moves on, so the part never settles into the same order.
+
+### Play an intro once, then loop
+
+Put the loop in the slot under the intro. On the intro, set **Then** to Next clip. Leave the loop alone. Launch the intro.
+
+## Sharing and the assistant
+
+Launch clips are saved with the song and go through [Lathe Cloud](lathe-cloud.md); a song that has them needs Lathe 0.24 or newer to push. The [AI assistant](ai-assistant.md) can fill the grid, set launch settings and launch clips. Only you can record.

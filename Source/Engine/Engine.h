@@ -87,7 +87,7 @@ public:
     /** Loop passes left (this one included) before playback stops at the loop end; 0 = no limit. */
     int getLoopPassesLeft() const noexcept  { return loopPassesLeft.load(); }
 
-    // --- the Session view (docs/session.md): launching session clips
+    // --- the Launch view (docs/launch.md): launching launch clips
     // Any thread (the UI, a control surface's MIDI, the assistant): each call puts a command on a
     // lock-free queue that the audio thread takes at the start of its next block, and works out
     // the exact sample from the song's bar grid. Launching while stopped starts the transport
@@ -100,12 +100,12 @@ public:
     void launchSlot (int trackId, int row);
     /** Launches every track's clip in the row; tracks with an empty slot there stop. */
     void launchScene (int row);
-    /** Stops the track's session clip at the next quantize point (the song's). Its arrangement
+    /** Stops the track's launch clip at the next quantize point (the song's). Its arrangement
         stays silent until Back to Arrangement. */
     void stopTrackClips (int trackId);
-    /** Stops every track's session clip at the next quantize point. */
+    /** Stops every track's launch clip at the next quantize point. */
     void stopAllClips();
-    /** Right away: every track stops its session clip and plays its arrangement again. */
+    /** Right away: every track stops its launch clip and plays its arrangement again. */
     void backToArrangement();
 
     /** What a track is doing in the session, for the UI and control surfaces' lights. Any
