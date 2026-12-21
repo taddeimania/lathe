@@ -3,6 +3,21 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.25.0
+
+- **Record what you launch.** Press record and play the song live in the Launch view: every clip you launch,
+  stop or let move on by itself goes onto the arrangement, where you played it. Press record again and the
+  tracks play their arrangement, so you hear it back straight away. One undo takes it all back.
+- **Arm the tracks you want.** Only armed tracks are recorded; the rest play along as a guide. Arm another
+  while you record and it's recorded from then on. Arm nothing to record them all.
+- **It plays back exactly as it played.** Looped MIDI becomes one clip with the notes written out; audio gets
+  a clip per time round, all sharing the file. An armed track you launch nothing on records its input in the
+  same pass, so you can sing over your launches.
+- **No more dip where clips meet.** Clips of the same file that touch now play straight on: a split clip, or a
+  loop laid end to end, has no tiny fade where they join.
+- **The assistant** sees when Lathe is recording what's launched, and its launches are recorded too. Only you
+  press record.
+
 ## New in 0.24.1
 
 - **Fixed a freeze in the Launch view.** Changing a playing clip's **Then** back to **Keep playing** could
