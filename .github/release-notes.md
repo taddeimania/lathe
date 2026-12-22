@@ -3,6 +3,22 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.25.1
+
+- **Sounds aren't cut off when the loop jumps back.** A drum hit just before the loop end plays on to its end,
+  and synth notes ring out through their release, as when you let go of a key. Stop does the same. This is the
+  case for every Lathe instrument: the Drum and Keys Samplers, the synths and the Piano.
+- **Fixed notes hanging on at a loop jump.** When the loop end fell exactly at the end of one of the audio
+  interface's blocks, a note held across it could keep sounding.
+- **Picking a preset always takes.** In a busy song, choosing a preset from a built-in instrument's menu
+  could snap straight back to the old one.
+- **The playhead glides.** In the arrangement it used to move in uneven jumps, and could look like it was
+  flashing or struggling while a song with several instruments and plug-ins played. It now moves smoothly on
+  every refresh of the screen, in step with what you hear.
+- **An open and a closed hat on the same step both sound.** In the Drum Sampler, hits on the same step no longer
+  choke each other, so the open hat isn't lost depending on which note the part lists first. The next closed hat
+  cuts it, as on a drum machine.
+
 ## New in 0.25.0
 
 - **Record what you launch.** Press record and play the song live in the Launch view: every clip you launch,
