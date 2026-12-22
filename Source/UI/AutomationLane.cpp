@@ -832,12 +832,6 @@ void AutomationLaneView::paint (Graphics& g)
             g.fillRoundedRectangle (b, 3.0f);
             g.setColour (c.withAlpha (0.8f));
             g.drawRoundedRectangle (b.reduced (0.5f), 3.0f, 1.0f);
-            auto tab = b.withHeight (15.0f);
-            g.setColour (c.withAlpha (0.85f));
-            g.fillRoundedRectangle (tab, 3.0f);
-            g.setColour (theme::textOn (c));
-            g.setFont (theme::font (10.5f, true));
-            g.drawText (String::fromUTF8 ("â¿ ") + autoui::lfoLabel (r), tab.reduced (5.0f, 0.0f), Justification::centredLeft, true);
             // the line it rides on
             if (hasPoints)
             {
@@ -937,6 +931,22 @@ void AutomationLaneView::paint (Graphics& g)
             }
         }
     }
+
+    // Each region's tab, over the curve so its label reads.
+    if (l != nullptr && l->isKnown())
+        for (const auto& r : l->lfos)
+        {
+            const auto b = lfoBounds (r);
+            if (b.getRight() < (float) clip.getX() - 2.0f || b.getX() > (float) clip.getRight() + 2.0f)
+                continue;
+            const auto c = autoui::lfoColour (r.shape);
+            const auto tab = b.withHeight (15.0f);
+            g.setColour (playing ? c : c.withMultipliedSaturation (0.6f).darker (0.4f));
+            g.fillRoundedRectangle (tab, 3.0f);
+            g.setColour (theme::textOn (c));
+            g.setFont (theme::font (10.5f, true));
+            g.drawText (autoui::lfoLabel (r), tab.reduced (5.0f, 0.0f), Justification::centredLeft, true);
+        }
 
     if (! marquee.isEmpty())
     {
