@@ -787,6 +787,16 @@ void Engine::refreshMidiDevices()
         ids.add (d.identifier);
         names.add (d.name);
     }
+    for (int i = 0; i < simulatedIds.size(); ++i)
+    {
+        auto c = std::make_unique<MidiMessageCollector>();
+        c->reset (sr);
+        newCollectors.push_back (std::move (c));
+        newBuffers.emplace_back();
+        newBuffers.back().ensureSize (8192);
+        ids.add (simulatedIds[i]);
+        names.add (simulatedNames[i]);
+    }
 
     {
         const ScopedLock sl (graphLock);
@@ -794,9 +804,9 @@ void Engine::refreshMidiDevices()
         std::swap (collectors, newCollectors);
         std::swap (liveMidi, newBuffers);
         midiInputIds = ids;
+        midiInputNames = names;
     }
-
-    midiInputNames = names;
+    updateClaimed();
     rebuild();
 
     if (onDeviceChanged)
@@ -813,14 +823,59 @@ void Engine::closeMidiInputs()
 
 void Engine::handleIncomingMidiMessage (MidiInput* source, const MidiMessage& m)
 {
-    if (m.isActiveSense() || m.isMidiClock() || m.isSysEx() || source == nullptr)
+    if (source != nullptr)
+        receiveMidi (source->getIdentifier(), m);
+}
+
+void Engine::receiveMidi (const String& id, const MidiMessage& m)
+{
+    if (m.isActiveSense() || m.isMidiClock())
         return;
 
     SpinLock::ScopedLockType sl (midiLock);
-    const auto id = source->getIdentifier();
     for (int i = 0; i < midiInputIds.size(); ++i)
-        if (midiInputIds[i] == id && (size_t) i < collectors.size())
+    {
+        if (midiInputIds[i] != id || (size_t) i >= collectors.size())
+            continue;
+        // A control surface's port: everything (SysEx too) goes to the surfaces, which only queue it.
+        if ((size_t) i < claimedInputs.size() && claimedInputs[(size_t) i])
+            if (auto* l = controlListener.load())
+                l->controlMidi (midiInputNames[i], m);
+        if (! m.isSysEx())   // SysEx never reaches tracks
             collectors[(size_t) i]->addMessageToQueue (m);
+    }
+}
+
+void Engine::setControlListener (ControlListener* l)
+{
+    // Under the lock, so once this returns no MIDI callback is still using the old one.
+    SpinLock::ScopedLockType sl (midiLock);
+    controlListener = l;
+}
+
+void Engine::setClaimedMidiInputs (const StringArray& portNames)
+{
+    if (portNames == claimedNames)
+        return;
+    claimedNames = portNames;
+    updateClaimed();
+}
+
+void Engine::updateClaimed()
+{
+    std::vector<char> claimed;
+    for (int i = 0; i < midiInputNames.size(); ++i)
+        claimed.push_back (claimedNames.contains (midiInputNames[i]) ? 1 : 0);
+    const ScopedLock sl (graphLock);
+    SpinLock::ScopedLockType ml (midiLock);
+    std::swap (claimedInputs, claimed);
+}
+
+void Engine::addSimulatedMidiInput (const String& inputId, const String& name)
+{
+    simulatedIds.add (inputId);
+    simulatedNames.add (name);
+    refreshMidiDevices();
 }
 
 MidiOutput* Engine::getMidiOutput (const String& name)
@@ -3467,6 +3522,8 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
                 {
                     if (rt.midiInput >= 0 && (size_t) rt.midiInput != i)
                         continue;
+                    if (rt.midiInput == -1 && i < claimedInputs.size() && claimedInputs[i])
+                        continue;   // a control surface's port isn't part of All
                     for (const auto meta : liveMidi[i])
                         if (meta.samplePosition >= offset && meta.samplePosition < offset + len && meta.numBytes >= 1 && meta.numBytes <= 3
                             && midiInputChannelPasses (meta.data[0], rt.midiInputChannel))

@@ -12,6 +12,7 @@ Service::Service (AppContext& c) : ctx (c), tools (c.edit, c.engine)
 {
     tools.showStatus = [this] (const String& s) { ctx.showStatus (s); };
     tools.compare = ctx.compare;
+    tools.surfaces = ctx.surfaces;
     if (ctx.settings.getBoolValue ("assistantOn", false))
         if (auto r = setOn (true); r.failed())
             ctx.showStatus ("AI assistant connection: " + r.getErrorMessage());

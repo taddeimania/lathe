@@ -841,8 +841,11 @@ var toolDefinitions()
                          "transport if it's stopped). Changes are one undo step each; launching isn't a change to the song. Only the "
                          "person records into slots, and only the person presses Record: while they record, what's launched (by "
                          "them or by you) goes onto the arrangement as clips when the recording stops, on the armed tracks (or every "
-                         "track when none is armed; get says recording_launches).",
-                         schema ({ { "action", prop ("string", "get (default), set_clip, set_launch, scenes or launch") },
+                         "track when none is armed; get says recording_launches). surfaces: the control surfaces plugged in (APC mini mk2, APC Key "
+                         "25 mk2, Launchpad Pro MK3): op get lists them with their session box (the tracks and scenes their pads show), on / off switches one "
+                         "(as Settings > Control surfaces), move_box moves its box (track: its first track, scene: its first row).",
+                         schema ({ { "action", prop ("string", "get (default), set_clip, set_launch, scenes, launch or surfaces") },
+                                   { "surface", prop ("string", "surfaces: which surface (its name or id) when more than one is connected") },
                                    { "track", prop ("string", "The track: name or id") },
                                    { "scene", any ("The scene: its row (1 is the top) or its name") },
                                    { "pattern", prop ("string", "set_clip: notes in write_notes' notation (MIDI tracks), from the start of the clip") },
@@ -863,7 +866,7 @@ var toolDefinitions()
                                    { "then_clip", prop ("integer", "set_launch: the row \"then clip\" launches") },
                                    { "or_clip", prop ("integer", "set_launch: the row \"or clip\" launches") },
                                    { "colour", prop ("string", "set_launch: the slot's colour, \"#e0a040\", or \"track\" for the track's") },
-                                   { "op", prop ("string", "scenes: add, remove, rename, move or duplicate") },
+                                   { "op", prop ("string", "scenes: add, remove, rename, move or duplicate. surfaces: get (default), on, off or move_box") },
                                    { "at", prop ("integer", "scenes add: the row to put it at (default: the bottom)") },
                                    { "to", prop ("integer", "scenes move: the row to move it to") },
                                    { "launch", prop ("string", "launch: slot (track and scene; the default with a track), scene (the default without), stop (a track), stop_all or back_to_arrangement") } },

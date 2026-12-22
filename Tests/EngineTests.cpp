@@ -42,6 +42,7 @@
 #include "Model/AudioToMidi.h"
 #include "Engine/Bounce.h"
 #include "Compare/Compare.h"
+#include "Control/ControlSurfaces.h"
 #include <thread>
 #include <bitset>
 #include "Host/RemotePlugin.h"
@@ -5626,6 +5627,658 @@ void launchRecordingTests (PluginHost& host, AudioPool& pool, PropertiesFile& pr
         for (auto& c : e.tracks[0]->clips)
             landed = landed || (c.name == "A" && c.start == 4.0 && c.length == 8.0);
         check (launchedAt > 0 && landed, "the assistant's launch is on the arrangement after the recording");
+    }
+}
+
+//==============================================================================
+// Control surfaces (docs/controllers.md): controller maps, and the APC mini mk2 and APC Key 25 mk2
+// on them, with simulated MIDI in and caught MIDI out.
+
+/** Catches what a surface sends to light its pads, and notes any message sent off the message thread. */
+struct CaughtLights : control::SurfaceOutput
+{
+    CaughtLights (std::vector<MidiMessage>& l, std::atomic<int>& off) : log (l), offThread (off) {}
+    void send (const MidiMessage& m) override
+    {
+        if (! MessageManager::getInstance()->isThisTheMessageThread())
+            ++offThread;
+        log.push_back (m);
+    }
+    std::vector<MidiMessage>& log;
+    std::atomic<int>& offThread;
+};
+
+void controlSurfaceTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    using namespace control;
+    std::cout << "Control surfaces" << std::endl;
+
+    //==========================================================================
+    // Maps: the two built in read, a map round-trips through JSON, and bad maps are refused.
+    {
+        const auto& maps = builtinMaps();
+        check (maps.size() == 3 && maps[0].id == "apc-mini-mk2" && maps[1].id == "apc-key-25-mk2" && maps[2].id == "launchpad-pro-mk3",
+               "the APC and Launchpad Pro MK3 maps ship and read");
+        check (maps[2].boxColumns() == 8 && maps[2].boxRows() == 8, "the Launchpad's box is 8 x 8");
+        check (maps[0].boxColumns() == 8 && maps[0].boxRows() == 8 && maps[1].boxColumns() == 8 && maps[1].boxRows() == 5,
+               "the mini's box is 8 x 8, the Key 25's 8 x 5");
+        bool same = true;
+        for (auto& m : maps)
+        {
+            Map back;
+            const auto text = JSON::toString (toVar (m));
+            same = same && parseMap (text, back).wasOk() && JSON::toString (toVar (back)) == text && back.controls.size() == m.controls.size();
+        }
+        check (same, "a map written out reads back the same");
+        Map fromShipped;
+        check (parseMap (builtinMapText ("apc-mini-mk2"), fromShipped).wasOk() && fromShipped.inputPorts.contains ("APC mini mk2"),
+               "the shipped JSON is the map");
+
+        auto refused = [] (const String& json, const String& word)
+        {
+            Map m;
+            m.name = "untouched";
+            const auto r = parseMap (json, m);
+            check (r.failed() && r.getErrorMessage().containsIgnoreCase (word) && m.name == "untouched",
+                   "refused, with a reason, and nothing half-read: " + r.getErrorMessage());
+        };
+        const String ok = R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"midi":"note","number":1,"action":"stop_all"}]})";
+        Map good;
+        check (parseMap (ok, good).wasOk() && good.id == "x" && good.controls[0].action.action == Action::stopAll, "a small map reads");
+        refused ("[1,2]", "object");
+        refused ("not json", "JSON");
+        refused (R"({"name":"X","ports":{"in":["X"]},"controls":[]})", "format");
+        refused (R"({"format":2,"name":"X","ports":{"in":["X"]},"controls":[{"number":1,"action":"stop_all"}]})", "newer Lathe");
+        refused (R"({"format":1,"name":"X","controls":[{"number":1,"action":"stop_all"}]})", "port");
+        refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":1,"action":"explode"}]})", "explode");
+        refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":1,"channel":17,"action":"play"}]})", "channel");
+        refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":1,"action":"play"},{"number":1,"action":"stop"}]})", "already");
+        refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":120,"columns":8,"rows":2,"row_step":8,"action":"launch_slot"}]})", "past");
+        refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"midi":"cc","number":7,"kind":"fader","action":"stop_all"}]})", "button");
+        refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":7,"action":"volume"}]})", "fader");
+        refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":7,"action":{"do":"set_mode","group":"g","value":"v"}}]})", "mode group");
+        refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":7,"action":{"do":"launch_slot","track":"master"}}]})", "master");
+        check (parseAction ("Back To Arrangement") == Action::backToArrangement && ! parseAction ("nope").has_value()
+                   && String (actionName (Action::deviceKnob)) == "device_knob" && allActions().size() == 24,
+               "the action list, with permanent names");
+        check (portMatches ("*APC mini mk2 Contr*", "APC mini mk2 Control") && portMatches ("APC mini mk2", "apc MINI mk2")
+                   && ! portMatches ("APC mini mk2", "APC mini mk2 Notes"),
+               "port names match patterns, any case");
+        check (apcPaletteIndex (Colours::red) == 5 && apcPaletteIndex (Colour (0xff0000ff)) == 45 && apcPaletteIndex (Colours::black) != 0,
+               "colours go to the nearest mk2 palette entry, never to off: red " + String (apcPaletteIndex (Colours::red)));
+    }
+
+    //==========================================================================
+    // Detection: by port name; the control ports are claimed, the keyboard and Note ports aren't.
+    {
+        Edit e;
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        std::vector<MidiMessage> log;   // before the surfaces: they write to it until they're gone
+        std::atomic<int> off { 0 };
+        ControlSurfaces s (e, eng, nullptr);
+        s.openOutput = [&] (const String&) { return std::make_unique<CaughtLights> (log, off); };
+        s.refresh ({ "Keyboard", "APC mini mk2 Control", "APC mini mk2 Notes", "APC Key 25 mk2 Keys", "APC Key 25 mk2 Control" },
+                   { "APC mini mk2 Control", "APC Key 25 mk2 Control" });
+        check (s.numDevices() == 2 && s.getDevice (0).inputPort == "APC mini mk2 Control" && s.getDevice (1).inputPort == "APC Key 25 mk2 Control",
+               "both APCs are found by their control ports (macOS names)");
+        check (s.claimedInputs() == StringArray ({ "APC mini mk2 Control", "APC Key 25 mk2 Control" }),
+               "only the control ports are claimed: the Key 25's keyboard and the mini's Note port stay ordinary inputs");
+        s.refresh ({ "APC mini mk2", "MIDIIN2 (APC mini mk2)", "APC Key 25 mk2", "MIDIIN2 (APC Key 25 mk2)" },
+                   { "APC mini mk2", "MIDIOUT2 (APC mini mk2)", "APC Key 25 mk2", "MIDIOUT2 (APC Key 25 mk2)" });
+        check (s.numDevices() == 2 && s.getDevice (0).inputPort == "APC mini mk2" && s.getDevice (0).outputPort == "APC mini mk2"
+                   && s.getDevice (1).inputPort == "MIDIIN2 (APC Key 25 mk2)" && s.getDevice (1).outputPort == "MIDIOUT2 (APC Key 25 mk2)",
+               "on Windows: the mini's first port, the Key 25's second");
+        s.refresh ({ "APC Key 25 mk2 K", "APC Key 25 mk2 C" }, {});
+        check (s.numDevices() == 1 && s.getDevice (0).inputPort == "APC Key 25 mk2 C" && s.getDevice (0).outputPort.isEmpty(),
+               "on Linux, and with no output port found it works without lights");
+        s.refresh ({ "Keyboard" }, {});
+        check (s.numDevices() == 0 && s.claimedInputs().isEmpty() && eng.getClaimedMidiInputs().isEmpty(), "unplugged: nothing claimed");
+        eng.setEdit (nullptr);
+    }
+
+    //==========================================================================
+    // The APC mini mk2 against a real engine: pads, the box, Shift modes, faders and lights.
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;
+        e.ensureScenes();
+        while ((int) e.scenes.size() < 12)
+            e.addScene();
+        std::vector<std::shared_ptr<Track>> t;
+        for (int i = 0; i < 10; ++i)
+            t.push_back (e.addTrack (TrackKind::midi, "T" + String (i + 1)));
+        auto clip = [] (const String& name)
+        {
+            Clip c;
+            c.kind = ClipKind::midi;
+            c.name = name;
+            c.length = 4.0;
+            c.notes = { { 60, 0.0, 1.0, 0.8f } };
+            return c;
+        };
+        e.setSlotClip (*t[0], 0, clip ("A"));
+        e.setSlotClip (*t[1], 0, clip ("B"));
+        e.setSlotClip (*t[3], 7, clip ("Low"));
+        e.setSlotClip (*t[1], 1, clip ("B2"));
+        e.setSlotClip (*t[2], 9, clip ("Deep"));
+        e.setSlotClip (*t[5], 2, clip ("Six"));
+        t[0]->colour = Colours::red;
+        auto ret = e.addTrack (TrackKind::bus, "Verb");
+
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 256);
+        eng.audioDeviceAboutToStart (&dev);
+        eng.rebuild();
+        AudioBuffer<float> ins (2, 256), outs (2, 256);
+        ins.clear();
+        auto block = [&] (int n = 1) { for (int i = 0; i < n; ++i) eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, 256, {}); };
+
+        eng.addSimulatedMidiInput ("apc-in", "APC mini mk2 Control");
+        int selected = -1;
+        std::vector<MidiMessage> lights;
+        std::atomic<int> offThread { 0 };
+        ControlSurfaces s (e, eng, nullptr);
+        s.getSelectedTrack = [&] { return selected; };
+        s.selectTrack = [&] (int id) { selected = id; };
+        s.openOutput = [&] (const String&) { return std::make_unique<CaughtLights> (lights, offThread); };
+        s.refresh (eng.getMidiInputNames(), { "APC mini mk2 Control" });
+        check (s.numDevices() == 1 && eng.getClaimedMidiInputs().contains ("APC mini mk2 Control"), "the mini is found and its port claimed");
+        check (! lights.empty() && lights[0].isSysEx() && lights[0].getSysExDataSize() == 10 && lights[0].getSysExData()[3] == 0x60,
+               "it gets Akai's introduction message first (F0 47 7F 4F 60 ...)");
+
+        auto note = [] (int n, bool down = true) { return down ? MidiMessage::noteOn (1, n, (uint8) 127) : MidiMessage::noteOff (1, n); };
+        auto cc = [] (int n, int v) { return MidiMessage::controllerEvent (1, n, v); };
+        auto in = [&] (const MidiMessage& m) { s.handleMidi (0, m); };
+        auto press = [&] (int n) { in (note (n)); in (note (n, false)); };
+        auto shifted = [&] (int n) { in (note (0x7a)); press (n); in (note (0x7a, false)); };
+
+        // A pad press through the whole path: the MIDI thread's callback queues, the message thread runs it.
+        std::thread midiThread ([&] { eng.receiveMidi ("apc-in", note (56)); });
+        midiThread.join();
+        check (eng.getSessionStatus (t[0]->id).playing < 0, "the MIDI thread only queues: nothing has launched yet");
+        s.processPending();
+        block();
+        check (eng.isPlaying() && eng.getSessionStatus (t[0]->id).playing == 0, "the top-left pad (note 56) launched T1's first clip");
+        press (57);
+        block (400);
+        check (eng.getSessionStatus (t[1]->id).playing == 0, "the next pad along launches T2's");
+        press (3);   // bottom row, 4th pad: T4, row 8
+        block (400);
+        check (eng.getSessionStatus (t[3]->id).playing == 7, "the bottom row is row 8: note 3 launched T4's clip in row 8");
+
+        // Lights: what each state sends.
+        auto lastFor = [&] (int number) -> const MidiMessage*
+        {
+            for (auto it = lights.rbegin(); it != lights.rend(); ++it)
+                if (! it->isSysEx() && it->getRawData()[1] == number)
+                    return &*it;
+            return nullptr;
+        };
+        auto isLight = [&] (int number, int channel, int velocity)
+        {
+            auto* m = lastFor (number);
+            return m != nullptr && m->isNoteOnOrOff() && m->getChannel() == channel && m->getVelocity() == velocity;
+        };
+        lights.clear();
+        s.updateLights (true);
+        check (isLight (56, 10, 5), "a playing clip pulses its colour (red T1: palette 5, channel 10 = pulse 1/4)");
+        check (isLight (45, 7, lastFor (45) != nullptr ? lastFor (45)->getVelocity() : -1) && lastFor (45)->getVelocity() > 0,
+               "a stopped clip shows its colour at full brightness (channel 7)");
+        check (isLight (58, 1, 0), "an empty slot on an unarmed track is off");
+        t[4]->arm = true;
+        s.updateLights();
+        check (isLight (60, 2, 5), "an empty slot on an armed track is dim red (palette 5 at 25%: channel 2)");
+        t[4]->arm = false;
+        const auto sentBefore = lights.size();
+        s.updateLights();
+        s.updateLights();
+        check (lights.size() == sentBefore + 8, "only what changed is sent again (T5's 8 pads going dark)");
+        press (49);   // T2's row 2, queued while playing
+        block();
+        s.updateLights();
+        check (isLight (49, 14, lastFor (49)->getVelocity()) && eng.getSessionStatus (t[1]->id).queued == 1, "a queued clip blinks (channel 14)");
+        check (isLight (0x70, 1, 1), "scene 1's button is lit: clips play in that row");
+        check (isLight (0x64, 1, 1) && isLight (0x67, 1, 1) && isLight (0x68, 1, 0), "the track buttons (Clip Stop) light for tracks that play");
+
+        // Lights never come from the audio thread.
+        const auto beforeAudio = lights.size();
+        std::thread audio ([&] { block (40); });
+        audio.join();
+        check (lights.size() == beforeAudio && offThread == 0, "no light is sent while the audio thread plays, and none off the message thread");
+
+        // Shift + the arrows move the box; the pads then play other tracks and rows.
+        shifted (0x6b);   // Right
+        check (s.getDevice (0).trackOffset == 1, "Shift + the right arrow moves the box one track along");
+        shifted (0x69);   // Down
+        shifted (0x69);
+        check (s.getDevice (0).rowOffset == 2, "Shift + the down arrow moves it a scene down, twice");
+        press (56 + 1);   // the box's track 2, row 1 = T3, row 3... empty, unarmed: a stop
+        press (56 - 7 * 8 + 1);   // bottom row, 2nd pad = T3, row 10 ("Deep")
+        block (400);
+        check (eng.getSessionStatus (t[2]->id).playing == 9, "after the move the bottom pad of column 2 launched T3's row 10");
+        for (int i = 0; i < 6; ++i) shifted (0x6b);
+        check (s.getDevice (0).trackOffset == 2, "the box stops at the last tracks (10 tracks, 8 wide)");
+        in (note (0x7a));
+        s.updateLights();
+        check (isLight (0x6b, 1, 0) && isLight (0x6a, 1, 1), "with Shift held, the arrows light where the box can still go");
+        in (note (0x7a, false));
+        check (s.moveBox (0, 0, 0) && s.describeBox (0) == "tracks 1-8 (T1 to T8), scenes 1-8", "moveBox puts it back: " + s.describeBox (0));
+
+        // Shift + the scene buttons pick what the track buttons do.
+        shifted (0x71);   // Solo
+        check (s.getDevice (0).modes.at ("buttons") == "solo" && eng.getSessionStatus (t[0]->id).playing == 0,
+               "Shift + scene 2 picks Solo, and launches nothing");
+        press (0x64);
+        check (t[0]->solo.load(), "then track button 1 solos T1");
+        s.updateLights();
+        check (isLight (0x64, 1, 1), "and its light shows it");
+        press (0x65);
+        check (t[1]->solo.load() && ! t[0]->solo.load(), "solo is one track at a time, as clicking S is");
+        shifted (0x72);   // Mute
+        press (0x66);
+        check (t[2]->mute.load(), "Shift + scene 3, then track button 3, mutes T3");
+        shifted (0x73);   // Rec Arm
+        press (0x67);
+        check (t[3]->arm.load(), "Shift + scene 4, then track button 4, arms T4");
+        shifted (0x74);   // Select
+        press (0x68);
+        check (selected == t[4]->id, "Shift + scene 5, then track button 5, selects T5");
+        in (note (0x7a));
+        s.updateLights();
+        check (isLight (0x74, 1, 1) && isLight (0x70, 1, 0), "with Shift held, the scene buttons show the mode");
+        in (note (0x7a, false));
+        shifted (0x75);   // Drum: the APC itself switches mode; Lathe does nothing
+        check (s.getDevice (0).modes.at ("buttons") == "select", "Shift + Drum or Note leaves Lathe alone (the APC switches itself)");
+        shifted (0x70);   // back to Clip Stop
+        press (0x64);
+        block (400);
+        check (eng.getSessionStatus (t[0]->id).playing < 0, "in Clip Stop mode track button 1 stops T1");
+        shifted (0x77);   // Stop All Clips
+        block();
+        check (eng.getSessionStatus (t[1]->id).stopQueued, "Shift + scene 8 stops every clip");
+        block (400);
+
+        // Faders: the box's tracks, and the master; they pick up.
+        e.commitUndoStep();
+        const int depth = e.getUndoDepth();
+        in (cc (0x30, 10));
+        check (std::abs (t[0]->volumeDb.load()) < 0.001f, "fader 1 far below T1's level (0 dB) does nothing yet");
+        in (cc (0x30, 60));
+        check (std::abs (t[0]->volumeDb.load()) < 0.001f, "...nor while it's still below");
+        in (cc (0x30, 100));
+        check (std::abs (t[0]->volumeDb.load() - faderPosToDb (100.0f / 127.0f)) < 0.01f, "passing the level picks it up: T1 follows the fader");
+        in (cc (0x30, 80));
+        check (std::abs (t[0]->volumeDb.load() - faderPosToDb (80.0f / 127.0f)) < 0.01f, "and keeps following it");
+        e.commitUndoStep();
+        check (e.getUndoDepth() == depth + 1, "a fader move is one undo step, as the mouse's: " + e.getDoneSteps().back().label);
+        e.undo();
+        check (std::abs (t[0]->volumeDb.load()) < 0.001f, "undo puts T1 back at 0 dB");
+        in (cc (0x30, 90));
+        check (std::abs (t[0]->volumeDb.load()) < 0.001f, "after undo the fader has to pick it up again");
+        in (cc (0x37, 96));
+        check (std::abs (t[7]->volumeDb.load() - faderPosToDb (96.0f / 127.0f)) < 0.01f, "fader 8 is T8, picked up next to its level");
+        in (cc (0x38, 95));
+        in (cc (0x38, 40));
+        check (std::abs (e.master->volumeDb.load() - faderPosToDb (40.0f / 127.0f)) < 0.01f, "the 9th fader is the master");
+        shifted (0x6b);
+        in (cc (0x37, 110));   // moving away from T9's level (0 dB = 95): it doesn't pass it
+        check (std::abs (t[8]->volumeDb.load()) < 0.001f && std::abs (t[7]->volumeDb.load() - faderPosToDb (96.0f / 127.0f)) < 0.01f,
+               "after a box move fader 8 is T9, and waits to pick it up");
+        s.moveBox (0, 0, 0);
+
+        // Shift + Pan/Send/Device switch the faders.
+        shifted (0x65);   // Pan
+        in (cc (0x30, 64));
+        check (s.getDevice (0).modes.at ("faders") == "pan" && std::abs (t[0]->pan.load() - (64.0f / 127.0f * 2.0f - 1.0f)) < 0.001f,
+               "Shift + Pan: fader 1 pans T1 (picked up at the centre)");
+        shifted (0x66);   // Send
+        in (cc (0x31, 0));
+        in (cc (0x31, 70));
+        check (t[1]->getSend (ret->id, false) != nullptr && std::abs (t[1]->getSend (ret->id, false)->levelDb.load() - faderPosToDb (70.0f / 127.0f)) < 0.01f,
+               "Shift + Send: fader 2 sets T2's send to the return");
+        shifted (0x64);   // Volume again
+
+        // Lights off when switched off, and when Lathe quits.
+        s.updateLights (true);
+        lights.clear();
+        s.setEnabled (0, false);
+        bool allOff = ! lights.empty();
+        for (auto& m : lights)
+            allOff = allOff && ! m.isSysEx() && (m.isNoteOnOrOff() ? m.getVelocity() == 0 : m.getControllerValue() == 0);
+        check (allOff, "switched off: every lit pad and button goes dark (" + String ((int) lights.size()) + " messages)");
+        check (eng.getClaimedMidiInputs().isEmpty(), "...and its port is an ordinary input again");
+        const auto offCount = lights.size();
+        press (56);
+        s.updateLights (true);
+        check (lights.size() == offCount, "while off it ignores the pads and sends nothing");
+        s.setEnabled (0, true);
+        check (eng.getClaimedMidiInputs().contains ("APC mini mk2 Control"), "switched on again, the port is claimed again");
+
+        eng.stop();
+        eng.audioDeviceStopped();
+        eng.setEdit (nullptr);
+    }
+
+    // When Lathe quits (the surfaces go), the pads go dark.
+    {
+        Edit e;
+        e.ensureScenes();
+        auto t = e.addTrack (TrackKind::midi, "T");
+        Clip c;
+        c.kind = ClipKind::midi;
+        c.length = 4.0;
+        e.setSlotClip (*t, 0, c);
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        std::vector<MidiMessage> lights;
+        std::atomic<int> off { 0 };
+        {
+            ControlSurfaces s (e, eng, nullptr);
+            s.openOutput = [&] (const String&) { return std::make_unique<CaughtLights> (lights, off); };
+            s.refresh ({ "APC mini mk2" }, { "APC mini mk2" });
+            s.updateLights (true);
+            lights.clear();
+        }
+        check (lights.size() == 1 && lights[0].getNoteNumber() == 56 && lights[0].getVelocity() == 0, "quitting turns the lit pad off");
+        eng.setEdit (nullptr);
+    }
+
+    //==========================================================================
+    // The APC Key 25 mk2: 8 x 5 pads, Stop All, Play, and endless knobs picked with Shift.
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        e.ensureScenes();
+        std::vector<std::shared_ptr<Track>> t;
+        for (int i = 0; i < 3; ++i)
+            t.push_back (e.addTrack (TrackKind::midi, "K" + String (i + 1)));
+        Clip c;
+        c.kind = ClipKind::midi;
+        c.length = 4.0;
+        e.setSlotClip (*t[0], 4, c);
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 256);
+        eng.audioDeviceAboutToStart (&dev);
+        eng.rebuild();
+        std::vector<MidiMessage> lights;   // before the surfaces: they write to it until they're gone
+        std::atomic<int> off { 0 };
+        ControlSurfaces s (e, eng, nullptr);
+        s.openOutput = [&] (const String&) { return std::make_unique<CaughtLights> (lights, off); };
+        s.refresh ({ "APC Key 25 mk2 Keys", "APC Key 25 mk2 Control" }, { "APC Key 25 mk2 Control" });
+        auto in = [&] (const MidiMessage& m) { s.handleMidi (0, m); };
+        auto press = [&] (int n) { in (MidiMessage::noteOn (1, n, (uint8) 127)); in (MidiMessage::noteOff (1, n)); };
+        auto shifted = [&] (int n) { in (MidiMessage::noteOn (1, 0x62, (uint8) 127)); press (n); in (MidiMessage::noteOff (1, 0x62)); };
+        AudioBuffer<float> ins (2, 256), outs (2, 256);
+        ins.clear();
+        press (0);   // bottom-left: row 5
+        eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, 256, {});
+        check (eng.getSessionStatus (t[0]->id).playing == 4, "the Key 25's bottom-left pad (note 0) is row 5 of the first track");
+        press (0x51);
+        eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, 256, {});
+        check (eng.getSessionStatus (t[0]->id).stopQueued, "Stop All Clips stops them");
+        press (0x5b);
+        check (! eng.isPlaying(), "Play stops the transport when it's playing");
+        press (0x5b);
+        check (eng.isPlaying(), "...and plays when it's stopped");
+        eng.stop();
+
+        const float before = t[1]->volumeDb.load();
+        in (MidiMessage::controllerEvent (1, 0x31, 5));
+        const float up = t[1]->volumeDb.load();
+        check (up > before && std::abs (dbToFaderPos (up) - (dbToFaderPos (before) + 0.05f)) < 0.001f, "knob 2 turned up 5 steps raises K2 (no pickup: it's endless)");
+        in (MidiMessage::controllerEvent (1, 0x31, 123));
+        check (std::abs (t[1]->volumeDb.load() - before) < 0.01f, "turned back 5 (123 = -5), it's where it was");
+        shifted (0x45);   // Pan
+        in (MidiMessage::controllerEvent (1, 0x30, 10));
+        check (s.getDevice (0).modes.at ("knobs") == "pan" && std::abs (t[0]->pan.load() - 0.2f) < 0.001f, "Shift + Pan: knob 1 pans K1");
+        shifted (0x42);   // Left: nowhere to go
+        shifted (0x41);   // Down
+        check (s.getDevice (0).rowOffset == 1 && s.getDevice (0).trackOffset == 0, "Shift + the arrows move the box (down one; not left of track 1)");
+        shifted (0x53);   // Solo
+        press (0x40);
+        check (t[0]->solo.load(), "Shift + scene 2 (Solo), then track button 1, solos K1");
+        eng.audioDeviceStopped();
+        eng.setEdit (nullptr);
+    }
+
+    //==========================================================================
+    // The Launchpad Pro MK3, in Novation's DAW mode on its DAW port.
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        e.ensureScenes();
+        while ((int) e.scenes.size() < 10)
+            e.addScene();
+        std::vector<std::shared_ptr<Track>> t;
+        for (int i = 0; i < 10; ++i)
+            t.push_back (e.addTrack (TrackKind::midi, "L" + String (i + 1)));
+        Clip c;
+        c.kind = ClipKind::midi;
+        c.length = 4.0;
+        c.notes = { { 60, 0.0, 1.0, 0.8f } };
+        e.setSlotClip (*t[0], 0, c);
+        e.setSlotClip (*t[0], 7, c);
+        e.setSlotClip (*t[1], 0, c);
+        e.setSlotClip (*t[1], 1, c);
+        t[0]->colour = Colours::red;
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 256);
+        eng.audioDeviceAboutToStart (&dev);
+        eng.rebuild();
+        AudioBuffer<float> ins (2, 256), outs (2, 256);
+        ins.clear();
+        auto block = [&] (int n = 1) { for (int i = 0; i < n; ++i) eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, 256, {}); };
+
+        int selected = -1;
+        std::vector<MidiMessage> lights;   // before the surfaces: they light it until they're gone
+        std::atomic<int> off { 0 };
+        ControlSurfaces s (e, eng, nullptr);
+        s.getSelectedTrack = [&] { return selected; };
+        s.selectTrack = [&] (int id) { selected = id; };
+        s.openOutput = [&] (const String&) { return std::make_unique<CaughtLights> (lights, off); };
+
+        s.refresh ({ "LPProMK3 MIDI", "MIDIIN2 (LPProMK3 MIDI)", "MIDIIN3 (LPProMK3 MIDI)" }, { "LPProMK3 MIDI", "MIDIOUT2 (LPProMK3 MIDI)", "MIDIOUT3 (LPProMK3 MIDI)" });
+        check (s.numDevices() == 1 && s.getDevice (0).inputPort == "MIDIIN3 (LPProMK3 MIDI)" && s.getDevice (0).outputPort == "MIDIOUT3 (LPProMK3 MIDI)",
+               "on Windows the Launchpad is found by its third port (DAW)");
+        lights.clear();
+        s.refresh ({ "Launchpad Pro MK3 LPProMK3 MIDI", "Launchpad Pro MK3 LPProMK3 DIN", "Launchpad Pro MK3 LPProMK3 DAW" },
+                   { "Launchpad Pro MK3 LPProMK3 MIDI", "Launchpad Pro MK3 LPProMK3 DIN", "Launchpad Pro MK3 LPProMK3 DAW" });
+        check (s.numDevices() == 1 && s.getDevice (0).map->id == "launchpad-pro-mk3" && s.claimedInputs() == StringArray ({ "Launchpad Pro MK3 LPProMK3 DAW" }),
+               "on macOS too; only the DAW port is claimed, so Note mode on its MIDI port still plays instruments");
+        auto sysex = [] (const MidiMessage& m) { return String::toHexString (m.getRawData(), m.getRawDataSize()); };
+        check (lights.size() >= 2 && sysex (lights[0]) == "f0 00 20 29 02 0e 10 01 f7" && sysex (lights[1]) == "f0 00 20 29 02 0e 00 00 00 00 f7",
+               "it's put in DAW mode, on the Session layout");
+
+        auto in = [&] (const MidiMessage& m) { s.handleMidi (0, m); };
+        auto pad = [&] (int n) { in (MidiMessage::noteOn (1, n, (uint8) 90)); in (MidiMessage::noteOn (1, n, (uint8) 0)); };
+        auto button = [&] (int n) { in (MidiMessage::controllerEvent (1, n, 127)); in (MidiMessage::controllerEvent (1, n, 0)); };
+        auto shifted = [&] (int n) { in (MidiMessage::controllerEvent (1, 90, 127)); button (n); in (MidiMessage::controllerEvent (1, 90, 0)); };
+
+        pad (81);
+        block();
+        check (eng.getSessionStatus (t[0]->id).playing == 0, "the top-left pad (note 81) launches L1's first clip");
+        pad (11);
+        block (400);
+        check (eng.getSessionStatus (t[0]->id).playing == 7, "the bottom-left pad (note 11) is row 8");
+        in (MidiMessage::aftertouchChange (1, 82, 100));
+        in (MidiMessage::channelPressureChange (1, 100));
+        check (eng.getSessionStatus (t[1]->id).playing < 0, "aftertouch from the pads does nothing");
+        button (89);
+        block (400);
+        check (eng.getSessionStatus (t[1]->id).playing == 0, "the top > button launches scene 1");
+
+        auto lastFor = [&] (int status, int number, int skip = 0) -> const MidiMessage*
+        {
+            for (auto it = lights.rbegin(); it != lights.rend(); ++it)
+                if (! it->isSysEx() && (it->getRawData()[0] & 0xf0) == status && it->getRawData()[1] == number && skip-- == 0)
+                    return &*it;
+            return nullptr;
+        };
+        s.updateLights (true);
+        auto* playing = lastFor (0x90, 81);
+        check (playing != nullptr && playing->getChannel() == 3 && playing->getVelocity() == 5, "a playing clip pulses its colour (channel 3, red 5)");
+        auto* stopped = lastFor (0x90, 71);
+        check (stopped == nullptr || stopped->getVelocity() == 0, "an empty unarmed slot is off");
+        pad (72);   // L2's row 2, queued
+        block();
+        s.updateLights();
+        auto* queued = lastFor (0x90, 72);
+        auto* before = lastFor (0x90, 72, 1);
+        check (queued != nullptr && queued->getChannel() == 2 && before != nullptr && before->getChannel() == 1 && before->getVelocity() == 0,
+               "a queued clip flashes (channel 2), set dark first so it flashes against off");
+        auto* scene = lastFor (0xb0, 89);
+        check (scene != nullptr && scene->getChannel() == 1 && scene->getControllerValue() == 21, "scene 1's > button is green while its row plays");
+
+        button (92);
+        check (s.getDevice (0).trackOffset == 1, "the right arrow moves the box one track along, no Shift needed");
+        shifted (92);
+        check (s.getDevice (0).trackOffset == 2, "Shift + right moves it a whole page, as far as the song goes");
+        shifted (91);
+        check (s.getDevice (0).trackOffset == 0, "Shift + left goes back a page");
+        button (70);
+        check (s.getDevice (0).rowOffset == 1, "the down arrow moves it a scene down");
+        s.moveBox (0, 0, 0);
+
+        button (101);
+        check (selected == t[0]->id, "the Track Select row selects tracks to start with");
+        button (3);
+        button (102);
+        check (t[1]->solo.load() && s.getDevice (0).modes.at ("buttons") == "solo", "Solo, then track select 2, solos L2");
+        s.updateLights();
+        auto* soloLit = lastFor (0xb0, 3);
+        check (soloLit != nullptr && soloLit->getControllerValue() == 21, "the Solo button lights while it's the mode");
+        button (3);
+        check (s.getDevice (0).modes.at ("buttons") == "select", "pressing Solo again goes back to selecting tracks");
+        button (8);
+        button (101);
+        block (400);
+        check (eng.getSessionStatus (t[0]->id).playing < 0, "Stop Clip, then track select 1, stops L1");
+        e.commitUndoStep();
+        t[2]->volumeDb = -6.0f;
+        e.adjusted();
+        e.commitUndoStep();
+        shifted (1);
+        check (std::abs (t[2]->volumeDb.load()) < 0.001f, "Shift + Record Arm is Undo");
+        shifted (2);
+        check (std::abs (t[2]->volumeDb.load() + 6.0f) < 0.001f, "Shift + Mute is Redo");
+        shifted (8);
+        block();
+        check (eng.getSessionStatus (t[1]->id).stopQueued, "Shift + Stop Clip stops every clip");
+
+        lights.clear();
+        s.setEnabled (0, false);
+        check (! lights.empty() && sysex (lights.back()) == "f0 00 20 29 02 0e 10 00 f7", "switched off, its lights go dark and it leaves DAW mode");
+        eng.stop();
+        eng.audioDeviceStopped();
+        eng.setEdit (nullptr);
+    }
+
+    //==========================================================================
+    // The control port is left out of a track's "All" MIDI input; the keyboard isn't.
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        auto p = std::make_unique<NoteLog>();
+        auto* log = p.get();
+        auto slot = makeTestSlot (std::move (p), "Log");
+        slot->description.isInstrument = true;
+        t->plugins.push_back (slot);
+        t->monitor = (int) Monitor::in;
+        Engine eng (host, pool, props);
+        eng.addSimulatedMidiInput ("kbd", "Keyboard");
+        eng.addSimulatedMidiInput ("apc", "APC mini mk2 Control");
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 256);
+        eng.audioDeviceAboutToStart (&dev);
+        eng.prepareSlot (*slot);
+        ControlSurfaces s (e, eng, nullptr);
+        s.openOutput = [] (const String&) { return std::unique_ptr<SurfaceOutput>(); };
+        s.refresh (eng.getMidiInputNames(), {});
+        eng.rebuild();
+        AudioBuffer<float> ins (2, 256), outs (2, 256);
+        ins.clear();
+        auto playBoth = [&]
+        {
+            log->events.clear();
+            for (auto [id, n] : { std::pair<const char*, int> { "kbd", 64 }, { "apc", 56 } })
+            {
+                auto m = MidiMessage::noteOn (1, n, (uint8) 100);
+                m.setTimeStamp (Time::getMillisecondCounterHiRes() * 0.001);
+                eng.receiveMidi (id, m);
+            }
+            for (int i = 0; i < 4; ++i)
+                eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, 256, {});
+            std::set<int> heard;
+            for (auto& ev : log->events)
+                if (ev.on)
+                    heard.insert (ev.pitch);
+            return heard;
+        };
+        auto heard = playBoth();
+        check (heard == std::set<int> { 64 }, "on \"All\", the keyboard plays and the APC's pads don't (" + String ((int) heard.size()) + " notes)");
+        s.processPending();   // the pad also reached the surface: launching an empty slot on an unarmed track stops it
+        s.setEnabled (0, false);
+        heard = playBoth();
+        check (heard == std::set<int> { 56, 64 }, "with the APC switched off in Settings, its port is an ordinary input again");
+        s.setEnabled (0, true);
+        t->midiInput = "APC mini mk2 Control";
+        eng.rebuild();
+        heard = playBoth();
+        check (heard == std::set<int> { 56 }, "a track that picks the APC's port by name still hears it");
+        eng.receiveMidi ("apc", MidiMessage::createSysExMessage (std::vector<uint8> { 0x47, 0x7f, 0x4f, 0x61, 0x00, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 100 }.data(), 15));
+        s.processPending();
+        int masterFader = -1;
+        for (size_t i = 0; i < s.getDevice (0).map->controls.size(); ++i)
+            if (s.getDevice (0).map->controls[i].message == Control::Message::cc && s.getDevice (0).map->controls[i].number == 0x38)
+                masterFader = (int) i;
+        check (masterFader >= 0 && s.getDevice (0).pickups.count (masterFader) && s.getDevice (0).pickups.at (masterFader).controllerValue == 100,
+               "SysEx reaches the map layer (never tracks): the APC's answer to the introduction says where its faders are");
+        eng.audioDeviceStopped();
+        eng.setEdit (nullptr);
+    }
+
+    //==========================================================================
+    // The assistant: describe_session lists the surfaces; launch_view surfaces switches and moves.
+    {
+        Edit e;
+        e.ensureScenes();
+        for (int i = 0; i < 12; ++i)
+            e.addTrack (TrackKind::midi, "A" + String (i + 1));
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        ControlSurfaces s (e, eng, nullptr);
+        s.openOutput = [] (const String&) { return std::unique_ptr<SurfaceOutput>(); };
+        assistant::Tools tools (e, eng);
+        String status;
+        auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        auto call = [&] (const String& json) { return tools.call ("launch_view", JSON::parse (json), status); };
+        check (! tools.describeSession().hasProperty ("control_surfaces"), "with none set up, describe_session doesn't mention surfaces");
+        tools.surfaces = &s;
+        check (text (call (R"({"action":"surfaces"})")).contains ("No control surface"), "with none plugged in, it says how to get one");
+        s.refresh ({ "APC mini mk2" }, { "APC mini mk2" });
+        const auto d = tools.describeSession();
+        check (d["control_surfaces"].size() == 1 && d["control_surfaces"][0]["surface"].toString() == "APC mini mk2"
+                   && (bool) d["control_surfaces"][0]["on"] && d["control_surfaces"][0]["session_box"].toString().startsWith ("tracks 1-8"),
+               "describe_session lists the mini, on, with its box: " + d["control_surfaces"][0]["session_box"].toString());
+        auto r = call (R"({"action":"surfaces","op":"move_box","track":"A3","scene":2})");
+        check (! (bool) r["isError"] && s.getDevice (0).trackOffset == 2 && s.getDevice (0).rowOffset == 0,
+               "move_box moves it to A3 (and the 8 scenes keep it at the top): " + text (r));
+        r = call (R"({"action":"surfaces","op":"off","surface":"apc-mini-mk2"})");
+        check (! (bool) r["isError"] && ! s.getDevice (0).enabled, "op off switches it off: " + text (r));
+        check (text (call (R"({"action":"surfaces"})")).contains ("\"on\": false"), "get reads it back as off");
+        r = call (R"({"action":"surfaces","op":"on","surface":"Nope"})");
+        check ((bool) r["isError"], "an unknown surface is refused: " + text (r));
+        r = call (R"({"action":"surfaces","op":"move_box"})");
+        check ((bool) r["isError"], "moving a switched-off surface's box is refused: " + text (r));
+        call (R"({"action":"surfaces","op":"on"})");
+        check (s.getDevice (0).enabled, "op on switches it on again");
+        eng.setEdit (nullptr);
     }
 }
 
@@ -13224,6 +13877,7 @@ int main (int argc, char** argv)
     drumSequencerTests (host, pool, props, dir);
     sessionTests (host, pool, props, dir);
     launchRecordingTests (host, pool, props, dir);
+    controlSurfaceTests (host, pool, props);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

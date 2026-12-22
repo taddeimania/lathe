@@ -8,6 +8,10 @@ Source/
                         side is in Engine.cpp's "Session" section (launch queue, quantized launches, follow
                         actions, recording into a slot, the launch log), the assistant's in Assistant/SessionTool.cpp;
                         writeLaunchRecording puts a recorded performance on the arrangement
+  Control/ControlMap.*  controller maps (docs/controllers.md): the map format (JSON), the action list with permanent names, parsing that refuses bad maps
+  Control/ControlSurfaces.* control surfaces: finds a map's ports, the MIDI thread only queues, the message thread runs actions (launches
+                        through Engine's launch queue), fader pickup, the session box, lights every 30 ms; BuiltinMaps.cpp holds the
+                        APC mini mk2, APC Key 25 mk2 and Launchpad Pro MK3 maps and their shared palette, from the makers' docs
   Model/Keys.*          the key lane: scales, key names (read and spelled), the key at a beat; where notes sit on a guitar, bass, ukulele and keyboard
   Model/Chords.*        a key's chords by degree (numerals, 7ths, sus, power; letter spelling) and their voicings on guitar, bass, ukulele and keyboard
   Model/GettingStarted.* Help > Getting Started's steps, ticked in the settings at the milestones' moments (kept locally either way)

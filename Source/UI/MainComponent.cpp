@@ -7,6 +7,7 @@
 #include "PlayAlong.h"
 #include "CompareWindow.h"
 #include "../Compare/Compare.h"
+#include "../Control/ControlSurfaces.h"
 #include "../Assistant/AssistantShared.h"
 #include "../Devices/Device.h"
 #include "../Devices/Sampler.h"
@@ -342,7 +343,7 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
                               "if it crashes again, only it stops. (Right-click it to change this.)";
         }
     }
-    engine.onDeviceChanged = [this] { refreshAll(); };
+    engine.onDeviceChanged = [this] { if (surfaces != nullptr) surfaces->refresh(); refreshAll(); };
     engine.onRecordingFinished = [this] { refreshAll(); milestones::reach (settings, "recorded"); gettingstarted::tick (settings, "recorded"); };
 
     host.onFavouritesChanged = [this]
@@ -447,6 +448,19 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     compare = std::make_unique<Compare> (engine, edit, settings);
     ctx.compare = compare.get();
 
+    // Control surfaces (docs/controllers.md): the APCs and the Launchpad light up and launch clips as soon as they're
+    // plugged in. Not for --screenshots, which mustn't light up whatever is on the desk.
+    if (! forScreenshots)
+    {
+        surfaces = std::make_unique<control::ControlSurfaces> (edit, engine, &settings);
+        surfaces->getSelectedTrack = [this] { return ctx.selection.trackId; };
+        surfaces->selectTrack = [this] (int id) { ctx.selectTrack (id); };
+        surfaces->onChange = [this] { session.repaint(); arrangement.repaint(); };
+        surfaces->showStatus = [this] (const String& st) { setStatus (st); };
+        ctx.surfaces = surfaces.get();
+        surfaces->refresh();
+    }
+
     // AI assistant (MCP) connection: off unless you turned it on (Options > AI Assistant).
     if (! forScreenshots)
     {
@@ -519,6 +533,8 @@ MainComponent::~MainComponent()
     if (aiAssistant != nullptr)
         aiAssistant->onActivity = nullptr;   // a dialog may keep it alive a moment longer
     aiAssistant.reset();   // before the project and engine it reads
+    ctx.surfaces = nullptr;
+    surfaces.reset();      // the pads go dark
     ctx.compare = nullptr;
     compare.reset();
     notes->removeChangeListener (this);

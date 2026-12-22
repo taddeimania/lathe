@@ -3,6 +3,33 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.27.0
+
+- **Play the Launch view with an APC or a Launchpad.** Plug in an Akai APC mini mk2 or APC Key 25 mk2, or a
+  Novation Launchpad Pro MK3, and its pads light up in your clips' colours. Press a pad to launch its clip and a scene button to launch the row. Nothing to set
+  up.
+- **The pads show what's happening.** A playing clip pulses, a clip about to start blinks, a recording slot is
+  red, and an armed track's empty slots glow dim red, ready to record into.
+- **The session box.** The pads show 8 tracks by 8 scenes (8 by 5 on the Key 25), outlined in the Launch view
+  in the surface's own colour. Hold Shift and press the arrows to move it.
+- **Shift modes.** Shift and a scene button turn the track buttons into Clip Stop, Solo, Mute, Rec Arm or
+  Select. Shift and Volume, Pan, Send or Device turn the faders (or the Key 25's knobs) into levels, pans,
+  sends, or the selected track's device knobs. The mini's ninth fader is the master.
+- **Faders pick up.** After you move the box or change mode, a fader waits until it passes the track's level
+  before it takes over, so nothing jumps. A move is one undo step and overrides an automation lane, the same
+  as moving the control with the mouse.
+- **The Launchpad Pro MK3** works in its DAW mode: Lathe has the Session layout, the arrows move the box, the
+  Track Select row selects, arms, mutes, solos or stops tracks (pick with the buttons below it), and Shift
+  gives Undo, Redo, Click and Tap. Its Note, Chord and Custom modes still play your instruments.
+- **Pads don't play notes.** While a surface is on, its control port is left out of every track's "All" MIDI
+  input. The APC Key 25 mk2's keyboard and the Launchpad's Note mode still play your instruments.
+- **Settings > Control surfaces** switches each surface on or off. Off, its pads go dark. They also go dark
+  when Lathe quits.
+- **The assistant** sees which surfaces are plugged in and where their boxes are, and can switch them and
+  move their boxes.
+- Built on controller maps: small files that say what each control does. A later version will let you make
+  your own for any controller. See the guide's new Control surfaces page.
+
 ## New in 0.26.1
 
 - **LFO labels read cleanly.** An LFO region's label no longer starts with a stray "â ¿", and its strip is

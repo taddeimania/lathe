@@ -3,6 +3,7 @@
 #include "../Engine/Engine.h"
 
 namespace lathe { class Compare; }
+namespace lathe::control { class ControlSurfaces; }
 namespace lathe::devices { class DrumSampler; class KeysSampler; }
 
 namespace lathe::assistant
@@ -20,6 +21,9 @@ public:
 
     /** The Compare window's versions (compare_mix). The app sets it; null: no Compare. */
     Compare* compare = nullptr;
+    /** Control surfaces (the APCs, the Launchpad Pro MK3): listed by describe_session, switched and moved by launch_view
+        surfaces. The app sets it; null: none. */
+    control::ControlSurfaces* surfaces = nullptr;
 
     /** A tool that takes a while (measure_performance, compare_processing_cores): Lathe plays
         for real meanwhile, so it runs on the message thread's timer, not in one call. */
@@ -130,6 +134,9 @@ private:
     var slotsOf (const Track&) const;
     /** One line about the session for describe_session; void when the song has none. */
     var sessionSummary() const;
+    /** The connected control surfaces: map, on or off, ports and the session box. */
+    var surfacesSummary() const;
+    var surfacesAction (const var& args, String& status);
 
     /** The installed plug-in a name means: exact name first, then a unique partial match.
         Sets `error` (naming the candidates when it's ambiguous) and returns nothing otherwise. */

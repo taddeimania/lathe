@@ -377,6 +377,8 @@ var Tools::describeSession() const
         set (o, "groups", groups);
     if (auto sessionView = sessionSummary(); ! sessionView.isVoid())
         set (o, "launch_view", sessionView);
+    if (auto list = surfacesSummary(); list.size() > 0)
+        set (o, "control_surfaces", list);
 
     Array<var> problems;
     for (auto& p : findProblems())

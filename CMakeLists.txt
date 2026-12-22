@@ -185,6 +185,9 @@ target_sources(Lathe PRIVATE
     Source/Main.cpp
     Source/Model/Edit.cpp
     Source/Model/Session.cpp
+    Source/Control/ControlMap.cpp
+    Source/Control/ControlSurfaces.cpp
+    Source/Control/BuiltinMaps.cpp
     Source/Model/Keys.cpp
     Source/Model/Chords.cpp
     Source/Model/NoteEdit.cpp
@@ -426,6 +429,9 @@ if(LATHE_BUILD_TESTS)
         Source/Assistant/SessionWatch.cpp
         Source/Model/Edit.cpp
         Source/Model/Session.cpp
+        Source/Control/ControlMap.cpp
+        Source/Control/ControlSurfaces.cpp
+        Source/Control/BuiltinMaps.cpp
         Source/Model/Keys.cpp
         Source/Model/Chords.cpp
         Source/Model/NoteEdit.cpp

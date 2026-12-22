@@ -1,4 +1,5 @@
 #include "Dialogs.h"
+#include "../Control/ControlSurfaces.h"
 #include "../Cloud/Milestones.h"
 #include "../Model/GettingStarted.h"
 #include "../Cloud/CrashReports.h"
@@ -87,6 +88,11 @@ public:
         addAndMakeVisible (cores);
         coresNote = makeNote (*this, labels, "Lathe plays tracks and their plug-ins on several cores at once, so big sessions "
                                              "fit where one core runs out. If a plug-in misbehaves, try 1.");
+
+        // Control surfaces (docs/controllers.md): an on/off switch per connected surface.
+        surfacesHeading = makeHeading (*this, labels, "Control surfaces");
+        surfacesNote = makeNote (*this, labels, {});
+        rebuildSurfaces();
 
         pluginHeading = makeHeading (*this, labels, "VST3 plug-ins");
         pluginNote = makeNote (*this, labels, {});
@@ -221,6 +227,12 @@ public:
         coresNote->setBounds (r.removeFromTop (34));
         r.removeFromTop (10);
 
+        surfacesHeading->setBounds (r.removeFromTop (22));
+        for (auto* t : surfaceToggles)
+            t->setBounds (r.removeFromTop (24).withTrimmedLeft (4).withWidth (520));
+        surfacesNote->setBounds (r.removeFromTop (48));
+        r.removeFromTop (10);
+
         pluginHeading->setBounds (r.removeFromTop (22));
         pluginNote->setBounds (r.removeFromTop (62));
         auto folderRow = r.removeFromTop (24);
@@ -260,7 +272,56 @@ public:
 
 private:
     void changeListenerCallback (ChangeBroadcaster*) override   { updateNotes(); }
-    void timerCallback() override                               { updateNotes(); }
+    void timerCallback() override
+    {
+        updateNotes();
+        if (surfacesSignature() != shownSurfaces)   // one plugged in or out
+        {
+            rebuildSurfaces();
+            resized();
+        }
+    }
+
+    String surfacesSignature() const
+    {
+        String sig;
+        if (auto* s = ctx.surfaces)
+            for (int i = 0; i < s->numDevices(); ++i)
+                sig << s->getDevice (i).map->id << "|" << s->getDevice (i).inputPort << "|" << (int) s->getDevice (i).enabled << ";";
+        return sig;
+    }
+
+    void rebuildSurfaces()
+    {
+        surfaceToggles.clear();
+        shownSurfaces = surfacesSignature();
+        auto* s = ctx.surfaces;
+        const int n = s != nullptr ? s->numDevices() : 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const auto& d = s->getDevice (i);
+            auto* t = surfaceToggles.add (new ToggleButton (d.map->name + "  (" + d.inputPort + ")"));
+            t->setToggleState (d.enabled, dontSendNotification);
+            t->setTooltip (d.enabled ? "On: its pads launch clips in the session box (the outline in the Launch view) and light up. "
+                                       "Its control port is left out of tracks' \"All\" MIDI input."
+                                     : "Off: its lights are dark and its port is an ordinary MIDI input.");
+            const auto id = d.map->id;
+            t->onClick = [this, t, id]
+            {
+                if (auto* surfaces = ctx.surfaces)
+                    if (const int index = surfaces->findDevice (id); index >= 0)
+                        surfaces->setEnabled (index, t->getToggleState());
+                shownSurfaces = surfacesSignature();
+            };
+            addAndMakeVisible (t);
+        }
+        surfacesNote->setText (n == 0 ? "Lathe works with the Akai APC mini mk2 and APC Key 25 mk2 and the Novation Launchpad Pro MK3: plug one in and it shows up here, "
+                                        "lights up and launches clips in the Launch view. See the guide's Control surfaces page."
+                                      : "The outline in the Launch view shows which tracks and scenes the pads play; the arrow buttons "
+                                        "move it (with Shift on an APC). Keyboards (the APC Key 25 mk2's keys, the Launchpad's Note mode) "
+                                        "stay ordinary MIDI inputs.",
+                               dontSendNotification);
+    }
     void componentMovedOrResized (Component&, bool, bool wasResized) override
     {
         // The device list changed size by itself (another device type, MIDI devices coming and going).
@@ -292,6 +353,9 @@ private:
     OwnedArray<Label> labels;
     Label *audioHeading {}, *offsetNote {}, *pluginHeading {}, *pluginNote {}, *startupHeading {}, *rateLabel {};
     Label *processingHeading {}, *coresLabel {}, *coresNote {}, *privacyHeading {}, *privacyNote {}, *crashLabel {}, *crashNote {};
+    Label *surfacesHeading {}, *surfacesNote {};
+    OwnedArray<ToggleButton> surfaceToggles;
+    String shownSurfaces;
     ComboBox crashBox;
     ToggleButton shareMilestones;
     HyperlinkButton whatsSent;

@@ -105,6 +105,10 @@ Launch any of them. Each time round, it either repeats or moves on, so the part 
 
 Put the loop in the slot under the intro. On the intro, set **Then** to Next clip. Leave the loop alone. Launch the intro.
 
+## Playing it with a controller
+
+An Akai APC mini mk2 or APC Key 25 mk2, or a Novation Launchpad Pro MK3, plays the grid with pads that light up in the clips' colours. Plug one in and it works. The Launch view outlines the part of the grid its pads show. See [Control surfaces](controllers.md).
+
 ## Sharing and the assistant
 
 Launch clips are saved with the song and go through [Lathe Cloud](lathe-cloud.md); a song that has them needs Lathe 0.24 or newer to push. The [AI assistant](ai-assistant.md) can fill the grid, set launch settings and launch clips. Only you can record, but while you do, what the assistant launches is recorded too.

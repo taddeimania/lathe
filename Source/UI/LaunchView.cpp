@@ -4,6 +4,7 @@
 #include "../Devices/Sampler.h"
 #include "../Devices/KeysSampler.h"
 #include "../Model/MidiImport.h"
+#include "../Control/ControlSurfaces.h"
 
 namespace lathe
 {
@@ -544,6 +545,34 @@ void LaunchView::paint (Graphics& g)
             else
                 for (auto& item : ctx.clipDrag->items)
                     outline (dropTrack + item.trackOffset, dropRow + item.rowOffset);
+        }
+
+        // The session box: the tracks and scenes each control surface's pads show, one outline each.
+        if (auto* surfaces = ctx.surfaces; surfaces != nullptr && numTracks() > 0)
+        {
+            const Colour boxColours[] = { Colour (0xffffb340), Colour (0xff4fd3ff), Colour (0xffd97cff) };
+            int outlines = 0;
+            for (int i = 0; i < surfaces->numDevices(); ++i)
+            {
+                const auto& d = surfaces->getDevice (i);
+                if (! d.enabled)
+                    continue;
+                const int lastTrack = jmin (numTracks(), d.trackOffset + surfaces->boxColumns (i)) - 1;
+                const int lastRow = d.rowOffset + surfaces->boxRows (i) - 1;
+                if (lastTrack < d.trackOffset)
+                    continue;
+                const auto colour = boxColours[outlines++ % 3];
+                const auto box = cellBounds (d.trackOffset, d.rowOffset).getUnion (cellBounds (lastTrack, lastRow)).toFloat().expanded (1.0f);
+                g.setColour (colour);
+                g.drawRoundedRectangle (box, 4.0f, 2.0f);
+                g.setFont (theme::font (10.5f, true));
+                const auto label = d.map->name;
+                const int w = GlyphArrangement::getStringWidthInt (g.getCurrentFont(), label) + 10;
+                const auto tag = Rectangle<float> (box.getX() + 6.0f, box.getBottom() - 15.0f, (float) w, 14.0f);
+                g.fillRoundedRectangle (tag, 3.0f);
+                g.setColour (theme::textOn (colour));
+                g.drawText (label, tag, Justification::centred, false);
+            }
         }
     }
 

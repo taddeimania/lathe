@@ -210,6 +210,27 @@ public:
     /** Closes every MIDI input refreshMidiDevices() opened. Part of closing down: see ~Engine. */
     void closeMidiInputs();
     StringArray getMidiOutputNames() const;
+
+    // --- control surfaces (Control/ControlSurfaces.h)
+    /** Gets every message (SysEx too) from a claimed input, on the MIDI thread: queue it and return. */
+    struct ControlListener
+    {
+        virtual ~ControlListener() = default;
+        virtual void controlMidi (const String& portName, const MidiMessage&) noexcept = 0;
+    };
+    /** Installs (or with nullptr removes) the listener. Message thread. */
+    void setControlListener (ControlListener*);
+    /** The inputs a control surface uses (by port name): they're left out of a track's "All" MIDI
+        input, so pads don't play notes, and their messages go to the listener. A track that picks
+        one by name still hears it. Message thread. */
+    void setClaimedMidiInputs (const StringArray& portNames);
+    StringArray getClaimedMidiInputs() const   { return claimedNames; }
+    /** An incoming message from the input with this identifier: what the MIDI callback does, so
+        tests can play MIDI in without a device. Any thread but the audio thread. */
+    void receiveMidi (const String& inputId, const MidiMessage&);
+    /** For tests: an input with no device behind it, kept until the engine goes. Message thread. */
+    void addSimulatedMidiInput (const String& inputId, const String& name);
+
     double getCpuUsage() const              { return deviceManager.getCpuUsage(); }
     int getRecordOffsetSamples() const;
     int getGraphLatency() const noexcept    { return graphLatency; }
@@ -380,6 +401,11 @@ private:
     std::vector<MidiBuffer> liveMidi;                                // audio thread
     StringArray midiInputIds, midiInputNames;
     StringArray openedMidiInputs;   // every input ever opened, unplugged ones too (message thread)
+    std::vector<char> claimedInputs;   // parallel to collectors: a control surface's (guarded like them)
+    StringArray claimedNames;          // message thread
+    StringArray simulatedIds, simulatedNames;   // tests' inputs (message thread)
+    std::atomic<ControlListener*> controlListener { nullptr };
+    void updateClaimed();               // message thread: claimedInputs from claimedNames
     std::map<String, std::unique_ptr<MidiOutput>> midiOutputs;
     MidiDeviceListConnection midiDeviceConnection;
 

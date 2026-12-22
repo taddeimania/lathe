@@ -1,6 +1,7 @@
 #include "AssistantTools.h"
 #include "AssistantShared.h"
 #include "Notation.h"
+#include "../Control/ControlSurfaces.h"
 
 // The `session` tool: the Launch view's grid for the AI assistant (docs/ai-assistant.md), 1:1 with
 // what the Launch view does: read the grid, put clips in slots, set how they launch and what
@@ -173,6 +174,8 @@ var Tools::session (const var& args, String& status)
     const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
     if (action == "get")
         return toolText (JSON::toString (sessionGrid(), true, 4));
+    if (action == "surfaces")
+        return surfacesAction (args, status);
 
     if (engine.isRecording() || engine.isCountingIn())
         if (action != "launch")
@@ -631,6 +634,106 @@ var Tools::session (const var& args, String& status)
         return toolText ("launch is slot (track and scene), scene, stop (a track), stop_all or back_to_arrangement.", true);
     }
 
-    return toolText ("action is get, set_clip, set_launch, scenes or launch.", true);
+    return toolText ("action is get, set_clip, set_launch, scenes, launch or surfaces.", true);
+}
+
+//==============================================================================
+var Tools::surfacesSummary() const
+{
+    Array<var> list;
+    if (surfaces == nullptr)
+        return list;
+    for (int i = 0; i < surfaces->numDevices(); ++i)
+    {
+        const auto& d = surfaces->getDevice (i);
+        var o = obj();
+        set (o, "surface", d.map->name);
+        set (o, "id", d.map->id);
+        set (o, "on", d.enabled);
+        set (o, "map", d.map->name + " (built in)");
+        set (o, "port", d.inputPort);
+        set (o, "lights", d.outputPort.isNotEmpty() ? d.outputPort : String ("no output port found, so no lights"));
+        if (d.enabled)
+        {
+            set (o, "session_box", surfaces->describeBox (i));
+            set (o, "box_first_track", d.trackOffset + 1);
+            set (o, "box_first_scene", d.rowOffset + 1);
+            set (o, "box_size", String (surfaces->boxColumns (i)) + " tracks x " + String (surfaces->boxRows (i)) + " scenes");
+            var modes = obj();
+            for (auto& [group, value] : d.modes)
+                set (modes, group.toRawUTF8(), value);
+            set (o, "modes", modes);
+            if (d.shiftHeld)
+                set (o, "shift", "held");
+        }
+        list.add (o);
+    }
+    return list;
+}
+
+var Tools::surfacesAction (const var& args, String& status)
+{
+    const auto op = args.getProperty ("op", "get").toString().trim().toLowerCase();
+    if (surfaces == nullptr || surfaces->numDevices() == 0)
+        return op == "get" ? toolText ("No control surface is connected. Lathe works with an APC mini mk2, an APC Key 25 mk2 and a Launchpad Pro MK3: plug one in "
+                                       "and it shows up here (and in Settings > Control surfaces).")
+                           : toolText ("No control surface is connected.", true);
+    if (op == "get")
+        return toolText (JSON::toString (surfacesSummary(), true, 4));
+
+    // Which surface: named, or the only one.
+    int index = -1;
+    if (args.hasProperty ("surface"))
+    {
+        index = surfaces->findDevice (args["surface"].toString());
+        if (index < 0)
+            return toolText ("No connected surface called " + q (args["surface"].toString()) + ". launch_view surfaces lists them.", true);
+    }
+    else if (surfaces->numDevices() == 1)
+        index = 0;
+    else
+        return toolText ("Two surfaces are connected: say which with \"surface\".", true);
+    const auto& d = surfaces->getDevice (index);
+
+    if (op == "on" || op == "off")
+    {
+        surfaces->setEnabled (index, op == "on");
+        status = "AI assistant: " + d.map->name + " turned " + op;
+        return toolText (d.map->name + (op == "on" ? String (" is on: its pads launch clips and show the session box.")
+                                                    : String (" is off: its lights are dark and its port is an ordinary MIDI input again."))
+                         + " (As Settings > Control surfaces; not part of the song, so not an undo step.)");
+    }
+    if (op == "move_box")
+    {
+        if (! d.enabled)
+            return toolText (d.map->name + " is off. Turn it on first (op on).", true);
+        int track = d.trackOffset, row = d.rowOffset;
+        if (args.hasProperty ("track"))
+        {
+            auto t = findTrack (args["track"]);
+            const auto it = t == nullptr ? edit.tracks.end() : std::find (edit.tracks.begin(), edit.tracks.end(), t);
+            if (it == edit.tracks.end())
+                return toolText ("No audio or MIDI track called " + q (args["track"].toString()) + ".", true);
+            track = (int) (it - edit.tracks.begin());
+        }
+        if (args.hasProperty ("scene"))
+        {
+            const auto v = args["scene"];
+            row = -1;
+            if (v.isInt() || v.isInt64() || v.isDouble() || v.toString().trim().containsOnly ("0123456789"))
+                row = (int) v - 1;
+            else
+                for (int r = 0; r < (int) edit.scenes.size(); ++r)
+                    if (edit.scenes[(size_t) r].name.equalsIgnoreCase (v.toString().trim()))
+                        row = r;
+            if (row < 0)
+                return toolText ("Say the scene as its row (1 is the top) or its name.", true);
+        }
+        surfaces->moveBox (index, track, row);
+        status = "AI assistant: moved " + d.map->name + "'s box";
+        return toolText (d.map->name + "'s session box now covers " + surfaces->describeBox (index)
+                         + ". (It stays inside the song, so it may stop short of where you asked.)");
+    }
+    return toolText ("surfaces op is get, on, off or move_box.", true);
 }
 } // namespace lathe::assistant

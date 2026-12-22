@@ -8,6 +8,7 @@ namespace lathe
 {
 class NotesController;
 class Compare;
+namespace control { class ControlSurfaces; }
 
 /** Clips being dragged with the mouse from the Launch view or the arrangement, to either one. */
 struct ClipDrag
@@ -51,6 +52,7 @@ struct AppContext
     std::function<void()> showDevices;   // opens the device panel (plug-ins and EQ) for the selected track
     NotesController* notes = nullptr;    // notes on the open song (set once the cloud is up)
     Compare* compare = nullptr;          // the Compare window's versions (set by MainComponent)
+    control::ControlSurfaces* surfaces = nullptr;   // the APCs, the Launchpad and other control surfaces (set by MainComponent)
 
     /** Which mix the mixer's faders, pans and mutes edit: -1 = the main mix, else a cue mix id. */
     int mixLayer = -1;
