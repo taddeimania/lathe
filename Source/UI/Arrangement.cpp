@@ -1028,7 +1028,7 @@ public:
         {
             // (The engine records straight through, ignoring the loop.)
             const double from = ctx.engine.recordStartBeats.load();
-            const double to = ctx.engine.getPlayheadBeats();
+            const double to = owner.drawnPlayheadBeats();   // up to the line, which glides
             for (int i = 0; i < (int) edit.tracks.size(); ++i)
             {
                 auto& t = *edit.tracks[(size_t) i];
@@ -1060,7 +1060,7 @@ public:
         {
             const float w = recording ? 2.0f : 1.5f;
             g.setColour (recording ? theme::record : theme::accent);
-            g.fillRect (Rectangle<float> (owner.beatToX (ctx.engine.getPlayheadBeats()) - w * 0.5f, 0.0f, w, (float) contentBottom));
+            g.fillRect (Rectangle<float> (owner.beatToX (owner.drawnPlayheadBeats()) - w * 0.5f, 0.0f, w, (float) contentBottom));
         }
     }
 
@@ -2090,10 +2090,12 @@ ArrangementView::ArrangementView (AppContext& c) : ctx (c)
     }
 
     refresh();
+    vblank = std::make_unique<VBlankAttachment> (this, [this] { updatePlayhead(); });
 }
 
 ArrangementView::~ArrangementView()
 {
+    vblank.reset();
     hbar.removeListener (this);
     vbar.removeListener (this);
 }
@@ -2276,12 +2278,22 @@ void ArrangementView::tick()
     else if (rec)
     {
         const int x1 = jmax (0, roundToInt (beatToX (ctx.engine.recordStartBeats.load())) - 2);
-        const int x2 = roundToInt (beatToX (ctx.engine.getPlayheadBeats())) + 4;
+        const int x2 = roundToInt (beatToX (jmax (playheadBeats, ctx.engine.getPlayheadBeats()))) + 4;
         if (x2 > x1)
             lanes->repaint (x1, 0, x2 - x1, lanes->getHeight());
     }
 
-    const float x = ctx.engine.isPlaying() ? beatToX (ctx.engine.getPlayheadBeats()) : -100.0f;
+}
+
+void ArrangementView::updatePlayhead()
+{
+    const bool playing = ctx.engine.isPlaying();
+    const double beats = playing ? ctx.engine.getDisplayPlayheadBeats() : 0.0;
+    // Between two blocks that came a little early or late, it could step back a hair: hold it
+    // instead. A real jump back (the loop, a seek) is far more than a 16th.
+    if (! playing || beats >= playheadBeats || playheadBeats - beats > 0.25)
+        playheadBeats = beats;
+    const float x = playing ? beatToX (playheadBeats) : -100.0f;
     if (std::abs (x - lastPlayheadX) >= 0.5f)
     {
         // Keep the playhead on screen while playing (unless Follow Playhead is off).

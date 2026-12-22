@@ -338,7 +338,13 @@ private:
         now = tuner.read();
         if (now.note.midi >= 0)
             shownCents += 0.35f * (now.note.cents - shownCents);   // a steady needle
-        presetBox.setSelectedId (tuner.getCurrentProgram() + 1, dontSendNotification);
+        // Only when the preset changed: a pick reaches onChange a moment later, and setting the
+        // menu back in between would lose it.
+        if (const int p = tuner.getCurrentProgram(); p != shownPreset)
+        {
+            shownPreset = p;
+            presetBox.setSelectedId (p + 1, dontSendNotification);
+        }
         repaint (display);
     }
 
@@ -347,6 +353,7 @@ private:
     float shownCents = 0.0f;
     Rectangle<int> display;
     ComboBox presetBox;
+    int shownPreset = -2;   // the preset the menu was last set to show
     Slider reference;
     Label referenceLabel;
     TextButton mute { "Mute" };

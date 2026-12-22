@@ -78,9 +78,9 @@ Click a pad to see its controls:
 
 - **Pitch:** Tune (semitones) and Fine (cents).
 - **Sample:** Start and End (the part of the sample it plays, shown on the waveform) and Reverse.
-- **Envelope:** Attack, Decay (Full plays the whole sample) and Mode. **One-shot** plays to the end, however short the note. **Gate** stops when the note ends.
+- **Envelope:** Attack, Decay (Full plays the whole sample) and Mode. **One-shot** plays to the end, however short the note, even when the loop jumps back or you press Stop. **Gate** stops when the note ends.
 - **Filter:** a low-pass, with Cutoff (Open: no filter), Resonance and **Vel > Filter**, which makes softer notes darker.
-- **Pad:** Level, Pan and **Choke**. Pads in the same choke group cut each other off. The three hats start in group 1, so the closed and pedal hats stop the open hat.
+- **Pad:** Level, Pan and **Choke**. Pads in the same choke group cut each other off. The three hats start in group 1, so the closed and pedal hats stop the open hat. Hits on the same step don't cut each other: an open and a closed hat together both sound, and the next closed hat cuts the open one.
 - Playing harder is louder, as on Drums. **Output** sets the level of every pad together.
 
 Every knob can be [automated](automation.md). Loading, clearing and pasting samples, loading a kit and letting go of a knob are all undo steps.

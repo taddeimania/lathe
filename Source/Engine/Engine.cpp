@@ -1805,6 +1805,40 @@ double Engine::getPlayheadBeats() const
     return (double) positionSamples.load() / edit->samplesPerBeat (sr);
 }
 
+double Engine::getDisplayPlayheadBeats() const
+{
+    const double sr = deviceRate.load() > 0 ? deviceRate.load() : 48000.0;
+    if (edit == nullptr)
+        return 0.0;
+    int64 pos = 0, loopStart = -1, loopEnd = -1;
+    double dueMs = 0.0, blockMs = 0.0;
+    bool rolling = false;
+    for (int tries = 0; tries < 8; ++tries)
+    {
+        const auto before = clockSeq.load (std::memory_order_acquire);
+        pos = clockPos.load (std::memory_order_relaxed);
+        dueMs = clockDueMs.load (std::memory_order_relaxed);
+        blockMs = clockBlockMs.load (std::memory_order_relaxed);
+        loopStart = clockLoopStart.load (std::memory_order_relaxed);
+        loopEnd = clockLoopEnd.load (std::memory_order_relaxed);
+        rolling = clockRolling.load (std::memory_order_relaxed);
+        std::atomic_thread_fence (std::memory_order_acquire);
+        if ((before & 1u) == 0 && before == clockSeq.load (std::memory_order_relaxed))
+            break;
+    }
+    // A seek or Stop since that block, or no audio running: the position as it is.
+    if (! rolling || ! playing.load() || seekRequest.load() >= 0 || blockMs <= 0.0)
+        return getPlayheadBeats();
+
+    // `pos` is where the playhead is when the next block is due. Before then it's that much
+    // behind; after (a late block) it may run on half a block, no more.
+    const double ms = jlimit (-blockMs, blockMs * 0.5, Time::getMillisecondCounterHiRes() - dueMs);
+    double at = (double) pos + ms * 0.001 * sr;
+    if (loopEnd > loopStart && loopStart >= 0 && at < (double) loopStart && pos >= loopStart)
+        at = (double) loopEnd - ((double) loopStart - at);   // just before a loop jump: still at the end
+    return jmax (0.0, at) / edit->samplesPerBeat (sr);
+}
+
 void Engine::seekTo (double beats)
 {
     if (edit == nullptr)
@@ -2371,6 +2405,7 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
                                                int n, const AudioIODeviceCallbackContext&)
 {
     ScopedNoDenormals noDenormals;
+    const double callbackStartMs = Time::getMillisecondCounterHiRes();
 
     for (int i = 0; i < numOut; ++i)
         if (out[i] != nullptr)
@@ -2549,7 +2584,26 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
         }
     }
 
+    // A loop jump or auto-stop right at the end of this block: its notes off goes out at the
+    // start of the next one (the first sample after the jump), not lost with this block.
+    if (notesOff)
+        notesOffRequest = true;
+
     positionSamples = pos;
+
+    // The playhead's clock (getDisplayPlayheadBeats).
+    {
+        const double blockMs = n * 1000.0 / g.sampleRate;
+        const bool looping = rolling && g.loop && ! rec;
+        clockSeq.fetch_add (1, std::memory_order_acq_rel);
+        clockPos.store (pos, std::memory_order_relaxed);
+        clockDueMs.store (callbackStartMs + blockMs, std::memory_order_relaxed);
+        clockBlockMs.store (blockMs, std::memory_order_relaxed);
+        clockLoopStart.store (looping ? g.loopStart : -1, std::memory_order_relaxed);
+        clockLoopEnd.store (looping ? g.loopEnd : -1, std::memory_order_relaxed);
+        clockRolling.store (rolling, std::memory_order_relaxed);
+        clockSeq.fetch_add (1, std::memory_order_release);
+    }
 
     // The Compare window playing: it replaces what goes out of the master's outputs.
     if (auto* outside = outsideLive.load (std::memory_order_acquire); outside != nullptr && outside->isPlaying() && ! playing.load())

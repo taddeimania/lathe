@@ -91,7 +91,7 @@ Got the stems of a song (from a bandmate, a session, another DAW)? Choose **File
 ## The loop, the start marker and the playhead
 
 - The **start marker** is where Play starts and Paste goes. Click empty lane space to move it there.
-- The **loop**: drag in the top strip of the ruler to set it, then press **L** (or **Loop**) to turn it on. Lathe plays it over and over, and Compare and the AI assistant's listening use it too.
+- The **loop**: drag in the top strip of the ruler to set it, then press **L** (or **Loop**) to turn it on. Lathe plays it over and over, and Compare and the AI assistant's listening use it too. When it jumps back, notes still playing end the way they would if you let go of the key: a drum hit plays on to its end, a synth note rings out through its release.
 - **Stop** twice goes back to the start of the song.
 - **Follow** (**F**) scrolls the arrangement to keep the playhead in view while the song plays.
 

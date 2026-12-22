@@ -456,7 +456,14 @@ private:
 
     void syncFromDevice()
     {
-        presetBox.setSelectedId (device.getCurrentProgram() + 1, dontSendNotification);
+        // A menu reports a pick a moment later (asynchronously), so
+        // the panel's timer must only follow the device when its preset has changed, or it puts the
+        // old one back in that moment and the pick is lost (likely in a busy song).
+        if (const int p = device.getCurrentProgram(); p != shownPreset)
+        {
+            shownPreset = p;
+            presetBox.setSelectedId (p + 1, dontSendNotification);
+        }
         if (device.modeParam().isNotEmpty())
         {
             const int mode = device.geti (device.modeParam().toRawUTF8());
@@ -516,6 +523,7 @@ private:
 
     Device& device;
     ComboBox presetBox;
+    int shownPreset = -2;   // the preset the menu was last set to show
     TextButton prevPreset { "<" }, nextPreset { ">" }, actionButton;
     OwnedArray<TextButton> modeButtons;
     OwnedArray<SectionView> sectionViews;

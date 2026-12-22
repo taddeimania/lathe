@@ -24,8 +24,11 @@ public:
 
     /** Re-reads the edit: rebuilds track headers if tracks changed, then repaints. */
     void refresh();
-    /** Playhead and meters, ~30x a second. */
+    /** Meters and the rest, ~30x a second (the playhead moves on the display's own refresh). */
     void tick();
+    /** Where the playhead is drawn, in beats (Engine::getDisplayPlayheadBeats, never stepping
+        back by a hair between blocks). */
+    double drawnPlayheadBeats() const noexcept   { return playheadBeats; }
 
     void resized() override;
     void paint (Graphics&) override;
@@ -180,6 +183,11 @@ private:
     double scrollBeats = 0.0;
     int scrollY = 0;
     float lastPlayheadX = -100.0f;
+    double playheadBeats = 0.0;
+    /** Moves the playhead: on every refresh of the display, so it glides rather than stepping in
+        time with the 30 Hz tick and the audio blocks. */
+    void updatePlayhead();
+    std::unique_ptr<VBlankAttachment> vblank;
 
     std::unique_ptr<Ruler> ruler;
     std::unique_ptr<KeyLane> keyLane;

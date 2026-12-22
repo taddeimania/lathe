@@ -2092,6 +2092,12 @@ void drumSamplerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props,
                "the hats start in choke group 1, the rest in none");
         out = renderSampler (d, { { 0, on (46) }, { 4800, on (42) } }, 12000);
         check (near (out.l[4000], 0.25f) && sounding (out.l, 6000) == 0, "the closed hat chokes the open hat");
+        // On the same step, both play, whichever the part lists first; the next closed hat cuts it.
+        out = renderSampler (d, { { 0, on (46) }, { 0, on (42) }, { 4800, on (42) } }, 12000);
+        const auto other = renderSampler (d, { { 0, on (42) }, { 0, on (46) }, { 4800, on (42) } }, 12000);
+        check (near (out.l[100], 0.35f) && near (out.l[2000], 0.25f) && sounding (out.l, 6000) == 0
+                   && [&] { for (size_t i = 0; i < out.l.size(); ++i) if (std::abs (out.l[i] - other.l[i]) > 1.0e-6f) return false; return true; }(),
+               "an open and a closed hat on the same step both sound, in either order, until the next closed hat");
         d.setControl (6, "choke", 0.0f);
         out = renderSampler (d, { { 0, on (46) }, { 4800, on (42) } }, 12000);
         check (near (out.l[8000], 0.25f), "with its choke group off, the open hat rings on");
@@ -2494,6 +2500,248 @@ double amplitudeAt (const std::vector<float>& v, int from, int to, double hz, do
         im += v[(size_t) i] * std::sin (ph);
     }
     return 2.0 * std::sqrt (re * re + im * im) / jmax (1, to - from);
+}
+
+/** All notes off (a loop jump, Stop) ends notes the way a note-off does: one-shot drum hits play
+    on, held notes ring out through their release. All sound off is the one that cuts. */
+void allNotesOffTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    using devices::DrumSampler;
+    using devices::KeysSampler;
+    std::cout << "All notes off: notes finish, all sound off cuts" << std::endl;
+
+    const auto adir = dir.getChildFile ("allnotesoff");
+    adir.deleteRecursively();
+    adir.createDirectory();
+    devices::drumSamplerHooks() = {};
+    devices::keysSamplerHooks() = {};
+
+    auto near = [] (float a, float b, float tol = 1.0e-4f) { return std::abs (a - b) <= tol; };
+    auto sounding = [] (const std::vector<float>& v, size_t from = 0, size_t to = SIZE_MAX)
+    {
+        int n = 0;
+        for (size_t i = from; i < jmin (to, v.size()); ++i)
+            if (std::abs (v[i]) > 1.0e-6f)
+                ++n;
+        return n;
+    };
+    auto peak = [] (const std::vector<float>& v, size_t from, size_t to)
+    {
+        float p = 0.0f;
+        for (size_t i = from; i < jmin (to, v.size()); ++i)
+            p = jmax (p, std::abs (v[i]));
+        return p;
+    };
+    const auto ano = MidiMessage::allNotesOff (10), aso = MidiMessage::allSoundOff (10);
+    auto firstDiff = [] (const std::vector<float>& a, const std::vector<float>& b, size_t from, size_t count)
+    {
+        for (size_t i = from; i < jmin (from + count, a.size(), b.size()); ++i)
+            if (a[i] != b[i])
+                return String ((int64) i) + ": " + String (a[i], 6) + " vs " + String (b[i], 6);
+        return String ("none");
+    };
+    const auto openWav = writeSampleWav (adir.getChildFile ("In/Open.wav"), std::vector<float> (48000, 0.25f));
+    const auto flatWav = writeSampleWav (adir.getChildFile ("In/Flat.wav"), std::vector<float> (48000, 0.5f));
+
+    // The Drum Sampler: a one-shot pad plays to its end, a gated pad stops.
+    {
+        DrumSampler d;
+        d.loadPad (6, openWav);   // the open hat, one-shot
+        auto out = renderSampler (d, { { 0, MidiMessage::noteOn (10, 46, 1.0f) }, { 2400, ano } }, 60000);
+        check (near (out.l[8000], 0.25f) && near (out.l[47000], 0.25f) && sounding (out.l, 48100) == 0,
+               "Drum Sampler: a one-shot pad plays to its end through all notes off");
+        out = renderSampler (d, { { 0, MidiMessage::noteOn (10, 46, 1.0f) }, { 2400, aso } }, 12000);
+        check (near (out.l[2000], 0.25f) && sounding (out.l, 2400 + 300) == 0, "...and all sound off stops it within a few ms");
+        d.setControl (6, "mode", 1.0f);
+        out = renderSampler (d, { { 0, MidiMessage::noteOn (10, 46, 1.0f) }, { 2400, ano } }, 12000);
+        check (near (out.l[2000], 0.25f) && sounding (out.l, 2400 + 600) == 0, "a gated pad stops at all notes off, as at its note-off");
+    }
+
+    // The Keys Sampler: notes go into their release, the pedal doesn't hold them.
+    {
+        KeysSampler k;
+        k.loadSample (flatWav);
+        k.setControl ("attack", 0.0f);
+        k.setControl ("sustain", 1.0f);
+        k.setControl ("release", 200.0f);
+        auto out = renderKeys (k, { { 0, MidiMessage::noteOn (1, 60, 1.0f) }, { 4800, MidiMessage::allNotesOff (1) } }, 48000);
+        const float held = peak (out.l, 4000, 4800);
+        check (held > 0.1f && peak (out.l, 4800 + 2400, 4800 + 2600) > held * 0.05f && peak (out.l, 4800 + 2400, 4800 + 2600) < held
+                   && peak (out.l, 4800 + 24000, 48000) < held * 0.001f,
+               "Keys Sampler: all notes off lets the note ring out through its release, not cut it");
+        out = renderKeys (k, { { 0, MidiMessage::noteOn (1, 60, 1.0f) }, { 100, MidiMessage::controllerEvent (1, 64, 127) },
+                               { 4800, MidiMessage::allNotesOff (1) } }, 48000);
+        check (peak (out.l, 4800 + 24000, 48000) < held * 0.001f, "...and the sustain pedal doesn't keep it going");
+        out = renderKeys (k, { { 0, MidiMessage::noteOn (1, 60, 1.0f) }, { 4800, MidiMessage::allSoundOff (1) } }, 12000);
+        check (sounding (out.l, 4800 + 300) == 0, "all sound off cuts it within a few ms");
+    }
+
+    // The synths: the same, through their own envelopes.
+    for (const char* id : { "poly", "bass" })
+    {
+        const auto* info = [id] { for (auto& i : devices::all()) if (i.id == id) return &i; return (const devices::Info*) nullptr; }();
+        auto render = [&] (const MidiMessage& end)
+        {
+            auto inst = devices::create (devices::describe (*info));
+            if (auto* dev = dynamic_cast<devices::Device*> (inst.get()))
+            {
+                dev->set ("release", 100.0f);    // a short release, so it's over well inside the render
+                if (String (id) == "poly")
+                    dev->set ("chorus", 0.0f);   // the chorus's own 50 ms echo isn't a note
+            }
+            inst->prepareToPlay (48000.0, 256);
+            std::vector<float> l;
+            AudioBuffer<float> buf (2, 256);
+            for (int at = 0; at < 48000; at += 256)
+            {
+                MidiBuffer midi;
+                if (at == 0)    midi.addEvent (MidiMessage::noteOn (1, 48, 1.0f), 0);
+                if (at == 9728) midi.addEvent (end, 0);
+                buf.clear();
+                inst->processBlock (buf, midi);
+                l.insert (l.end(), buf.getReadPointer (0), buf.getReadPointer (0) + 256);
+            }
+            return l;
+        };
+        const auto rel = render (MidiMessage::allNotesOff (1)), cut = render (MidiMessage::allSoundOff (1));
+        const float before = peak (rel, 8000, 9728);
+        check (before > 0.01f && peak (rel, 9728 + 240, 9728 + 1200) > before * 0.05f && peak (cut, 9728 + 240, 48000) < before * 0.001f
+                   && peak (rel, 40000, 48000) < before * 0.01f,
+               String (info->name) + ": all notes off releases the note (" + String (peak (rel, 9728 + 240, 9728 + 1200) / before, 2)
+                   + " of its level 5 ms on), all sound off cuts it, and it dies away (cut " + String (peak (cut, 9728 + 240, 48000) / before, 4)
+                   + ", end " + String (peak (rel, 40000, 48000) / before, 4) + ")");
+    }
+
+    // In a song: a hit just before the loop end plays on after the jump, exactly as without the loop.
+    {
+        Edit e;
+        e.tempo = 120.0;   // a beat is 24000 samples
+        const auto* info = [] { for (auto& i : devices::all()) if (i.id == "drumsampler") return &i; return (const devices::Info*) nullptr; }();
+        auto t = e.addTrack (TrackKind::midi, "Drums");
+        auto slot = std::make_shared<PluginSlot>();
+        slot->description = devices::describe (*info);
+        slot->instance = devices::create (slot->description);
+        t->plugins.push_back (slot);
+        auto* d = dynamic_cast<DrumSampler*> (slot->instance.get());
+        check (d != nullptr && d->loadPad (6, openWav).isEmpty(), "a song with a Drum Sampler");
+        Clip c;
+        c.id = e.newId();
+        c.kind = ClipKind::midi;
+        c.start = 0.0;
+        c.length = 4.0;
+        c.notes.push_back ({ 46, 3.5, 0.25, 1.0f });   // at 84000: the hat rings for a second, past the loop end at 96000
+        t->clips.push_back (c);
+
+        const int total = 150016;
+        const auto plain = renderLive (host, pool, props, e, 256, total, 1);
+        e.loopEnabled = true;
+        e.loopStart = 0.0;
+        e.loopEnd = 4.0;
+        const auto looped = renderLive (host, pool, props, e, 256, total, 1);
+        const auto looped4 = renderLive (host, pool, props, e, 64, total, 4);
+        check (peak (plain.l, 100000, 130000) > 0.05f && firstDiff (looped.l, plain.l, 84000, 48000) == "none" && firstDiff (looped.r, plain.r, 84000, 48000) == "none",
+               "a one-shot hit just before the loop end plays on after the jump, sample for sample as without the loop (first difference " + firstDiff (looped.l, plain.l, 84000, 48000) + ")");
+        check (sameSamples (looped.l, looped4.l) && sameSamples (looped.r, looped4.r), "the same in blocks of 64 on four cores");
+        check (sounding (looped.l, 133000, 150016) == 0, "and nothing hangs on after it");
+
+        e.loopEnabled = false;
+        const auto stopped = renderLive (host, pool, props, e, 256, total, 1,
+                                         [] (Engine& eng, int64 done) { if (done == 90112) eng.stop(); });
+        check (firstDiff (stopped.l, plain.l, 84000, 48000) == "none" && firstDiff (stopped.r, plain.r, 84000, 48000) == "none", "Stop lets a one-shot hit finish (first difference " + firstDiff (stopped.l, plain.l, 84000, 48000) + ")");
+        check (sounding (stopped.l, 133000, 150016) == 0, "and plays nothing more");
+    }
+
+    // A synth note held across the loop end goes into its release at the jump, and ends.
+    {
+        Edit e;
+        e.tempo = 120.0;
+        const auto* info = [] { for (auto& i : devices::all()) if (i.id == "poly") return &i; return (const devices::Info*) nullptr; }();
+        auto t = e.addTrack (TrackKind::midi, "Pad");
+        auto slot = std::make_shared<PluginSlot>();
+        slot->description = devices::describe (*info);
+        slot->instance = devices::create (slot->description);
+        if (auto* dev = dynamic_cast<devices::Device*> (slot->instance.get()))
+        {
+            dev->set ("release", 100.0f);
+            dev->set ("chorus", 0.0f);
+        }
+        t->plugins.push_back (slot);
+        Clip c;
+        c.id = e.newId();
+        c.kind = ClipKind::midi;
+        c.start = 0.0;
+        c.length = 8.0;
+        c.notes.push_back ({ 48, 3.0, 3.0, 1.0f });   // beats 3 to 6, past the loop end at 4
+        t->clips.push_back (c);
+        e.loopEnabled = true;
+        e.loopStart = 0.0;
+        e.loopEnd = 4.0;
+        // In blocks of 256 the loop end (96000) falls right at the end of a block, where its notes
+        // off used to be lost and the note hung; in blocks of 997 it falls inside one.
+        for (const int block : { 256, 997 })
+        {
+            const auto out = renderLive (host, pool, props, e, block, 168000, 1);
+            const float held = peak (out.l, 90000, 96000);
+            check (held > 0.01f && peak (out.l, 96000 + 240, 96000 + 1200) > held * 0.05f && peak (out.l, 150000, 168000) < held * 0.001f,
+                   "blocks of " + String (block) + ": a synth note held across the loop end releases at the jump ("
+                       + String (peak (out.l, 96000 + 240, 96000 + 1200) / held, 2) + " of its level 5 ms on) and doesn't hang ("
+                       + String (peak (out.l, 150000, 168000) / held, 4) + " a second later)");
+        }
+    }
+}
+
+/** The playhead drawn between audio blocks (Engine::getDisplayPlayheadBeats). */
+void playheadClockTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "The playhead glides between audio blocks" << std::endl;
+    Edit e;
+    e.tempo = 120.0;   // a beat is 24000 samples at 48 kHz
+    e.addTrack (TrackKind::midi, "Synth");
+    Engine eng (host, pool, props);
+    eng.setProcessingThreads (1);
+    eng.setEdit (&e);
+    const int block = 4800;   // 100 ms: long enough to see where it is inside one
+    FakeDevice dev (2, 2, 0, 0, block);
+    eng.audioDeviceAboutToStart (&dev);
+    eng.rebuild();
+    AudioBuffer<float> outs (2, block);
+    auto run = [&] { eng.audioDeviceIOCallbackWithContext (nullptr, 0, outs.getArrayOfWritePointers(), 2, block, {}); };
+
+    check (std::abs (eng.getDisplayPlayheadBeats() - eng.getPlayheadBeats()) < 1.0e-9, "stopped: it's where the playhead is");
+    e.insertMarker = 0.0;
+    eng.play();
+    for (int i = 0; i < 4; ++i)
+        run();   // 19200 samples: 0.8 beats
+    const double end = eng.getPlayheadBeats(), blockBeats = block / 24000.0;
+    const double justAfter = eng.getDisplayPlayheadBeats();
+    check (justAfter <= end + 1.0e-9 && justAfter >= end - blockBeats - 1.0e-9,
+           "straight after a block it's drawn up to a block behind, as the sound is (" + String (justAfter, 3) + " of " + String (end, 3) + ")");
+    Thread::sleep (50);
+    const double later = eng.getDisplayPlayheadBeats();
+    check (later > justAfter + blockBeats * 0.3 && later <= end + blockBeats * 0.5 + 1.0e-9,
+           "half a block later it has moved on with the clock, between blocks (" + String (justAfter, 3) + " -> " + String (later, 3) + ")");
+    Thread::sleep (200);
+    check (eng.getDisplayPlayheadBeats() <= end + blockBeats * 0.5 + 1.0e-9, "with no block coming it runs on half a block at most");
+
+    // Looping: just after the jump back, it's drawn at the end of the loop, not before its start.
+    eng.stop();
+    e.loopEnabled = true;
+    e.loopStart = 1.0;
+    e.loopEnd = 1.6;   // 38400: the end of the 8th block
+    eng.rebuild();
+    e.insertMarker = 1.0;
+    eng.play();
+    run();
+    run();   // 1.0 -> 1.4
+    run();   // to 1.6, jumping back to 1.0
+    const double wrapped = eng.getDisplayPlayheadBeats();
+    check (std::abs (eng.getPlayheadBeats() - 1.0) < 1.0e-9 && wrapped >= 1.6 - blockBeats - 1.0e-9 && wrapped <= 1.6 + 1.0e-9,
+           "just after a loop jump it's still drawn at the loop's end (" + String (wrapped, 3) + ")");
+    eng.seekTo (3.0);
+    check (std::abs (eng.getDisplayPlayheadBeats() - 3.0) < 1.0e-9, "a seek shows straight away");
+    eng.stop();
+    eng.audioDeviceStopped();
+    eng.setEdit (nullptr);
 }
 
 void keysSamplerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
@@ -12419,6 +12667,8 @@ int main (int argc, char** argv)
     automationTests (host, pool, props, dir);
     drumSamplerTests (host, pool, props, dir);
     keysSamplerTests (host, pool, props, dir);
+    allNotesOffTests (host, pool, props, dir);
+    playheadClockTests (host, pool, props);
     midiInputChannelTests (host, pool, props);
     midiInputCloseTests (host, pool, props);
     drumSequencerTests (host, pool, props, dir);

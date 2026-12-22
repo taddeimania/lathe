@@ -68,6 +68,11 @@ public:
         recording stops (docs/launch.md, "Recording what you launch"). Any thread. */
     bool isRecordingLaunches() const noexcept   { return recording.load() && launchRecording.load(); }
     double getPlayheadBeats() const;
+    /** Where to draw the playhead now (message thread), in beats. The position itself only moves
+        once per audio block, and a busy computer runs blocks unevenly, so drawn as it is the line
+        jumps in uneven steps. This moves it smoothly between blocks, at the speed of the clock,
+        from when each block was due (the device's steady rhythm, not when it finished). */
+    double getDisplayPlayheadBeats() const;
     void seekTo (double beats);
     std::atomic<bool> metronomeOn { false };
     /** Bars of click before recording starts (when you press record while stopped). 0 = off. */
@@ -426,6 +431,13 @@ private:
     std::atomic<int> loopPassesLeft { 0 };
     std::atomic<bool> autoStopped { false };   // the audio thread stopped; the timer moves the playhead back
     std::atomic<int64> positionSamples { 0 }, seekRequest { -1 };
+    // For getDisplayPlayheadBeats: the position at the end of the last block, when that will be
+    // "now" (the block's start plus its length), and the loop it wraps in. Written by the audio
+    // thread between two bumps of clockSeq (odd while writing), read by the message thread.
+    std::atomic<uint32> clockSeq { 0 };
+    std::atomic<int64> clockPos { 0 }, clockLoopStart { -1 }, clockLoopEnd { -1 };
+    std::atomic<double> clockDueMs { 0.0 }, clockBlockMs { 0.0 };
+    std::atomic<bool> clockRolling { false };
     std::atomic<double> deviceRate { 0.0 };
     std::atomic<int> deviceBlock { 0 };
     bool rebuildAfterExport = false;

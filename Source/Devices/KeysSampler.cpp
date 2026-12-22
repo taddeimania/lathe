@@ -833,11 +833,19 @@ void KeysSampler::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
             pedal (true);
         else if (m.isSustainPedalOff())
             pedal (false);
+        // All notes off (a loop jump, Stop) lets every note go, pedal and all: they ring out
+        // through their release. All sound off silences them at once.
         else if (m.isAllNotesOff() || m.isAllSoundOff())
         {
             for (auto& v : voices)
-                if (v->isActive())
-                    v->fadeOut (m.isAllSoundOff() ? 3.0f : 10.0f);
+            {
+                if (! v->isActive())
+                    continue;
+                if (m.isAllSoundOff())
+                    v->fadeOut (3.0f);
+                else
+                    v->release();
+            }
             stackSize = 0;
             pedalDown = false;
             deferred.fill (false);

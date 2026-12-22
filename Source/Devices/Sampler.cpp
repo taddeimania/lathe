@@ -698,7 +698,10 @@ void DrumSampler::noteOn (int pad, float velocity, int)
             continue;
         if (v.tag == pad)
             v.fadeOut (3.0f);   // the same pad again: like a drum machine's channel
-        else if (group > 0 && chokeGroup[(size_t) v.tag] == group)
+        // A choke cuts what was already playing, never a hit at the same instant: an open and a
+        // closed hat on the same step both start (whichever the part lists first), and the next
+        // closed hat cuts the open one, as on a drum machine.
+        else if (group > 0 && chokeGroup[(size_t) v.tag] == group && ! v.justStarted())
             v.fadeOut (6.0f);
     }
     sampler::Voice* free = nullptr;
@@ -778,10 +781,18 @@ void DrumSampler::processBlock (AudioBuffer<float>& buffer, MidiBuffer& midi)
             if (const int pad = padForNote (m.getNoteNumber()); pad >= 0)
                 noteOff (pad);
         }
-        else if (m.isAllNotesOff() || m.isAllSoundOff())
+        // All notes off (a loop jump, Stop) is a note-off for every pad: one-shots play on to
+        // their end, gated pads stop as they would. All sound off silences everything at once.
+        else if (m.isAllSoundOff())
+        {
             for (auto& v : voices)
                 if (v.isActive())
-                    v.fadeOut (m.isAllSoundOff() ? 3.0f : 10.0f);
+                    v.fadeOut (3.0f);
+        }
+        else if (m.isAllNotesOff())
+            for (auto& v : voices)
+                if (v.isActive())
+                    v.release();
     });
 
     // The output level, smoothed per sample (so it's the same in any size of block).

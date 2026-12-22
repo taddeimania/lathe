@@ -281,9 +281,19 @@ public:
                 bend = (float) (m.getPitchWheelValue() - 8192) / 8192.0f * 2.0f;
             else if (m.isAllNotesOff() || m.isAllSoundOff())
             {
+                // All notes off (a loop jump, Stop) lets the note go into its release; all
+                // sound off silences it at once.
                 held.clear();
-                amp.reset();
-                filt.reset();
+                if (m.isAllSoundOff())
+                {
+                    amp.reset();
+                    filt.reset();
+                }
+                else
+                {
+                    amp.noteOff();
+                    filt.noteOff();
+                }
             }
         });
 
@@ -494,9 +504,19 @@ public:
             else if (m.isAllNotesOff() || m.isAllSoundOff())
                 for (auto& v : voices)
                 {
+                    // All notes off (a loop jump, Stop): every note goes into its release.
+                    // All sound off: silent at once.
+                    if (m.isAllSoundOff())
+                    {
+                        v.amp.reset();
+                        v.filt.reset();
+                    }
+                    else if (v.held)
+                    {
+                        v.amp.noteOff();
+                        v.filt.noteOff();
+                    }
                     v.held = false;
-                    v.amp.reset();
-                    v.filt.reset();
                 }
         });
     }

@@ -556,7 +556,7 @@ void AutomationLaneView::paint (Graphics& g)
         const bool rec = ctx.engine.isRecording();
         const float w = rec ? 2.0f : 1.5f;
         g.setColour (rec ? theme::record : theme::accent);
-        g.fillRect (Rectangle<float> (owner.beatToX (ctx.engine.getPlayheadBeats()) - w * 0.5f, 0.0f, w, h));
+        g.fillRect (Rectangle<float> (owner.beatToX (owner.drawnPlayheadBeats()) - w * 0.5f, 0.0f, w, h));
     }
 }
 

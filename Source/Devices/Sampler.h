@@ -85,6 +85,8 @@ public:
     void render (float* l, float* r, int n, const Settings&);
     bool isActive() const noexcept        { return sample != nullptr; }
     bool isFading() const noexcept        { return fadeStep > 0.0f; }
+    /** Started at this very sample (nothing of it played yet): a hit at the same instant. */
+    bool justStarted() const noexcept     { return sample != nullptr && time == 0; }
     const Sample* playing() const noexcept { return sample; }
     void stop() noexcept                  { sample = nullptr; }
     int tag = -1;                         // the pad it plays (or any number the owner likes)

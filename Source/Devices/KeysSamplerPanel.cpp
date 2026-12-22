@@ -702,7 +702,17 @@ private:
             pickPreset (((device.getCurrentProgram() + delta) % n + n) % n);
     }
 
-    void syncPreset()   { presetBox.setSelectedId (device.getCurrentProgram() + 1, dontSendNotification); }
+    void syncPreset()
+    {
+        // A menu reports a pick a moment later (asynchronously), so
+        // the panel's timer must only follow the device when its preset has changed, or it puts the
+        // old one back in that moment and the pick is lost (likely in a busy song).
+        if (const int p = device.getCurrentProgram(); p != shownPreset)
+        {
+            shownPreset = p;
+            presetBox.setSelectedId (p + 1, dontSendNotification);
+        }
+    }
 
     void say (const String& text, bool isError)
     {
@@ -776,6 +786,7 @@ private:
     KeysSampler& device;
     TextButton loadButton { "Load Sample..." }, prevPreset { "<" }, nextPreset { ">" };
     ComboBox presetBox;
+    int shownPreset = -2;   // the preset the menu was last set to show
     OwnedArray<SectionView> sections;
     Rectangle<int> infoBounds, waveBounds, keysBounds;
     std::vector<float> peaks;
