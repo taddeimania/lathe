@@ -110,8 +110,19 @@ private:
     void deleteSelected();
     String readout (double beat, float value) const;
 
+    /** The LFO region under a point, and which part: 1 its left edge, 2 its right edge, 3 its
+        tab (the strip along its top). -1 if none. */
+    int lfoHit (Point<float>, int& part) const;
+    Rectangle<float> lfoBounds (const LfoRegion&) const;
+    void openLfoEditor (int index);
+    /** "Add LFO" from the menu: over the selected range, or the bar under the mouse. */
+    void addLfoAt (double beat);
+
     std::set<int> selected;
-    enum class Mode { none, pending, points, marquee, bend };
+    std::optional<std::pair<double, double>> range;   // a time range picked with the marquee (beats)
+    int lfoIndex = -1;
+    LfoRegion lfoGrab;
+    enum class Mode { none, pending, points, marquee, bend, lfoPending, lfoMove, lfoLeft, lfoRight };
     Mode mode = Mode::none;
     AutoLane before;                 // the lane as the drag found it
     std::set<int> dragging;
@@ -161,5 +172,16 @@ namespace autoui
     void addLaneRow (Edit&, Track&);
     /** Hides a lane's row (an empty lane goes). The last row hidden hides the track's lanes. */
     void hideLane (Edit&, Track&, const AutoTarget&);
+
+    // --- LFO regions (one undo step each; the assistant's set_lfo does the same)
+    /** Adds an LFO region from `from` to `to` (beats) on the lane, making the lane if it has to
+        (with a point holding the control's value, so the LFO rides on that). Returns its index. */
+    int addLfo (Edit&, Track&, const AutoTarget&, double from, double to);
+    /** A region's colour: one bright colour per shape. */
+    Colour lfoColour (LfoShape);
+    /** "Sine 1/8, 30%": what a region's tab says. */
+    String lfoLabel (const LfoRegion&);
+    /** Opens the LFO editor for a lane's region, pointing at screenArea. */
+    void showLfoEditor (AppContext&, std::shared_ptr<Track>, const AutoTarget&, int index, Rectangle<int> screenArea);
 }
 } // namespace lathe

@@ -144,7 +144,7 @@ var Service::callLongTool (const String& name, const var& args, const std::atomi
                     StringArray off;
                     for (auto& t : ctx.edit.allTracks())
                         for (auto& l : t->automation)
-                            if (l.isKnown() && ! l.points.empty() && ! l.on)
+                            if (l.isKnown() && l.hasContent() && ! l.on)
                                 off.add (t->name + " " + (l.target.kind == AutoKind::param ? ctx.edit.laneName (*t, l.target) : ctx.edit.laneName (l.target).toLowerCase()));
                     String n;
                     if (const auto o = ctx.edit.describeOverridden(); o.isNotEmpty())

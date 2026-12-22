@@ -75,6 +75,9 @@ private:
     /** A track's automation lanes: what each drives, whether it plays, and its points (all of
         them up to 64, else a summary). `full` false: one line for describe_session. */
     var automationOf (const Track&, bool full) const;
+    /** edit_session's set_lfo: adds, edits, removes, flattens or re-rolls an LFO region on a
+        lane (from_bar/to_bar already read). Returns what was done, or empty with `error`. */
+    String setLfo (const var& change, Track&, const AutoTarget&, bool ranged, double from, double to, String& error);
     var pluginList (const Track&) const;
     String describeInput (const Track&) const;
     String describeOutput (const Track&) const;

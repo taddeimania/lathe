@@ -1497,7 +1497,8 @@ std::unique_ptr<AutomationSet> Engine::compileAutomation (Edit& e, double sr)
                 continue;
             // A parameter changes on the 64-sample grid, and a step lands there as a step (the
             // plug-in smooths its own controls).
-            set->curves.push_back (std::make_unique<AutoCurve> (AutoCurve::compile (lane, spb, lane.target.kind == AutoKind::param ? 0.0 : declick)));
+            set->curves.push_back (std::make_unique<AutoCurve> (AutoCurve::compile (lane, spb, lane.target.kind == AutoKind::param ? 0.0 : declick,
+                                                                                    e.beatsPerBar(), sr)));
             const auto* curve = set->curves.back().get();
             switch (lane.target.kind)
             {

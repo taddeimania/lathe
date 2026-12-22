@@ -29,6 +29,32 @@ Every gesture is one step in Edit > Undo and in the Undo History.
 
 A new lane starts with a point at the beginning that holds the control's current value, so adding points later in the song doesn't change what plays before them. Before a lane's first point and after its last, the lane holds that point's value. Volume and send lanes run on the fader's scale: a straight line between two points sounds like pushing the fader up or down steadily.
 
+## LFO regions
+
+Instead of drawing a pattern point by point, let part of a lane move by itself. Pick some bars on any lane (drag across empty space: the bars you drag over are highlighted, on the grid), right-click and choose **Add LFO**. Without a picked range, it goes on the bar under the pointer. That stretch becomes an LFO region: a coloured block with its waveform drawn over the lane (since 0.26.0).
+
+**It rides on the line.** The value you've drawn under the region is the LFO's centre, so the two work together: draw a slow filter rise across eight bars, put a 1/8 triangle over it, and the filter wobbles on its way up. The LFO never takes the control past its own range.
+
+Click the strip along the top of a region to open its settings:
+
+| | |
+|---|---|
+| **Shape** | Sine, Triangle, Saw Up, Saw Down, Square (with a **Width**: how much of each cycle it spends up), Random Steps (a new value each cycle, like sample and hold) and Smooth Random (glides from one random value to the next). Each shape has its own colour. |
+| **Rate** | Tied to the tempo, from 1/32 to 8 bars, each also dotted or triplet; or **Free**, in Hz (0.01 to 40). Bars follow the song's time signature. |
+| **Depth** | How far it moves, as a part of the control's whole range, from one extreme to the other. |
+| **Phase** | Where in its cycle it starts. |
+| **Moves** | Around the line (both ways), above it only, or below it only. |
+| **Re-roll** | New random values for the random shapes. |
+| **Flatten to Points** | Turns the region into ordinary points that play it closely (steps, on mute or a switch) and removes the region, so you can edit it by hand. |
+| **Remove** | Takes the region away; the line under it plays as drawn. |
+
+- Drag the strip along its top to move a region, and its left or right edge to make it shorter or longer. Regions land on the grid (Cmd/Ctrl: anywhere) and stop at their neighbours; an LFO added over another one replaces that part of it. The waveform starts at the region's start, so it moves with it.
+- The points under a region are still the line: drag them as usual.
+- The lane's right-click menu also has **Edit LFO**, **Re-roll LFO**, **Flatten LFO to Points** and **Remove LFO** for the region under the pointer. **Clear Lane** clears its regions too.
+- Every change is one step in Edit > Undo; a slider drag is one step.
+- **Mute and switches step.** On a mute lane, or a plug-in's switch or menu, the LFO snaps to the control's values, so a square on mute is a stutter (that's what Add LFO gives you on a mute lane). Each step takes the same 3 ms as a drawn one, so nothing clicks; on a fader or a knob, the jumps in a square, a saw or random steps take 3 ms too, and the LFO fades in and out over 3 ms at the region's edges.
+- **It plays the same every time.** An LFO is worked out from where the song is, not from how long it has been playing: a loop starts it again from the same place in its cycle, jumping the playhead lands on the right value, and exports, stems and bounces play exactly what you hear, on any number of processing cores. Random shapes take their values from the region's seed, so they repeat too, until you re-roll.
+
 ## Plug-in knobs
 
 A plug-in lane runs from the knob's lowest setting at the bottom to its highest at the top, on the knob's own scale, and the readout shows its own units ("2.5 kHz", "-6.0 dB", "Saw"). A switch or a menu (a wave shape, a filter type) always steps from one choice to the next.
@@ -51,7 +77,7 @@ A plug-in lane runs from the knob's lowest setting at the bottom to its highest 
 
 Exports, stems, Bounce Group, Compare and the assistant's `analyze_mix` and `compare_mix` play the song as you hear it: lanes play, and an overridden or switched-off lane plays the control's own setting. The export window says when that's the case, with a **Re-enable** button. Automation lands on the exact sample it was drawn on, with plug-in delay compensation and on every number of processing cores.
 
-The assistant sees each track's lanes (`describe_track`) and writes them with `edit_session`: a ramp, such as a fade-out over the last four bars, or a list of points. Writing a lane re-enables it. See [The AI assistant](ai-assistant.md).
+The assistant sees each track's lanes (`describe_track`) and writes them with `edit_session`: a ramp, such as a fade-out over the last four bars, or a list of points. Writing a lane re-enables it. It works with LFO regions the same way you do (`set_lfo`: add, edit, move, remove, flatten and re-roll), and `describe_track` lists each lane's regions with their settings. See [The AI assistant](ai-assistant.md).
 
 ## Sharing a song with automation
 
@@ -62,3 +88,4 @@ Songs with automation need Lathe 0.17 or newer. Everyone in the band should upda
 - In a push's summary, automation shows per track: "volume automation added (bars 65-69, 3 points)", "pan automation changed in bars 12-14", "Poly Synth › Cutoff automation added".
 - Songs with plug-in lanes need Lathe 0.17.1 to push (0.17.0 keeps the lanes, but its saves lose the tags they find their plug-ins by). Which lanes you have open is yours alone, and never a change or a conflict.
 - If you and a bandmate change the same lane, Lathe asks which to keep, as for any other conflict. Different lanes on the same track merge.
+- Songs with LFO regions need Lathe 0.26.0. Older Lathes would play the lanes without them and drop them when they save, so they refuse to open the song (it's format 3) and Lathe Cloud turns away their pushes to it. A song without LFO regions still opens in Lathe 0.17 and newer. A change to a region is a change to its lane: "volume LFO added in bars 9-12".

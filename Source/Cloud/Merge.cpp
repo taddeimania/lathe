@@ -1,5 +1,6 @@
 #include "Merge.h"
 #include "ProjectDiff.h"
+#include "../Model/Edit.h"
 
 namespace lathe::cloud
 {
@@ -433,7 +434,7 @@ private:
                     for (auto* key : { "name", "pluginName", "steps" })
                         to->removeProperty (key);
                 if (auto* pts = o->getProperty ("points").getArray(); pts != nullptr && pts->isEmpty()
-                    && o->getProperty ("target")["kind"].toString() != "param")
+                    && o->getProperty ("lfo").size() == 0 && o->getProperty ("target")["kind"].toString() != "param")
                     return var();   // an empty lane is only a row someone opened
             }
             return c;
@@ -467,8 +468,10 @@ private:
                 {
                     if (! content (lane).isObject())
                         return String ("removed it");
-                    const int n = lane["points"].size();
-                    return "drew " + String (n) + (n == 1 ? " point" : " points") + (lane.getProperty ("on", true) ? String() : String (", turned off"));
+                    const int n = lane["points"].size(), lfos = lane["lfo"].size();
+                    return "drew " + String (n) + (n == 1 ? " point" : " points")
+                           + (lfos > 0 ? String (", ") + String (lfos) + (lfos == 1 ? " LFO" : " LFOs") : String())
+                           + (lane.getProperty ("on", true) ? String() : String (", turned off"));
                 };
                 String what = name["target"]["kind"].toString();
                 if (what == "param")
@@ -496,6 +499,13 @@ private:
                                       list->remove (i);
                               if (mine.isObject())
                                   list->add (copyOf (mine));
+                              // Your lane's LFO regions need the format that has them.
+                              if (mine["lfo"].size() > 0)
+                                  if (auto* po = p.getDynamicObject())
+                                  {
+                                      po->setProperty ("version", jmax ((int) p.getProperty ("version", 1), Edit::kLfoFormat));
+                                      po->setProperty ("needs", jmax ((int) p.getProperty ("needs", 0), Edit::kLfoFormat));
+                                  }
                           });
             }
             if (! chosen.isObject())
@@ -876,6 +886,29 @@ MergeResult mergeProjects (const var& base, const var& yours, const var& theirs)
                 o->setProperty ("needs", base["needs"]);
         }
     }
-    return Merger (base, renumberYours (base, mine, theirs), theirs).run();
+    auto result = Merger (base, renumberYours (base, mine, theirs), theirs).run();
+    // A combined song with LFO regions (from either side) needs the format that has them, so
+    // older Lathes turn it away rather than drop them.
+    if (auto* o = result.project.getDynamicObject())
+    {
+        bool lfo = false;
+        auto check = [&lfo] (const var& ch)
+        {
+            if (auto* lanes = ch["automation"].getArray())
+                for (auto& l : *lanes)
+                    lfo = lfo || l["lfo"].size() > 0;
+        };
+        check (result.project["master"]);
+        for (auto* key : { "tracks", "returns" })
+            if (auto* list = result.project[key].getArray())
+                for (auto& ch : *list)
+                    check (ch);
+        if (lfo)
+        {
+            o->setProperty ("version", jmax ((int) result.project.getProperty ("version", 1), Edit::kLfoFormat));
+            o->setProperty ("needs", jmax ((int) result.project.getProperty ("needs", 0), Edit::kLfoFormat));
+        }
+    }
+    return result;
 }
 } // namespace lathe::cloud

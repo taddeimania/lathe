@@ -421,6 +421,553 @@ float worstError (const std::vector<float>& got, int64 from, int64 to, const std
     return worst;
 }
 
+/** LFO regions on automation lanes (0.26.0). */
+void automationLfoTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    constexpr double spb = 24000.0;   // 120 BPM at 48 kHz
+    const int declick = (int) (kAutomationDeclickSeconds * 48000.0);
+    auto noPlugins = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+    auto near = [] (float a, float b, float tol = 1.0e-5f) { return std::abs (a - b) <= tol; };
+
+    std::cout << "Automation: LFO regions (shapes, rates, riding the line)" << std::endl;
+    {
+        LfoRegion r;
+        auto wave = [&] (LfoShape s, double c) { r.shape = s; return automation::lfoWave (r, c, 0.0); };
+        check (near (wave (LfoShape::sine, 0.0), 0.0f) && near (wave (LfoShape::sine, 0.25), 1.0f) && near (wave (LfoShape::sine, 0.75), -1.0f)
+                   && near (wave (LfoShape::sine, 3.25), 1.0f),
+               "sine: 0, up at a quarter, down at three quarters, every cycle");
+        check (near (wave (LfoShape::triangle, 0.25), 1.0f) && near (wave (LfoShape::triangle, 0.5), 0.0f) && near (wave (LfoShape::triangle, 0.75), -1.0f)
+                   && near (wave (LfoShape::triangle, 0.125), 0.5f),
+               "triangle: straight lines between its corners");
+        check (near (wave (LfoShape::sawUp, 0.0), -1.0f) && near (wave (LfoShape::sawUp, 0.75), 0.5f)
+                   && near (wave (LfoShape::sawDown, 0.0), 1.0f) && near (wave (LfoShape::sawDown, 0.25), 0.5f),
+               "saw up climbs, saw down falls");
+        r.width = 0.25f;
+        check (wave (LfoShape::square, 0.1) == 1.0f && wave (LfoShape::square, 0.3) == -1.0f && wave (LfoShape::square, 1.2) == 1.0f,
+               "square: up for its width, then down");
+        r.width = 0.5f;
+        r.seed = 7;
+        const float a0 = wave (LfoShape::randomSteps, 2.1), a1 = wave (LfoShape::randomSteps, 2.9), b0 = wave (LfoShape::randomSteps, 3.1);
+        check (a0 == a1 && a0 != b0 && std::abs (a0) <= 1.0f && std::abs (b0) <= 1.0f, "random steps: one value a cycle, a new one the next");
+        check (near (wave (LfoShape::smoothRandom, 3.0), b0) && near (wave (LfoShape::smoothRandom, 2.0), a0)
+                   && std::abs (wave (LfoShape::smoothRandom, 2.999) - b0) < 1.0e-3f,
+               "smooth random glides from each cycle's value to the next");
+        check (std::abs (automation::lfoWave (r, 0.001, 0.01) - automation::lfoWave (r, 0.001, 0.0)) > 0.1f || r.shape != LfoShape::sawUp,
+               "a jump can take a little time (the declick)");
+
+        AutoTarget pan = AutoTarget::pan();
+        LfoRegion q;
+        q.depth = 0.5f;
+        q.direction = LfoDirection::around;
+        check (near (automation::lfoApply (pan, q, 0.0f, 1.0f), 0.5f) && near (automation::lfoApply (pan, q, 0.0f, -1.0f), -0.5f),
+               "around the line: half the depth each way (depth is of the whole range)");
+        q.direction = LfoDirection::above;
+        check (near (automation::lfoApply (pan, q, 0.0f, -1.0f), 0.0f) && near (automation::lfoApply (pan, q, 0.0f, 1.0f), 1.0f), "above the line: up from it only");
+        q.direction = LfoDirection::below;
+        check (near (automation::lfoApply (pan, q, 0.0f, 1.0f), -1.0f) && near (automation::lfoApply (pan, q, 0.0f, -1.0f), 0.0f), "below the line: down from it only");
+        q.direction = LfoDirection::around;
+        q.depth = 1.0f;
+        check (automation::lfoApply (AutoTarget::volume(), q, 0.9f, 1.0f) == 1.0f && automation::lfoApply (AutoTarget::volume(), q, 0.1f, -1.0f) == 0.0f,
+               "it never goes past the control's range");
+
+        check (automation::lfoRateBeats ("1/8", 4.0) == 0.5 && automation::lfoRateBeats ("1/8d", 4.0) == 0.75
+                   && std::abs (automation::lfoRateBeats ("1/4t", 4.0) - 2.0 / 3.0) < 1.0e-12 && automation::lfoRateBeats ("2bar", 3.0) == 6.0
+                   && automation::lfoRateBeats ("8bar", 4.0) == 32.0 && automation::lfoRateBeats ("1/32", 4.0) == 0.125
+                   && automation::lfoRateBeats ("1/3", 4.0) == 0.0,
+               "rates: 1/32 to 8 bars, dotted and triplet, bars in the song's time signature");
+        LfoRegion pr;
+        const bool parsed = automation::parseLfoRate ("1/16 triplet", pr) && pr.synced && pr.rate == "1/16t"
+                         && automation::parseLfoRate ("2 bars", pr) && pr.rate == "2bar"
+                         && automation::parseLfoRate ("1/8 dotted", pr) && pr.rate == "1/8d"
+                         && automation::parseLfoRate ("2.5 Hz", pr) && ! pr.synced && near (pr.hz, 2.5f)
+                         && ! automation::parseLfoRate ("fast", pr) && ! automation::parseLfoRate ("1/5", pr);
+        check (parsed, "rates in words: \"1/16 triplet\", \"2 bars\", \"1/8 dotted\", \"2.5 Hz\" (and not \"fast\")");
+        check (std::abs (automation::lfoPeriodBeats (pr, 4.0, 120.0) - 0.8) < 1.0e-9, "a free rate: 2.5 Hz at 120 BPM is 0.8 of a beat");
+        check (automation::lfoRateName ("1/8d") == "1/8 dotted" && automation::lfoRateName ("1bar") == "1 bar" && automation::lfoRateName ("4bar") == "4 bars",
+               "rate names: \"1/8 dotted\", \"1 bar\", \"4 bars\"");
+
+        // Riding a ramp: a pan sweep with a 1/4 triangle over it.
+        AutoLane lane;
+        lane.target = AutoTarget::pan();
+        automation::addPoint (lane, { 0.0, -0.5f });
+        automation::addPoint (lane, { 8.0, 0.5f });
+        LfoRegion tri;
+        tri.start = 0.0;
+        tri.end = 8.0;
+        tri.shape = LfoShape::triangle;
+        tri.rate = "1/4";
+        tri.depth = 0.2f;
+        check (automation::addLfo (lane, tri, 4.0, 120.0) == 0, "an LFO goes on the lane");
+        bool rides = true;
+        for (double b : { 0.25, 2.25, 4.75, 6.5, 7.25 })
+        {
+            const float w = automation::lfoWave (tri, b / 1.0, 0.0);
+            rides = rides && near (lane.playedAt (b, 4.0, 120.0), lane.valueAt (b) + w * 0.2f, 1.0e-5f);
+        }
+        check (rides && near (lane.playedAt (2.25, 4.0, 120.0), -0.5f + 2.25f / 8.0f + 0.2f, 1.0e-5f), "it rides on the drawn line: the line is its centre");
+        check (lane.playedAt (8.5, 4.0, 120.0) == lane.valueAt (8.5), "after it, the line plays as drawn");
+
+        // Regions stay apart: one over another's middle trims it, keeping its waveform in place.
+        LfoRegion inner = tri;
+        inner.start = 2.0;
+        inner.end = 3.0;
+        inner.shape = LfoShape::sine;
+        const float before6 = lane.playedAt (6.3, 4.0, 120.0);
+        automation::addLfo (lane, inner, 4.0, 120.0);
+        check (lane.lfos.size() == 3 && lane.lfos[0].end == 2.0 && lane.lfos[1].start == 2.0 && lane.lfos[2].start == 3.0
+                   && near (lane.playedAt (6.3, 4.0, 120.0), before6, 1.0e-5f),
+               "an LFO over another's middle splits it, and the rest keeps its waveform where it was");
+        automation::setLfoSpan (lane, 1, 1.0, 5.0);
+        check (lane.lfos[1].start == 2.0 && lane.lfos[1].end == 3.0, "moving or resizing stops at its neighbours");
+        automation::removeLfo (lane, 1);
+        check (lane.lfos.size() == 2 && lane.lfoAt (2.5) == -1 && lane.lfoAt (3.5) == 1, "removing one leaves the line under it");
+
+        // isFlat: never inside a region.
+        AutoLane flat;
+        flat.target = AutoTarget::volume();
+        automation::addPoint (flat, { 0.0, -6.0f });
+        LfoRegion sq = automation::defaultLfo (flat.target, 4.0, 8.0);
+        automation::addLfo (flat, sq, 4.0, 120.0);
+        const auto fc = AutoCurve::compile (flat, spb, declick, 4.0, 48000.0);
+        check (fc.isFlat (0.0, 4096) && ! fc.isFlat (4.0 * spb + 100.0, 64) && ! fc.isFlat (4.0 * spb - 32.0, 64) && fc.isFlat (8.0 * spb + 10.0, 512),
+               "a curve isn't flat where an LFO plays (and is elsewhere)");
+        // Discrete targets snap to their steps.
+        AutoTarget menu = AutoTarget::parameter ("p-1", "mode", "Mode", 4);
+        AutoLane ml;
+        ml.target = menu;
+        automation::addPoint (ml, { 0.0, 0.5f });
+        LfoRegion mt;
+        mt.start = 0.0;
+        mt.end = 8.0;
+        mt.shape = LfoShape::triangle;
+        mt.depth = 1.0f;
+        automation::addLfo (ml, mt, 4.0, 120.0);
+        const auto mc = AutoCurve::compile (ml, spb, 0.0, 4.0, 48000.0);
+        bool snapped = true;
+        std::set<int> seen;
+        for (double x = 0.0; x < 8.0 * spb; x += 997.0)
+        {
+            const float v = mc.valueAt (x);
+            const int k = roundToInt (v * 3.0f);
+            snapped = snapped && std::abs (v * 3.0f - (float) k) < 1.0e-5f;
+            seen.insert (k);
+        }
+        check (snapped && seen.size() >= 3, "a menu's LFO snaps to its choices (it visits all " + String ((int) seen.size()) + ")");
+
+        // Random shapes are the same every time; a re-roll changes them.
+        AutoLane rl;
+        rl.target = AutoTarget::pan();
+        automation::addPoint (rl, { 0.0, 0.0f });
+        LfoRegion rr;
+        rr.start = 0.0;
+        rr.end = 16.0;
+        rr.shape = LfoShape::randomSteps;
+        rr.depth = 1.0f;
+        rr.seed = 12345;
+        automation::addLfo (rl, rr, 4.0, 120.0);
+        const auto c1 = AutoCurve::compile (rl, spb, declick, 4.0, 48000.0);
+        const auto c2 = AutoCurve::compile (rl, spb, declick, 4.0, 48000.0);
+        std::vector<float> f1 (8192), f2 (8192);
+        c1.fill (3.0 * spb, 8192, f1.data());
+        c2.fill (3.0 * spb, 8192, f2.data());
+        bool same = std::memcmp (f1.data(), f2.data(), f1.size() * sizeof (float)) == 0;
+        int differ = 0;
+        auto rolled = rl;
+        automation::rerollLfo (rolled.lfos[0]);
+        for (double b = 0.25; b < 16.0; b += 0.5)
+            differ += rl.playedAt (b, 4.0, 120.0) != rolled.playedAt (b, 4.0, 120.0) ? 1 : 0;
+        check (same && rolled.lfos[0].seed != 12345u && differ > 20, "random steps play the same values every time; re-roll picks new ones (" + String (differ) + "/32 changed)");
+        bool fillMatches = true;
+        for (int n = 0; n < 8192; n += 37)
+            fillMatches = fillMatches && f1[(size_t) n] == c1.valueAt (3.0 * spb + n);
+        check (fillMatches, "a block filled at once equals the value read sample by sample, to the bit");
+
+        // Flatten: points that play it closely, and the region goes.
+        AutoLane fl;
+        fl.target = AutoTarget::pan();
+        automation::addPoint (fl, { 0.0, -0.6f });
+        automation::addPoint (fl, { 8.0, 0.6f, AutoShape::curve, 0.5f });
+        automation::addPoint (fl, { 12.0, 0.0f });
+        for (auto shape : { LfoShape::sine, LfoShape::triangle, LfoShape::square, LfoShape::sawUp, LfoShape::smoothRandom, LfoShape::randomSteps })
+        {
+            auto f = fl;
+            LfoRegion s2;
+            s2.start = 1.0;
+            s2.end = 9.0;
+            s2.shape = shape;
+            s2.rate = "1/8d";
+            s2.depth = 0.4f;
+            s2.phase = 0.1f;
+            s2.seed = 99;
+            automation::addLfo (f, s2, 4.0, 120.0);
+            auto flatOne = f;
+            automation::flattenLfo (flatOne, 0, 4.0, 120.0);
+            float worst = 0.0f;
+            int bad = 0;
+            for (double b = 0.0; b < 12.0; b += 0.00731)
+            {
+                const float d = std::abs (f.playedAt (b, 4.0, 120.0) - flatOne.valueAt (b));
+                // Right at a jump the two can sit on either side of it.
+                if (d > 0.02f) ++bad;
+                else worst = jmax (worst, d);
+            }
+            check (flatOne.lfos.empty() && bad <= 3 && worst < 0.02f,
+                   "flattening a " + automation::lfoShapeName (shape).toLowerCase() + " matches it closely (worst " + String (worst, 4) + ", "
+                       + String ((int) flatOne.points.size()) + " points, " + String (bad) + " off at jumps)");
+        }
+        AutoLane mf;
+        mf.target = AutoTarget::mute();
+        automation::addPoint (mf, { 0.0, 0.0f });
+        LfoRegion ms;
+        ms.start = 0.0;
+        ms.end = 4.0;
+        ms.shape = LfoShape::square;
+        ms.rate = "1/4";
+        ms.depth = 1.0f;
+        ms.direction = LfoDirection::above;
+        automation::addLfo (mf, ms, 4.0, 120.0);
+        auto mflat = mf;
+        automation::flattenLfo (mflat, 0, 4.0, 120.0);
+        bool exact = true;
+        for (double b = 0.05; b < 5.0; b += 0.1)
+            exact = exact && mf.playedAt (b, 4.0, 120.0) == mflat.valueAt (b);
+        check (exact && mflat.points.size() >= 8, "flattening a mute stutter gives step points that mute and unmute in the same places");
+    }
+
+    // The engine: a session that plays a constant 1.0, so the output is the gain.
+    Edit e;
+    e.workDir = dir.getChildFile ("automation-lfo");
+    e.sampleRate = 48000.0;
+    e.tempo = 120.0;
+    auto dc = e.addTrack (TrackKind::audio, "DC");
+    dc->input.channel = -1;
+    dc->plugins.push_back (makeTestSlot (std::make_unique<DcPlugin>(), "DC"));
+    const int total = (int) (4.0 * spb);
+    {
+        auto& v = e.laneFor (*dc, AutoTarget::volume());
+        v.points.clear();
+        automation::addPoint (v, { 0.0, faderPosToDb (0.4f) });
+        automation::addPoint (v, { 4.0, faderPosToDb (0.7f) });
+        LfoRegion s;
+        s.start = 1.0;
+        s.end = 3.0;
+        s.shape = LfoShape::sine;
+        s.rate = "1/8";
+        s.depth = 0.2f;
+        automation::addLfo (v, s, 4.0, 120.0);
+    }
+    auto line = [&] (int64 n) { return 0.4f + 0.3f * (float) ((double) n / (4.0 * spb)); };
+    auto wantVol = [&] (int64 n)
+    {
+        const double beat = (double) n / spb;
+        float c = line (n);
+        if (beat >= 1.0 && beat < 3.0)
+            c += (float) std::sin (MathConstants<double>::twoPi * (beat - 1.0) / 0.5) * 0.1f;
+        return dbToGain (faderPosToDb (c));
+    };
+
+    std::cout << "Automation: LFO regions (playback)" << std::endl;
+    {
+        const auto p256 = renderLive (host, pool, props, e, 256, total);
+        int64 at = 0;
+        const float inside = worstError (p256.l, (int64) spb + declick, (int64) (3.0 * spb) - declick, wantVol, &at);
+        const float outside = jmax (worstError (p256.l, 0, (int64) spb, wantVol), worstError (p256.l, (int64) (3.0 * spb) + 1, total, wantVol));
+        check (inside < 1.0e-4f && outside < 2.0e-6f,
+               "a 1/8 sine on a volume ramp plays sample for sample (worst " + String (inside, 7) + " at " + String (at) + "; outside " + String (outside, 7) + ")");
+        bool smooth = true;
+        for (int64 n = (int64) spb - 10; n < (int64) spb + declick + 10; ++n)
+            smooth = smooth && std::abs (p256.l[(size_t) n] - p256.l[(size_t) n - 1]) < 0.01f;
+        check (smooth, "it fades in over the declick at the region's start (no click)");
+        const auto p64 = renderLive (host, pool, props, e, 64, total);
+        const auto p997 = renderLive (host, pool, props, e, 997, total);
+        check (sameSamples (p256.l, p64.l) && sameSamples (p256.l, p997.l), "the same at block sizes 64, 256 and 997, to the bit");
+        const auto mix = renderMix (host, pool, props, e, 256, 0.0, 4.0);
+        check (sameSamples (p256.l, mix.l), "an export plays the LFO exactly as playback does");
+        const auto part = renderMix (host, pool, props, e, 997, 1.37, 1.0);
+        check (sameSamples (p256.l, part.l, (size_t) (1.37 * spb), (size_t) spb), "a render that starts inside the region matches");
+
+        // Seeking: a jump lands on the right value.
+        const int seekAt = 256 * 30;
+        const auto ps = renderLive (host, pool, props, e, 256, total, 1, [&] (Engine& eng, int64 done) { if (done == seekAt) eng.seekTo (2.25); });
+        float seekErr = 0.0f;
+        for (int i = 0; i < 4000; ++i)
+            seekErr = jmax (seekErr, std::abs (ps.l[(size_t) (seekAt + i)] - p256.l[(size_t) (2.25 * spb) + (size_t) i]));
+        check (seekErr < 1.0e-6f, "after a seek it plays what's at the new position (worst " + String (seekErr, 8) + ")");
+
+        // Loops restart it in phase.
+        e.loopEnabled = true;
+        e.loopStart = 0.0;
+        e.loopEnd = 2.0;
+        const auto pl = renderLive (host, pool, props, e, 256, total);
+        float loopErr = 0.0f;
+        for (int64 n = 0; n < (int64) (2.0 * spb); ++n)
+            loopErr = jmax (loopErr, std::abs (pl.l[(size_t) (n + 2.0 * spb)] - p256.l[(size_t) n]));
+        check (loopErr < 1.0e-6f, "a loop plays the LFO again from the same place in its cycle (worst " + String (loopErr, 8) + ")");
+        e.loopEnabled = false;
+
+        // Four threads: more tracks, a random LFO on pan.
+        auto dc2 = e.addTrack (TrackKind::audio, "DC 2");
+        dc2->input.channel = -1;
+        dc2->plugins.push_back (makeTestSlot (std::make_unique<DcPlugin>(), "DC"));
+        auto& pan = e.laneFor (*dc2, AutoTarget::pan());
+        pan.points.clear();
+        automation::addPoint (pan, { 0.0, 0.0f });
+        LfoRegion rnd;
+        rnd.start = 0.5;
+        rnd.end = 3.5;
+        rnd.shape = LfoShape::randomSteps;
+        rnd.rate = "1/16";
+        rnd.depth = 0.8f;
+        rnd.seed = 4242;
+        automation::addLfo (pan, rnd, 4.0, 120.0);
+        const auto one = renderLive (host, pool, props, e, 256, total, 1);
+        const auto four = renderLive (host, pool, props, e, 256, total, 4);
+        check (sameSamples (one.l, four.l) && sameSamples (one.r, four.r), "four threads play LFOs identically to one, to the bit");
+        e.removeTrack (dc2->id);
+
+        // Mute: a square stutters, with the declick on every step.
+        e.removeLane (*dc, AutoTarget::volume());
+        dc->volumeDb = 0.0f;
+        auto& m = e.laneFor (*dc, AutoTarget::mute());
+        m.points.clear();
+        automation::addPoint (m, { 0.0, 0.0f });
+        automation::addLfo (m, automation::defaultLfo (AutoTarget::mute(), 0.0, 4.0), 4.0, 120.0);
+        Edit::findLane (*dc, AutoTarget::mute())->lfos[0].rate = "1/4";
+        const auto pm = renderLive (host, pool, props, e, 256, total);
+        float jump = 0.0f;
+        for (size_t n = 1; n < (size_t) total; ++n)
+            jump = jmax (jump, std::abs (pm.l[n] - pm.l[n - 1]));
+        const auto q = [&] (double beat) { return pm.l[(size_t) (beat * spb)]; };
+        check (near (q (0.25), 0.0f, 1.0e-6f) && near (q (0.75), 1.0f, 1.0e-6f) && near (q (1.25), 0.0f, 1.0e-6f) && near (q (3.75), 1.0f, 1.0e-6f)
+                   && near (q (4.0 - 1.0 / spb), 1.0f, 1.0e-6f),
+               "a square on mute stutters: muted for the first half of each beat (" + String (q (0.25)) + " " + String (q (0.75)) + " "
+                   + String (q (1.25)) + " " + String (q (3.75)) + " " + String (q (4.0 - 1.0 / spb)) + ")");
+        check (jump <= 0.0626f, "...and each step ramps over the declick, as a drawn one does (biggest step " + String (jump, 4) + ")");
+        const auto pm4 = renderMix (host, pool, props, e, 333, 0.0, 4.0);
+        check (sameSamples (pm.l, pm4.l), "...and an export stutters in the same samples");
+        e.removeLane (*dc, AutoTarget::mute());
+    }
+
+    std::cout << "Automation: LFO regions on a plug-in parameter" << std::endl;
+    {
+        Edit pe;
+        pe.workDir = dir.getChildFile ("automation-lfo-params");
+        pe.sampleRate = 48000.0;
+        pe.tempo = 120.0;
+        auto t = pe.addTrack (TrackKind::audio, "DC");
+        t->input.channel = -1;
+        t->plugins.push_back (makeTestSlot (std::make_unique<DcPlugin>(), "DC"));
+        auto gainSlot = makeTestSlot (std::make_unique<ParamGainPlugin>(), "Gainer");
+        t->plugins.push_back (gainSlot);
+        auto* gain = dynamic_cast<ParamGainPlugin*> (gainSlot->instance.get());
+        const auto target = Edit::parameterTarget (*gainSlot, *gain->gain);
+        auto& lane = pe.laneFor (*t, target);
+        lane.points.clear();
+        automation::addPoint (lane, { 0.0, 0.2f });
+        automation::addPoint (lane, { 4.0, 0.8f });
+        LfoRegion tr;
+        tr.start = 1.0;
+        tr.end = 3.0;
+        tr.shape = LfoShape::triangle;
+        tr.rate = "1/8";
+        tr.depth = 0.3f;
+        automation::addLfo (lane, tr, 4.0, 120.0);
+        const auto curve = AutoCurve::compile (*Edit::findLane (*t, target), spb, 0.0, 4.0, 48000.0);
+        auto cell = [] (int64 n) { return n - ((n % Engine::kParameterGrid) + Engine::kParameterGrid) % Engine::kParameterGrid; };
+        const auto p256 = renderLive (host, pool, props, pe, 256, total);
+        const float err = worstError (p256.l, 0, total, [&] (int64 n) { return curve.valueAt ((double) cell (n)); });
+        const double b = 1.0625;   // an eighth of a cycle in: a quarter of the way up the triangle... and back
+        check (err < 1.0e-6f && std::abs (curve.valueAt (b * spb) - (0.2f + 0.6f * (float) (b / 4.0) + 0.5f * 0.15f)) < 1.0e-4f,
+               "an LFO on a plug-in's knob plays on the 64-sample grid, riding the line (worst " + String (err, 8) + ")");
+        const auto p997 = renderLive (host, pool, props, pe, 997, total);
+        check (sameSamples (p256.l, p997.l), "...the same at any block size");
+        check (sameSamples (p256.l, renderMix (host, pool, props, pe, 256, 0.0, 4.0).l), "...and in an export");
+    }
+
+    std::cout << "Automation: LFO regions (files, Lathe Cloud, undo)" << std::endl;
+    {
+        Edit fe;
+        auto vox = fe.addTrack (TrackKind::audio, "Vox");
+        auto& v = fe.laneFor (*vox, AutoTarget::volume());
+        automation::addPoint (v, { 8.0, -12.0f });
+        const auto noLfo = fe.toVar (false);
+        check ((int) noLfo["version"] == 2 && (int) noLfo["needs"] == 2, "a song with lanes but no LFO is still format 2 (0.17-0.25 open it)");
+        check (cloud::requiredAppVersion (noLfo) == "0.17.0", "...and any Lathe since 0.17 can push it");
+
+        LfoRegion a;
+        a.start = 4.0;
+        a.end = 8.0;
+        a.shape = LfoShape::square;
+        a.synced = false;
+        a.hz = 3.5f;
+        a.width = 0.3f;
+        a.depth = 0.25f;
+        a.phase = 0.125f;
+        a.direction = LfoDirection::below;
+        a.seed = 3000000000u;
+        LfoRegion b2;
+        b2.start = 12.0;
+        b2.end = 16.0;
+        b2.shape = LfoShape::smoothRandom;
+        b2.rate = "1/4t";
+        b2.seed = 77;
+        automation::addLfo (v, a, 4.0, 120.0);
+        automation::addLfo (v, b2, 4.0, 120.0);
+        auto saved = fe.toVar (false);
+        check ((int) saved["version"] == 3 && (int) saved["needs"] == 3,
+               "a song with an LFO is format 3 and needs it, so 0.25 and older refuse it rather than drop the LFO");
+        check (cloud::requiredAppVersion (saved) == "0.26.0", "pushing it requires Lathe 0.26.0");
+        auto lfoJson = saved["tracks"][0]["automation"][0]["lfo"];
+        check (lfoJson.size() == 2 && lfoJson[0]["shape"].toString() == "square" && (double) lfoJson[0]["hz"] == 3.5
+                   && lfoJson[1]["rate"].toString() == "1/4t" && lfoJson[0]["direction"].toString() == "below",
+               "regions are saved in the lane: " + JSON::toString (lfoJson[0], true));
+        // Keys from a newer Lathe, in a region and on the lane.
+        if (auto* o = lfoJson[0].getDynamicObject()) o->setProperty ("swing", 0.25);
+        if (auto* o = saved["tracks"][0]["automation"][0].getDynamicObject()) o->setProperty ("curveMode", "log");
+        Edit back;
+        check (back.loadFrom (saved, File(), noPlugins).wasOk(), "it opens again");
+        const auto* bl = Edit::findLane (*back.tracks[0], AutoTarget::volume());
+        bool same = bl != nullptr && bl->lfos.size() == 2;
+        if (same)
+        {
+            auto ea = a;
+            ea.extras = bl->lfos[0].extras;
+            same = bl->lfos[0] == ea && bl->lfos[1] == b2;
+        }
+        check (same, "every setting comes back (shape, free rate, width, depth, phase, direction, seed)");
+        const auto again = back.toVar (false);
+        check ((double) again["tracks"][0]["automation"][0]["lfo"][0]["swing"] == 0.25
+                   && again["tracks"][0]["automation"][0]["curveMode"].toString() == "log",
+               "keys a newer Lathe added to a region or a lane are written back as they were");
+        auto future = JSON::parse (JSON::toString (saved));   // a copy (a var shares its object)
+        future.getDynamicObject()->setProperty ("needs", Edit::kFormatVersion + 1);
+        check (Edit().loadFrom (future, File(), noPlugins).failed(), "a song that needs a newer format than 3 is refused");
+        check ((int) saved["needs"] > Edit::kAutomationFormat, "(a Lathe that reads format 2 at most refuses needs 3)");
+
+        // Cloud: a change to a region is a change; the summary says so; merging keeps them.
+        const auto summary = cloud::summariseChanges (noLfo, saved);
+        check (summary.contains ("volume LFO added in bars 2-4"), "the change summary says where an LFO went: " + summary.replace ("\n", " / "));
+        auto lessDeep = v;
+        lessDeep.lfos[0].depth = 0.5f;
+        check (! v.sameContent (lessDeep), "a region's settings are part of the lane's content");
+        Edit theirsEdit;
+        theirsEdit.loadFrom (noLfo, File(), noPlugins);
+        automation::addPoint (theirsEdit.laneFor (*theirsEdit.tracks[0], AutoTarget::pan()), { 4.0, 0.5f });
+        const auto merged = cloud::mergeProjects (noLfo, saved, theirsEdit.toVar (false));
+        check (merged.conflicts.empty() && merged.project["tracks"][0]["automation"].size() == 2
+                   && merged.project["tracks"][0]["automation"][0]["lfo"].size() == 2 && (int) merged.project["needs"] == 3,
+               "merging keeps your LFOs with their new lane, and the combined song needs format 3 (" + String ((int) merged.conflicts.size()) + " "
+                   + String (merged.project["tracks"][0]["automation"].size()) + " " + String (merged.project["tracks"][0]["automation"][0]["lfo"].size())
+                   + " " + merged.project["needs"].toString() + ")");
+
+        // Undo: adding, editing and removing are one step each.
+        Edit u;
+        auto ut = u.addTrack (TrackKind::audio, "Bass");
+        auto& ul = u.laneFor (*ut, AutoTarget::pan());
+        automation::addPoint (ul, { 4.0, 0.5f });
+        u.automationChanged();
+        u.commitUndoStep();
+        const int depth = u.getUndoDepth();
+        auto stepOf = [&] (std::function<void (AutoLane&)> f)
+        {
+            u.commitUndoStep();
+            f (*Edit::findLane (*ut, AutoTarget::pan()));
+            u.automationChanged();
+            u.commitUndoStep();
+        };
+        stepOf ([&] (AutoLane& l) { automation::addLfo (l, automation::defaultLfo (l.target, 0.0, 4.0), 4.0, 120.0); });
+        check (u.getUndoDepth() == depth + 1 && u.getDoneSteps().back().label.contains ("Pan automation"),
+               "adding an LFO is one undo step (\"" + u.getDoneSteps().back().label + "\")");
+        stepOf ([] (AutoLane& l) { l.lfos[0].depth = 0.9f; });
+        stepOf ([] (AutoLane& l) { automation::rerollLfo (l.lfos[0]); });
+        stepOf ([] (AutoLane& l) { automation::flattenLfo (l, 0, 4.0, 120.0); });
+        check (u.getUndoDepth() == depth + 4 && Edit::findLane (*ut, AutoTarget::pan())->lfos.empty(), "editing, re-rolling and flattening are a step each");
+        u.undo();
+        check (Edit::findLane (*ut, AutoTarget::pan())->lfos.size() == 1, "undo brings the flattened LFO back");
+        u.undo();
+        u.undo();
+        check (near (Edit::findLane (*ut, AutoTarget::pan())->lfos[0].depth, 0.3f), "...and its earlier depth");
+        u.undo();
+        check (Edit::findLane (*ut, AutoTarget::pan())->lfos.empty(), "...and undoing the add takes it away");
+        u.redo();
+        check (Edit::findLane (*ut, AutoTarget::pan())->lfos.size() == 1, "redo puts it back");
+    }
+
+    std::cout << "Automation: LFO regions (the AI assistant)" << std::endl;
+    {
+        Edit s;
+        s.tempo = 120.0;
+        auto lead = s.addTrack (TrackKind::audio, "Lead");
+        Engine eng (host, pool, props);
+        eng.setEdit (&s);
+        assistant::Tools tools (s, eng);
+        String status;
+        auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        auto change = [&] (const String& json) { return tools.call ("edit_session", JSON::parse (R"({"changes":)" + json + "}"), status); };
+        s.commitUndoStep();
+        const int depth = s.getUndoDepth();
+
+        auto r = change (R"([{"action":"set_automation","track":"Lead","lane":"pan","from_bar":1,"to_bar":9,"start":"50% L","end":"50% R"},
+                             {"action":"set_lfo","track":"Lead","lane":"pan","from_bar":3,"to_bar":5,"wave":"triangle","rate":"1/8 dotted","depth":40}])");
+        check (! (bool) r["isError"] && text (r).contains ("triangle at 1/8 dotted, depth 40%"), "set_lfo adds an LFO over a sweep: " + text (r).replace ("\n", " / "));
+        check (s.getUndoDepth() == depth + 1, "...in one undo step");
+        // Look the lane up after each call: a call that fails puts every lane back as it was.
+        auto panLane = [&] { return Edit::findLane (*lead, AutoTarget::pan()); };
+        const AutoLane* pl = panLane();
+        check (pl != nullptr && pl->lfos.size() == 1 && pl->lfos[0].start == 8.0 && pl->lfos[0].end == 16.0 && pl->lfos[0].rate == "1/8d"
+                   && near (pl->lfos[0].depth, 0.4f) && pl->lfos[0].shape == LfoShape::triangle,
+               "it's on the lane from bar 3 to bar 5");
+        const auto d = JSON::parse (text (tools.call ("describe_track", JSON::parse (R"({"track":"Lead"})"), status)));
+        const auto lfo0 = d["automation"][0]["lfos"][0];
+        check ((int) lfo0["lfo"] == 1 && lfo0["wave"].toString() == "triangle" && lfo0["rate"].toString() == "1/8 dotted"
+                   && lfo0["depth"].toString() == "40%" && std::abs ((double) lfo0["from_bar"] - 3.0) < 1.0e-9,
+               "describe_track lists it: " + JSON::toString (lfo0, true));
+        const auto sess = JSON::parse (text (tools.call ("describe_session", var (new DynamicObject()), status)));
+        check (sess["tracks"][0]["automation"].toString().contains ("1 LFO"), "describe_session mentions it: " + sess["tracks"][0]["automation"].toString());
+
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"pan","lfo":"edit","lfo_index":1,"wave":"random","depth":"60%","from_bar":4,"to_bar":7}])");
+        pl = panLane();
+        check (! (bool) r["isError"] && pl->lfos[0].shape == LfoShape::randomSteps && near (pl->lfos[0].depth, 0.6f) && pl->lfos[0].start == 12.0
+                   && pl->lfos[0].end == 24.0,
+               "set_lfo edit changes its wave and depth, and moves it: " + text (r));
+        const auto seed = pl->lfos[0].seed;
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"pan","lfo":"reroll","at_bar":5}])");
+        pl = panLane();
+        check (! (bool) r["isError"] && pl->lfos[0].seed != seed, "set_lfo reroll gives it new random values");
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"pan","lfo":"edit","rate":"2.5 Hz","direction":"above"}])");
+        pl = panLane();
+        check (! (bool) r["isError"] && ! pl->lfos[0].synced && near (pl->lfos[0].hz, 2.5f) && pl->lfos[0].direction == LfoDirection::above,
+               "a lane with one LFO needs no index; free rates in Hz");
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"pan","from_bar":2,"to_bar":3,"wave":"wobbly"}])");
+        pl = panLane();
+        check ((bool) r["isError"] && text (r).contains ("\"wave\""), "an unknown wave is refused: " + text (r));
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"pan","from_bar":1,"to_bar":2,"rate":"1/5"}])");
+        pl = panLane();
+        check ((bool) r["isError"] && pl->lfos.size() == 1, "...as is a rate it can't read, and nothing changes");
+        const auto pointsBefore = pl->points.size();
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"pan","lfo":"flatten","lfo_index":1}])");
+        pl = panLane();
+        check (! (bool) r["isError"] && pl->lfos.empty() && pl->points.size() > pointsBefore + 10, "set_lfo flatten turns it into points: " + text (r));
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"pan","lfo":"remove"}])");
+        pl = panLane();
+        check ((bool) r["isError"] && text (r).contains ("no LFO"), "removing when there's none says so");
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"mute","from_bar":2,"to_bar":4,"rate":"1/16"}])");
+        pl = panLane();
+        const auto* ml = Edit::findLane (*lead, AutoTarget::mute());
+        check (! (bool) r["isError"] && ml != nullptr && ml->lfos.size() == 1 && ml->lfos[0].shape == LfoShape::square && near (ml->lfos[0].depth, 1.0f),
+               "an LFO on mute starts as a full-depth square (a stutter)");
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"mute","lfo":"remove","at_bar":3}])");
+        pl = panLane();
+        check (! (bool) r["isError"] && Edit::findLane (*lead, AutoTarget::mute())->lfos.empty(), "set_lfo remove takes it away");
+        r = change (R"([{"action":"set_lfo","track":"Lead","lane":"volume","from_bar":1,"to_bar":9},
+                        {"action":"clear_automation","track":"Lead","lane":"volume","from_bar":3,"to_bar":5}])");
+        const auto* vl = Edit::findLane (*lead, AutoTarget::volume());
+        check (! (bool) r["isError"] && vl->lfos.size() == 2 && vl->lfos[0].end == 8.0 && vl->lfos[1].start == 16.0,
+               "clear_automation over part of an LFO cuts it out of there");
+        eng.setEdit (nullptr);
+    }
+}
+
 void automationTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
 {
     constexpr double spb = 24000.0;   // 120 BPM at 48 kHz
@@ -540,7 +1087,7 @@ void automationTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, 
                "...and written back as it was, with the other things a newer Lathe saved");
 
         auto future = saved;
-        future.getDynamicObject()->setProperty ("needs", 3);
+        future.getDynamicObject()->setProperty ("needs", Edit::kFormatVersion + 1);
         Edit refuse;
         const auto r3 = refuse.loadFrom (future, File(), noPlugins);
         check (r3.failed() && r3.getErrorMessage().contains ("newer"), "a file that needs a newer Lathe is refused: " + r3.getErrorMessage());
@@ -1324,6 +1871,9 @@ void automationTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, 
     }
     else
         std::cout << "  (skipped: no LATHE_TEST_VST3_DIR or LatheHost)" << std::endl;
+
+    // --- 0.26.0: LFO regions
+    automationLfoTests (host, pool, props, dir);
 }
 
 } // namespace

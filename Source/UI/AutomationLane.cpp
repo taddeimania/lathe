@@ -97,7 +97,7 @@ void toggleLanes (AppContext& ctx, const std::shared_ptr<Track>& t)
             // Show the lanes it has; a track without any opens on Volume.
             bool any = false;
             for (auto& l : t->automation)
-                if (! l.points.empty() || ! l.isKnown())
+                if (l.hasContent() || ! l.isKnown())
                     l.shown = any = true;
             if (! any)
             {
@@ -131,7 +131,7 @@ void switchLane (Edit& edit, Track& t, const AutoTarget& from, const AutoTarget&
     }
     // Empty lanes nobody looks at go.
     t.automation.erase (std::remove_if (t.automation.begin(), t.automation.end(),
-                                        [] (const AutoLane& l) { return l.isKnown() && l.points.empty() && ! l.shown; }),
+                                        [] (const AutoLane& l) { return l.isKnown() && ! l.hasContent() && ! l.shown; }),
                         t.automation.end());
     edit.automationChanged();
 }
@@ -162,7 +162,7 @@ void hideLane (Edit& edit, Track& t, const AutoTarget& target)
     if (auto* l = Edit::findLane (t, target))
         l->shown = false;
     t.automation.erase (std::remove_if (t.automation.begin(), t.automation.end(),
-                                        [] (const AutoLane& l) { return l.isKnown() && l.points.empty() && ! l.shown; }),
+                                        [] (const AutoLane& l) { return l.isKnown() && ! l.hasContent() && ! l.shown; }),
                         t.automation.end());
     bool any = false;
     for (auto& l : t.automation)
@@ -197,7 +197,7 @@ void installDeviceHooks (AppContext& ctx)
         if (! find (d, id, t, target))
             return 0;
         const auto* lane = Edit::findLane (*t, target);
-        if (lane == nullptr || lane->points.empty())
+        if (lane == nullptr || ! lane->hasContent())
             return 0;
         return ! lane->on ? 3 : ctx.edit.isOverridden (*t, target) ? 2 : 1;
     };
@@ -225,7 +225,7 @@ void showControlMenu (AppContext& ctx, Component& anchor, const std::shared_ptr<
 {
     PopupMenu m;
     const auto* lane = Edit::findLane (*t, target);
-    const bool has = lane != nullptr && ! lane->points.empty();
+    const bool has = lane != nullptr && lane->hasContent();
     m.addSectionHeader (ctx.edit.laneName (*t, target) + " automation");
     m.addItem (1, "Show Automation");
     m.addItem (2, "Re-enable Automation", ctx.edit.isOverridden (*t, target));
@@ -253,6 +253,302 @@ void showControlMenu (AppContext& ctx, Component& anchor, const std::shared_ptr<
                          }
                      });
 }
+
+int addLfo (Edit& edit, Track& t, const AutoTarget& target, double from, double to)
+{
+    auto& lane = edit.laneFor (t, target);   // a point at the control's value if it's new
+    lane.shown = true;
+    t.showAutomation = true;
+    const int i = automation::addLfo (lane, automation::defaultLfo (target, from, to), edit.beatsPerBar(), edit.tempo);
+    edit.reenableAutomation (&t, &target);   // adding one puts the lane in charge
+    return i;
+}
+
+Colour lfoColour (LfoShape s)
+{
+    float hue = 0.52f;
+    switch (s)
+    {
+        case LfoShape::sine:         hue = 0.52f; break;   // cyan
+        case LfoShape::triangle:     hue = 0.32f; break;   // green
+        case LfoShape::sawUp:        hue = 0.07f; break;   // orange
+        case LfoShape::sawDown:      hue = 0.86f; break;   // magenta
+        case LfoShape::square:       hue = 0.15f; break;   // yellow
+        case LfoShape::randomSteps:  hue = 0.74f; break;   // violet
+        case LfoShape::smoothRandom: hue = 0.95f; break;   // pink
+    }
+    return Colour::fromHSV (hue, 0.72f, 0.96f, 1.0f);
+}
+
+String lfoLabel (const LfoRegion& r)
+{
+    return automation::lfoShapeName (r.shape) + " " + automation::lfoRateText (r) + ", " + String (roundToInt (r.depth * 100.0f)) + "%"
+         + (r.direction == LfoDirection::above ? String::fromUTF8 (" \xe2\x86\x91") : r.direction == LfoDirection::below ? String::fromUTF8 (" \xe2\x86\x93") : String());
+}
+
+namespace
+{
+/** The LFO editor: shape, rate, depth, phase, width, direction, and re-roll, flatten, remove.
+    Each change is one undo step (a slider's drag is one). */
+class LfoEditor final : public Component, private ChangeListener
+{
+public:
+    LfoEditor (AppContext& c, std::shared_ptr<Track> t, AutoTarget a, int i)
+        : ctx (c), track (std::move (t)), target (std::move (a)), index (i)
+    {
+        title.setFont (theme::font (14.0f, true));
+        addAndMakeVisible (title);
+        for (auto* l : { &shapeLabel, &rateLabel, &depthLabel, &phaseLabel, &widthLabel, &dirLabel })
+        {
+            l->setFont (theme::font (12.5f));
+            l->setColour (Label::textColourId, theme::textDim);
+            addAndMakeVisible (l);
+        }
+
+        for (int s = 0; s <= (int) LfoShape::smoothRandom; ++s)
+            shape.addItem (automation::lfoShapeName ((LfoShape) s), s + 1);
+        shape.onChange = [this] { if (! updating) apply ([v = shape.getSelectedId() - 1] (LfoRegion& r) { r.shape = (LfoShape) v; }); };
+        addAndMakeVisible (shape);
+
+        const auto& ids = automation::lfoRateIds();
+        for (int k = 0; k < ids.size(); ++k)
+            rate.addItem (automation::lfoRateName (ids[k]), k + 1);
+        rate.addSeparator();
+        rate.addItem ("Free (Hz)", 1000);
+        rate.onChange = [this]
+        {
+            if (updating) return;
+            const int id = rate.getSelectedId();
+            apply ([id] (LfoRegion& r)
+            {
+                if (id == 1000) r.synced = false;
+                else if (id > 0) { r.synced = true; r.rate = automation::lfoRateIds()[id - 1]; }
+            });
+        };
+        addAndMakeVisible (rate);
+
+        auto slider = [this] (Slider& s, double lo, double hi, double step, const String& suffix, const String& tip)
+        {
+            s.setSliderStyle (Slider::LinearHorizontal);
+            s.setRange (lo, hi, step);
+            s.setTextBoxStyle (Slider::TextBoxRight, false, 64, 20);
+            s.setTextValueSuffix (suffix);
+            s.setTooltip (tip);
+            s.setColour (Slider::thumbColourId, colour());
+            s.setColour (Slider::trackColourId, colour().withAlpha (0.6f));
+            addAndMakeVisible (s);
+        };
+        slider (hz, kLfoMinHz, kLfoMaxHz, 0.01, " Hz", "Cycles a second (not tied to the tempo)");
+        hz.setSkewFactorFromMidPoint (2.0);
+        slider (depth, 0.0, 100.0, 1.0, "%", "How far it moves, as a part of the control's whole range");
+        slider (phase, 0.0, 359.0, 1.0, String::fromUTF8 ("\xc2\xb0"), "Where in its cycle it starts");
+        slider (width, 5.0, 95.0, 1.0, "%", "Square: how much of each cycle it spends up");
+        hookSlider (hz, [] (LfoRegion& r, double v) { r.hz = (float) v; });
+        hookSlider (depth, [] (LfoRegion& r, double v) { r.depth = (float) (v / 100.0); });
+        hookSlider (phase, [] (LfoRegion& r, double v) { r.phase = (float) (v / 360.0); });
+        hookSlider (width, [] (LfoRegion& r, double v) { r.width = (float) (v / 100.0); });
+        depth.setDoubleClickReturnValue (true, 30.0);
+        phase.setDoubleClickReturnValue (true, 0.0);
+        width.setDoubleClickReturnValue (true, 50.0);
+
+        direction.addItem ("Around the line", 1);
+        direction.addItem ("Above the line", 2);
+        direction.addItem ("Below the line", 3);
+        direction.onChange = [this] { if (! updating) apply ([v = direction.getSelectedId() - 1] (LfoRegion& r) { r.direction = (LfoDirection) jmax (0, v); }); };
+        addAndMakeVisible (direction);
+
+        reroll.setTooltip ("New random values (the random shapes)");
+        reroll.onClick = [this] { apply ([] (LfoRegion& r) { automation::rerollLfo (r); }); };
+        flatten.setTooltip ("Turn it into ordinary points that play the same, and remove the LFO");
+        flatten.onClick = [this] { whole ([this] (AutoLane& l) { automation::flattenLfo (l, index, ctx.edit.beatsPerBar(), ctx.edit.tempo); }); };
+        remove.setTooltip ("Remove the LFO (the line under it stays)");
+        remove.onClick = [this] { whole ([this] (AutoLane& l) { automation::removeLfo (l, index); }); };
+        for (auto* b : { &reroll, &flatten, &remove })
+            addAndMakeVisible (b);
+
+        ctx.edit.addChangeListener (this);
+        refresh();
+        setSize (340, 254);
+    }
+
+    ~LfoEditor() override   { ctx.edit.removeChangeListener (this); }
+
+    void paint (Graphics& g) override
+    {
+        g.fillAll (theme::panel);
+        g.setColour (colour());
+        g.fillRect (getLocalBounds().removeFromTop (4));
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12, 10);
+        r.removeFromTop (2);
+        title.setBounds (r.removeFromTop (22));
+        r.removeFromTop (6);
+        constexpr int labelW = 70, rowH = 24, gap = 4;
+        auto row = [&] (Label& l, Component& c)
+        {
+            auto line = r.removeFromTop (rowH);
+            l.setBounds (line.removeFromLeft (labelW));
+            c.setBounds (line);
+            r.removeFromTop (gap);
+        };
+        row (shapeLabel, shape);
+        {
+            auto line = r.removeFromTop (rowH);
+            rateLabel.setBounds (line.removeFromLeft (labelW));
+            if (hz.isVisible())
+            {
+                rate.setBounds (line.removeFromLeft (110));
+                line.removeFromLeft (6);
+                hz.setBounds (line);
+            }
+            else
+                rate.setBounds (line);
+            r.removeFromTop (gap);
+        }
+        row (depthLabel, depth);
+        row (phaseLabel, phase);
+        row (widthLabel, width);
+        row (dirLabel, direction);
+        r.removeFromTop (4);
+        auto line = r.removeFromTop (rowH);
+        reroll.setBounds (line.removeFromLeft (80));
+        line.removeFromLeft (6);
+        flatten.setBounds (line.removeFromLeft (130));
+        line.removeFromLeft (6);
+        remove.setBounds (line);
+    }
+
+private:
+    LfoRegion* region() const
+    {
+        auto* l = Edit::findLane (*track, target);
+        return l != nullptr && index >= 0 && index < (int) l->lfos.size() ? &l->lfos[(size_t) index] : nullptr;
+    }
+
+    Colour colour() const
+    {
+        const auto* r = region();
+        return lfoColour (r != nullptr ? r->shape : LfoShape::sine);
+    }
+
+    /** One undo step: a change to the region's settings. */
+    void apply (const std::function<void (LfoRegion&)>& change)
+    {
+        auto* r = region();
+        if (r == nullptr)
+            return;
+        ctx.edit.commitUndoStep();
+        change (*r);
+        if (auto* l = Edit::findLane (*track, target))
+            automation::sortLfos (*l);
+        ctx.edit.automationChanged();
+        ctx.edit.commitUndoStep();
+        refresh();
+    }
+
+    /** One undo step on the lane, after which the region is gone (flatten, remove). */
+    void whole (const std::function<void (AutoLane&)>& change)
+    {
+        auto* l = Edit::findLane (*track, target);
+        if (l == nullptr || region() == nullptr)
+            return;
+        ctx.edit.commitUndoStep();
+        change (*l);
+        ctx.edit.automationChanged();
+        ctx.edit.commitUndoStep();
+        if (auto* box = findParentComponentOfClass<CallOutBox>())
+            box->dismiss();
+    }
+
+    /** A slider: its drag is one undo step, heard as it moves. */
+    void hookSlider (Slider& s, std::function<void (LfoRegion&, double)> set)
+    {
+        s.onDragStart = [this] { dragging = true; ctx.edit.commitUndoStep(); };
+        s.onDragEnd = [this]
+        {
+            dragging = false;
+            ctx.edit.automationChanged();
+            ctx.edit.commitUndoStep();
+            refresh();
+        };
+        s.onValueChange = [this, &s, set]
+        {
+            if (updating) return;
+            if (! dragging)
+            {
+                apply ([&] (LfoRegion& r) { set (r, s.getValue()); });
+                return;
+            }
+            if (auto* r = region())
+            {
+                set (*r, s.getValue());
+                ctx.edit.adjusted();
+                ctx.engine.updateAutomation();
+                ctx.edit.sendChangeMessage();
+            }
+        };
+    }
+
+    void refresh()
+    {
+        const auto* r = region();
+        if (r == nullptr)
+        {
+            if (auto* box = findParentComponentOfClass<CallOutBox>())
+                box->dismiss();
+            return;
+        }
+        const ScopedValueSetter<bool> busy (updating, true);
+        title.setText ("LFO: " + ctx.edit.laneName (*track, target) + ", " + autoui::barText (ctx.edit, r->start) + " to "
+                       + autoui::barText (ctx.edit, r->end), dontSendNotification);
+        shape.setSelectedId ((int) r->shape + 1, dontSendNotification);
+        rate.setSelectedId (r->synced ? automation::lfoRateIds().indexOf (r->rate) + 1 : 1000, dontSendNotification);
+        hz.setVisible (! r->synced);
+        hz.setValue (r->hz, dontSendNotification);
+        if (! dragging)
+        {
+            depth.setValue (roundToInt (r->depth * 100.0f), dontSendNotification);
+            phase.setValue (roundToInt (r->phase * 360.0f) % 360, dontSendNotification);
+            width.setValue (roundToInt (r->width * 100.0f), dontSendNotification);
+        }
+        width.setEnabled (r->shape == LfoShape::square);
+        direction.setSelectedId ((int) r->direction + 1, dontSendNotification);
+        reroll.setEnabled (r->shape == LfoShape::randomSteps || r->shape == LfoShape::smoothRandom);
+        for (auto* s : { &hz, &depth, &phase, &width })
+        {
+            s->setColour (Slider::thumbColourId, colour());
+            s->setColour (Slider::trackColourId, colour().withAlpha (0.6f));
+        }
+        resized();
+        repaint();
+    }
+
+    void changeListenerCallback (ChangeBroadcaster*) override   { if (! dragging) refresh(); }
+
+    AppContext& ctx;
+    std::shared_ptr<Track> track;
+    AutoTarget target;
+    int index;
+    bool updating = false, dragging = false;
+
+    Label title, shapeLabel { {}, "Shape" }, rateLabel { {}, "Rate" }, depthLabel { {}, "Depth" }, phaseLabel { {}, "Phase" },
+          widthLabel { {}, "Width" }, dirLabel { {}, "Moves" };
+    ComboBox shape, rate, direction;
+    Slider hz, depth, phase, width;
+    TextButton reroll { "Re-roll" }, flatten { "Flatten to Points" }, remove { "Remove" };
+};
+} // namespace
+
+void showLfoEditor (AppContext& ctx, std::shared_ptr<Track> t, const AutoTarget& target, int index, Rectangle<int> screenArea)
+{
+    const auto* l = Edit::findLane (*t, target);
+    if (l == nullptr || index < 0 || index >= (int) l->lfos.size())
+        return;
+    CallOutBox::launchAsynchronously (std::make_unique<LfoEditor> (ctx, std::move (t), target, index), screenArea, nullptr);
+}
 } // namespace autoui
 
 //==============================================================================
@@ -274,7 +570,7 @@ void AutoDot::refresh()
 {
     int s = 0;
     if (track != nullptr)
-        if (const auto* lane = Edit::findLane (*track, target); lane != nullptr && ! lane->points.empty())
+        if (const auto* lane = Edit::findLane (*track, target); lane != nullptr && lane->hasContent())
             s = ! lane->on ? 3 : ctx.edit.isOverridden (*track, target) ? 2 : 1;
     if (s != state)
     {
@@ -401,6 +697,71 @@ int AutomationLaneView::segmentAt (double beat) const
     return -1;
 }
 
+Rectangle<float> AutomationLaneView::lfoBounds (const LfoRegion& r) const
+{
+    const float x0 = owner.beatToX (r.start), x1 = owner.beatToX (r.end);
+    return { x0, 1.0f, jmax (1.0f, x1 - x0), (float) getHeight() - 3.0f };
+}
+
+int AutomationLaneView::lfoHit (Point<float> p, int& part) const
+{
+    part = 0;
+    const auto* l = lane();
+    if (l == nullptr || ! l->isKnown())
+        return -1;
+    for (int i = 0; i < (int) l->lfos.size(); ++i)
+    {
+        const auto b = lfoBounds (l->lfos[(size_t) i]);
+        if (p.x < b.getX() - 3.0f || p.x > b.getRight() + 3.0f || p.y < b.getY() || p.y > b.getBottom())
+            continue;
+        const float grab = b.getWidth() > 18.0f ? 5.0f : 2.0f;
+        if (std::abs (p.x - b.getX()) <= grab)          part = 1;
+        else if (std::abs (p.x - b.getRight()) <= grab) part = 2;
+        else if (p.x < b.getX() || p.x > b.getRight())  continue;
+        else if (p.y <= b.getY() + 15.0f)               part = 3;
+        return i;
+    }
+    return -1;
+}
+
+void AutomationLaneView::openLfoEditor (int index)
+{
+    const auto* l = lane();
+    if (l == nullptr || index < 0 || index >= (int) l->lfos.size())
+        return;
+    auto b = lfoBounds (l->lfos[(size_t) index]).getIntersection (getLocalBounds().toFloat());
+    b = b.withHeight (16.0f);
+    autoui::showLfoEditor (ctx, track, target, index, localAreaToGlobal (b.toNearestInt()));
+}
+
+void AutomationLaneView::addLfoAt (double beat)
+{
+    double from, to;
+    if (range && range->second - range->first >= kLfoMinBeats)
+    {
+        from = range->first;
+        to = range->second;
+    }
+    else
+    {
+        const double bpb = ctx.edit.beatsPerBar();
+        from = std::floor (beat / bpb + 1.0e-9) * bpb;
+        to = from + bpb;
+    }
+    ctx.edit.commitUndoStep();
+    const int i = autoui::addLfo (ctx.edit, *track, target, jmax (0.0, from), to);
+    ctx.edit.automationChanged();
+    ctx.edit.commitUndoStep();
+    range.reset();
+    repaint();
+    if (i >= 0)
+    {
+        // The arrangement may make this row again on the change: open it from there.
+        MessageManager::callAsync ([safe = Component::SafePointer<AutomationLaneView> (this), i]
+                                   { if (safe != nullptr) safe->openLfoEditor (i); });
+    }
+}
+
 String AutomationLaneView::readout (double beat, float value) const
 {
     return autoui::barText (ctx.edit, beat) + "  " + ctx.edit.formatLaneValue (*track, target, value);
@@ -444,8 +805,56 @@ void AutomationLaneView::paint (Graphics& g)
     g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
 
     const auto* l = lane();
-    const bool hasPoints = l != nullptr && ! l->points.empty();
+    const bool hasPoints = l != nullptr && l->hasContent();
     const bool playing = hasPoints && l->on && ! edit.isOverridden (*track, target);
+    const double bpb = edit.beatsPerBar(), tempo = edit.tempo;
+
+    // The picked range (where Add LFO goes).
+    if (range)
+    {
+        const float x1 = owner.beatToX (range->first), x2 = owner.beatToX (range->second);
+        g.setColour (theme::accent.withAlpha (0.13f));
+        g.fillRect (Rectangle<float> (x1, 0.0f, x2 - x1, h));
+        g.setColour (theme::accent.withAlpha (0.5f));
+        g.drawVerticalLine (roundToInt (x1), 0.0f, h);
+        g.drawVerticalLine (roundToInt (x2), 0.0f, h);
+    }
+
+    // LFO regions: a tinted block in the shape's colour, its tab along the top.
+    if (l != nullptr && l->isKnown())
+        for (const auto& r : l->lfos)
+        {
+            const auto b = lfoBounds (r);
+            if (b.getRight() < (float) clip.getX() - 2.0f || b.getX() > (float) clip.getRight() + 2.0f)
+                continue;
+            const auto c = autoui::lfoColour (r.shape).withMultipliedAlpha (playing ? 1.0f : 0.55f);
+            g.setColour (c.withAlpha (playing ? 0.16f : 0.08f));
+            g.fillRoundedRectangle (b, 3.0f);
+            g.setColour (c.withAlpha (0.8f));
+            g.drawRoundedRectangle (b.reduced (0.5f), 3.0f, 1.0f);
+            auto tab = b.withHeight (15.0f);
+            g.setColour (c.withAlpha (0.85f));
+            g.fillRoundedRectangle (tab, 3.0f);
+            g.setColour (theme::textOn (c));
+            g.setFont (theme::font (10.5f, true));
+            g.drawText (String::fromUTF8 ("â¿ ") + autoui::lfoLabel (r), tab.reduced (5.0f, 0.0f), Justification::centredLeft, true);
+            // the line it rides on
+            if (hasPoints)
+            {
+                Path line;
+                const int a = jmax (clip.getX(), (int) b.getX()), z = jmin (clip.getRight(), (int) b.getRight());
+                for (int x = a; x <= z; x += 2)
+                {
+                    const float y = yFor (l->valueAt (owner.xToBeat ((float) x)));
+                    if (x == a) line.startNewSubPath ((float) x, y); else line.lineTo ((float) x, y);
+                }
+                Path dashed;
+                const float dash[] = { 3.0f, 3.0f };
+                PathStrokeType (1.0f).createDashedStroke (dashed, line, dash, 2);
+                g.setColour (Colours::white.withAlpha (0.35f));
+                g.fillPath (dashed);
+            }
+        }
     const auto colour = playing ? track->colour.brighter (0.35f) : theme::textDim;
 
     if (l != nullptr && ! l->isKnown())
@@ -476,7 +885,7 @@ void AutomationLaneView::paint (Graphics& g)
         for (int x = x0; x <= x1; ++x)
         {
             const double beat = owner.xToBeat ((float) x);
-            const float y = yFor (l->valueAt (beat));
+            const float y = yFor (l->playedAt (beat, bpb, tempo));
             if (! started)
             {
                 curve.startNewSubPath ((float) x, y);
@@ -497,6 +906,17 @@ void AutomationLaneView::paint (Graphics& g)
         g.fillPath (fill);
         g.setColour (colour);
         g.strokePath (curve, PathStrokeType (playing ? 1.6f : 1.2f));
+        // ...and over each LFO region, in its colour.
+        for (const auto& r : l->lfos)
+        {
+            const auto b = lfoBounds (r);
+            if (b.getRight() < (float) x0 || b.getX() > (float) x1)
+                continue;
+            Graphics::ScopedSaveState save (g);
+            g.reduceClipRegion (b.toNearestInt());
+            g.setColour (autoui::lfoColour (r.shape).withMultipliedAlpha (playing ? 1.0f : 0.5f));
+            g.strokePath (curve, PathStrokeType (playing ? 1.8f : 1.3f));
+        }
 
         for (int i = 0; i < (int) l->points.size(); ++i)
         {
@@ -583,8 +1003,13 @@ void AutomationLaneView::mouseMove (const MouseEvent& e)
         showReadout = h >= 0;
         repaint();
     }
+    int part = 0;
+    if (h < 0)
+        lfoHit (e.position, part);
     setMouseCursor (h >= 0 ? MouseCursor::DraggingHandCursor
-                           : e.mods.isAltDown() ? MouseCursor::UpDownResizeCursor : MouseCursor::NormalCursor);
+                    : part == 1 || part == 2 ? MouseCursor::LeftRightResizeCursor
+                    : part == 3 ? MouseCursor::DraggingHandCursor
+                    : e.mods.isAltDown() ? MouseCursor::UpDownResizeCursor : MouseCursor::NormalCursor);
 }
 
 void AutomationLaneView::mouseExit (const MouseEvent&)
@@ -638,6 +1063,20 @@ void AutomationLaneView::mouseDown (const MouseEvent& e)
         return;
     }
 
+    int part = 0;
+    if (const int li = lfoHit (e.position, part); li >= 0 && part != 0)
+    {
+        ctx.edit.commitUndoStep();
+        before = *lane();
+        lfoIndex = li;
+        lfoGrab = before.lfos[(size_t) li];
+        mode = part == 1 ? Mode::lfoLeft : part == 2 ? Mode::lfoRight : Mode::lfoPending;
+        selected.clear();
+        range.reset();
+        repaint();
+        return;
+    }
+
     const double beat = owner.xToBeat (e.position.x);
     if (e.mods.isAltDown() && lane() != nullptr && ! automation::isDiscrete (target))
     {
@@ -663,6 +1102,33 @@ void AutomationLaneView::mouseDrag (const MouseEvent& e)
 {
     if (mode == Mode::pending && e.getDistanceFromDragStart() > 3)
         mode = Mode::marquee;
+    if (mode == Mode::lfoPending && e.getDistanceFromDragStart() > 3)
+        mode = Mode::lfoMove;
+
+    if (mode == Mode::lfoMove || mode == Mode::lfoLeft || mode == Mode::lfoRight)
+    {
+        auto* l = lane();
+        if (l == nullptr || lfoIndex < 0 || lfoIndex >= (int) before.lfos.size())
+            return;
+        const double dx = owner.xToBeat (e.position.x) - owner.xToBeat (downAt.x);
+        const bool free = e.mods.isCommandDown();
+        *l = before;
+        if (mode == Mode::lfoMove)
+        {
+            // Lands on the grid, kept off its neighbours and beat 0, the same length.
+            const double lo = lfoIndex > 0 ? before.lfos[(size_t) lfoIndex - 1].end : 0.0;
+            const double hi = lfoIndex + 1 < (int) before.lfos.size() ? before.lfos[(size_t) lfoIndex + 1].start : 1.0e12;
+            double d = owner.snap (lfoGrab.start + dx, free) - lfoGrab.start;
+            d = jlimit (lo - lfoGrab.start, hi - lfoGrab.end, d);
+            automation::setLfoSpan (*l, lfoIndex, lfoGrab.start + d, lfoGrab.end + d);
+        }
+        else if (mode == Mode::lfoLeft)
+            automation::setLfoSpan (*l, lfoIndex, jmin (owner.snap (lfoGrab.start + dx, free), lfoGrab.end - kLfoMinBeats), lfoGrab.end);
+        else
+            automation::setLfoSpan (*l, lfoIndex, lfoGrab.start, jmax (owner.snap (lfoGrab.end + dx, free), lfoGrab.start + kLfoMinBeats));
+        edited (false);
+        return;
+    }
 
     if (mode == Mode::marquee)
     {
@@ -724,6 +1190,36 @@ void AutomationLaneView::mouseDrag (const MouseEvent& e)
 
 void AutomationLaneView::mouseUp (const MouseEvent& e)
 {
+    if (mode == Mode::lfoPending)
+    {
+        // A click on the tab: its editor.
+        const int i = lfoIndex;
+        mode = Mode::none;
+        lfoIndex = -1;
+        openLfoEditor (i);
+        return;
+    }
+    if (mode == Mode::lfoMove || mode == Mode::lfoLeft || mode == Mode::lfoRight)
+    {
+        mode = Mode::none;
+        lfoIndex = -1;
+        edited (true);
+        ctx.edit.commitUndoStep();
+        repaint();
+        return;
+    }
+    if (mode == Mode::marquee)
+    {
+        // The marquee also picks a time range (for Add LFO), on the grid.
+        const bool free = e.mods.isCommandDown();
+        const double a = owner.snap (owner.xToBeat (marquee.getX()), free), b = owner.snap (owner.xToBeat (marquee.getRight()), free);
+        if (b - a >= kLfoMinBeats)
+            range = std::make_pair (jmax (0.0, a), b);
+        else
+            range.reset();
+    }
+    if (mode == Mode::pending && ! e.mods.isPopupMenu())
+        range.reset();
     if (mode == Mode::pending && ! e.mods.isPopupMenu())
     {
         // A click on empty space: a point there.
@@ -803,9 +1299,10 @@ bool AutomationLaneView::keyPressed (const KeyPress& k)
         repaint();
         return true;
     }
-    if (k == KeyPress::escapeKey && ! selected.empty())
+    if (k == KeyPress::escapeKey && (! selected.empty() || range))
     {
         selected.clear();
+        range.reset();
         repaint();
         return true;
     }
@@ -839,18 +1336,39 @@ void AutomationLaneView::showMenu (const MouseEvent& e)
         m.addItem (3, "Step", true, shape == AutoShape::step);
         m.addSeparator();
     }
+    // LFO regions: add one over the picked range (or this bar); the one under the mouse.
+    int partHit = 0;
+    const int lfoUnder = known ? lfoHit (e.position, partHit) : -1;
+    if (known)
+    {
+        const double bpb = ctx.edit.beatsPerBar();
+        const bool hasRange = range && range->second - range->first >= kLfoMinBeats;
+        const double bar0 = std::floor (beat / bpb + 1.0e-9) * bpb;
+        const String where = hasRange ? autoui::barText (ctx.edit, range->first) + " to " + autoui::barText (ctx.edit, range->second)
+                                      : "bar " + String ((int) std::floor (bar0 / bpb + 1.0e-9) + 1);
+        m.addItem (20, String::fromUTF8 ("Add LFO (") + where + ")");
+        if (lfoUnder >= 0)
+        {
+            const auto& r = l->lfos[(size_t) lfoUnder];
+            m.addItem (21, "Edit LFO...");
+            m.addItem (22, "Re-roll LFO", r.shape == LfoShape::randomSteps || r.shape == LfoShape::smoothRandom);
+            m.addItem (23, "Flatten LFO to Points");
+            m.addItem (24, "Remove LFO");
+        }
+        m.addSeparator();
+    }
     m.addItem (4, selected.size() > 1 ? "Delete " + String ((int) selected.size()) + " Points" : String ("Delete Point"),
                known && ! selected.empty());
     m.addItem (5, "Select All Points", known && l != nullptr && ! l->points.empty());
     m.addSeparator();
-    if (l != nullptr && ! l->points.empty())
+    if (l != nullptr && l->hasContent())
         m.addItem (6, l->on ? "Turn Lane Off" : "Turn Lane On", known);
     m.addItem (7, "Re-enable Automation", ctx.edit.isOverridden (*track, target));
-    m.addItem (8, "Clear Lane", known && l != nullptr && ! l->points.empty());
+    m.addItem (8, "Clear Lane", known && l != nullptr && l->hasContent());
     m.addItem (9, "Hide Lane");
 
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (this).withMousePosition(),
-                     [safe = Component::SafePointer<AutomationLaneView> (this), seg] (int r)
+                     [safe = Component::SafePointer<AutomationLaneView> (this), seg, beat, lfoUnder] (int r)
                      {
                          if (safe == nullptr || r == 0)
                              return;
@@ -888,7 +1406,17 @@ void AutomationLaneView::showMenu (const MouseEvent& e)
                              edit.sendChangeMessage();
                          }
                          else if (r == 8 && ln != nullptr)
-                             step ([&] { ln->points.clear(); self.selected.clear(); });
+                             step ([&] { ln->points.clear(); ln->lfos.clear(); self.selected.clear(); });
+                         else if (r == 20)
+                             self.addLfoAt (beat);
+                         else if (r == 21)
+                             self.openLfoEditor (lfoUnder);
+                         else if (r >= 22 && r <= 24 && ln != nullptr && lfoUnder >= 0 && lfoUnder < (int) ln->lfos.size())
+                             step ([&] {
+                                 if (r == 22) automation::rerollLfo (ln->lfos[(size_t) lfoUnder]);
+                                 else if (r == 23) automation::flattenLfo (*ln, lfoUnder, edit.beatsPerBar(), edit.tempo);
+                                 else automation::removeLfo (*ln, lfoUnder);
+                             });
                          else if (r == 9)
                          {
                              auto t = self.track;
@@ -913,7 +1441,7 @@ AutomationLaneHeader::AutomationLaneHeader (AppContext& c, std::shared_ptr<Track
     on.setTooltip ("Turn the lane off to hear the control's own setting (its points stay)");
     on.onClick = [this]
     {
-        if (auto* l = Edit::findLane (*track, target); l != nullptr && ! l->points.empty())
+        if (auto* l = Edit::findLane (*track, target); l != nullptr && l->hasContent())
         {
             ctx.edit.commitUndoStep();
             l->on = ! l->on;
@@ -955,7 +1483,7 @@ void AutomationLaneHeader::update()
         name = track->name + ": " + name;
     pick.setButtonText (name + String::fromUTF8 (" \xe2\x96\xbe"));   // ▾
     const auto* l = Edit::findLane (*track, target);
-    const bool has = l != nullptr && ! l->points.empty();
+    const bool has = l != nullptr && l->hasContent();
     on.setEnabled (has);
     on.setToggleState (has && l->on, dontSendNotification);
     reenable.setVisible (ctx.edit.isOverridden (*track, target));
@@ -969,14 +1497,14 @@ void AutomationLaneHeader::tick()
     String v;
     if (l != nullptr && ! l->isKnown())
         v = {};
-    else if (l != nullptr && ! l->points.empty() && ctx.edit.isAutomated (*track, target))
+    else if (l != nullptr && l->hasContent() && ctx.edit.isAutomated (*track, target))
         v = ctx.edit.formatLaneValue (*track, target, ctx.engine.isPlaying() ? autoui::playedValue (ctx.edit, *track, target)
                                                                              : l->valueAt (ctx.engine.getPlayheadBeats()));
     else
         v = ctx.edit.formatLaneValue (*track, target, ctx.edit.controlValue (*track, target));
     if (ctx.edit.isOverridden (*track, target))
         v << "  (overridden)";
-    else if (l != nullptr && ! l->points.empty() && ! l->on)
+    else if (l != nullptr && l->hasContent() && ! l->on)
         v << "  (off)";
     if (v != valueText)
     {
@@ -1028,7 +1556,7 @@ void AutomationLaneHeader::showPicker()
     auto labelFor = [this] (const AutoTarget& t, String label)
     {
         const auto* l = Edit::findLane (*track, t);
-        if (l != nullptr && ! l->points.empty())
+        if (l != nullptr && l->hasContent())
             label << String::fromUTF8 ("  \xe2\x97\x8f");   // ● has points
         return label;
     };
@@ -1051,7 +1579,7 @@ void AutomationLaneHeader::showPicker()
         {
             const auto t = Edit::parameterTarget (*slot, *p);
             const auto* l = Edit::findLane (*track, t);
-            marked = marked || (l != nullptr && ! l->points.empty());
+            marked = marked || (l != nullptr && l->hasContent());
             current = current || t == target;
             targets.push_back (t);
             sub.addItem ((int) targets.size(), labelFor (t, p->getName (64).trim()), true, t == target);

@@ -718,6 +718,8 @@ public:
     String describeOverridden() const;
     /** Does any track, return or the master have a lane with points? */
     bool hasAutomation() const;
+    /** Has any automation lane an LFO region (the file then needs format 3)? */
+    bool hasLfoRegions() const;
     /** Every track, return and the master, in that order. */
     std::vector<std::shared_ptr<Track>> allTracks() const;
     /** After editing lanes: an undo step (once it settles), and the engine plays the new lanes
@@ -725,8 +727,12 @@ public:
     void automationChanged()   { dirty = true; needsAutomationUpdate = true; sendChangeMessage(); scheduleUndoStep(); }
     bool needsAutomationUpdate = false;
 
-    /** The project file format this Lathe writes (and the newest it reads). 2: automation. */
-    static constexpr int kFormatVersion = 2;
+    /** The newest project file format this Lathe reads. 2: automation. 3: LFO regions on
+        automation lanes (0.26.0; written only by songs that have them, so older Lathes, which
+        would play the lanes without them and drop them when they save, refuse those songs). */
+    static constexpr int kFormatVersion = 3;
+    static constexpr int kAutomationFormat = 2;
+    static constexpr int kLfoFormat = 3;
     /** The format of the file this song was opened from (kFormatVersion for a new one). A song
         from before automation stays format 1 until it gets some, so Lathe Cloud can tell a copy
         that never had lanes from one whose lanes were deleted. */
@@ -749,6 +755,9 @@ public:
     /** ...and one with a session (scenes or launch clips): older Lathes keep them (unknown
         properties are written back) but can't play them, and wouldn't share their audio. */
     static constexpr const char* kSessionAppVersion = "0.24.0";
+    /** ...and one with LFO regions on automation lanes (older Lathes play the lanes without them
+        and drop them when they save). */
+    static constexpr const char* kLfoAppVersion = "0.26.0";
 
     // --- clip editing helpers (all positions in beats)
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */

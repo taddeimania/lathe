@@ -476,6 +476,12 @@ String requiredAppVersion (const var& project)
     {
         // 7: the Launch view's clips (0.24.0): older Lathes would keep them but push without
         // their audio, and couldn't play or edit them.
+        // 8: LFO regions on automation lanes (0.26.0): older Lathes would play the lanes without
+        // them and drop them when they save.
+        if (auto* lanes = ch["automation"].getArray())
+            for (auto& l : *lanes)
+                if (l["lfo"].size() > 0)
+                    return 8;
         if (ch["slots"].size() > 0)
             return 7;
         int n = 0;
@@ -515,12 +521,12 @@ String requiredAppVersion (const var& project)
             }
         return n;
     };
-    int n = project.hasProperty ("scenes") || project.hasProperty ("launchQuantize") ? 7 : need (project["master"]);
+    int n = jmax (project.hasProperty ("scenes") || project.hasProperty ("launchQuantize") ? 7 : 0, need (project["master"]));
     for (auto* key : { "tracks", "returns" })
         if (auto* list = project[key].getArray())
             for (auto& ch : *list)
                 n = jmax (n, need (ch));
-    return n == 7 ? String (Edit::kSessionAppVersion) : n == 6 ? String (Edit::kKeysSamplerAppVersion) : n == 5 ? String (Edit::kTempoPitchAppVersion) : n == 4 ? String (Edit::kChanceAppVersion) : n == 3 ? String (Edit::kSamplerAppVersion) : n == 2 ? String (Edit::kParamAutomationAppVersion)
+    return n == 8 ? String (Edit::kLfoAppVersion) : n == 7 ? String (Edit::kSessionAppVersion) : n == 6 ? String (Edit::kKeysSamplerAppVersion) : n == 5 ? String (Edit::kTempoPitchAppVersion) : n == 4 ? String (Edit::kChanceAppVersion) : n == 3 ? String (Edit::kSamplerAppVersion) : n == 2 ? String (Edit::kParamAutomationAppVersion)
          : n == 1 ? String (Edit::kAutomationAppVersion) : String();
 }
 

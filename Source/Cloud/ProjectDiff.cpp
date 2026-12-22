@@ -343,7 +343,7 @@ void diffAutomation (const var& a, const var& b, const DiffContext& dc, StringAr
             const auto target = l["target"];
             const auto kind = target["kind"].toString();
             const bool known = kind == "volume" || kind == "pan" || kind == "mute" || kind == "send" || kind == "param";
-            if (known && arrayOf (l["points"]).isEmpty())
+            if (known && arrayOf (l["points"]).isEmpty() && arrayOf (l["lfo"]).isEmpty())
                 continue;
             String name = kind;
             if (kind == "send")
@@ -413,6 +413,30 @@ void diffAutomation (const var& a, const var& b, const DiffContext& dc, StringAr
             for (auto& q : was)  { bool found = false; for (auto& p : pts) found = found || same (p, q); if (! found) differ.add (q); }
             span (differ, lo, hi);
             changes.add (lane.name + " automation changed" + (lo <= hi ? " in " + bars (lo, hi) : String()));
+        }
+        if (! same (old["lfo"], lane.data["lfo"]))
+        {
+            // Where: the regions only one side has, as they are on either side.
+            const auto& was = arrayOf (old["lfo"]);
+            const auto& now = arrayOf (lane.data["lfo"]);
+            double lo = 1.0e12, hi = -1.0e12;
+            auto mark = [&] (const Array<var>& from, const Array<var>& other)
+            {
+                for (auto& r : from)
+                {
+                    bool found = false;
+                    for (auto& q : other) found = found || same (r, q);
+                    if (! found)
+                    {
+                        lo = jmin (lo, (double) r["start"]);
+                        hi = jmax (hi, (double) r["end"] - 1.0e-6);
+                    }
+                }
+            };
+            mark (now, was);
+            mark (was, now);
+            const String what = now.size() > was.size() ? " LFO added" : now.size() < was.size() ? " LFO removed" : " LFO changed";
+            changes.add (lane.name + what + (lo <= hi ? " in " + bars (lo, hi) : String()));
         }
     }
     for (auto& [key, lane] : before)

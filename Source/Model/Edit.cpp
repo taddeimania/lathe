@@ -1041,7 +1041,7 @@ static void restoreTrack (const TrackState& s)
                 l.height = now->height;
             }
         for (auto& now : t.automation)
-            if (now.isKnown() && now.points.empty() && now.shown)
+            if (now.isKnown() && ! now.hasContent() && now.shown)
             {
                 bool there = false;
                 for (auto& l : lanes)
@@ -1125,7 +1125,7 @@ static bool sameLanes (const std::vector<AutoLane>& a, const std::vector<AutoLan
     {
         std::vector<const AutoLane*> out;
         for (auto& l : v)
-            if (! l.isKnown() || ! l.points.empty())
+            if (! l.isKnown() || l.hasContent())
                 out.push_back (&l);
         return out;
     };
@@ -1290,7 +1290,7 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
             };
             for (auto& l : y.automation)
             {
-                if (l.isKnown() && l.points.empty())
+                if (l.isKnown() && ! l.hasContent())
                     continue;
                 const AutoLane* before = nullptr;
                 for (auto& m : x.automation) if (m.target == l.target) before = &m;
@@ -1298,7 +1298,7 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
             }
             for (auto& m : x.automation)
             {
-                if (m.isKnown() && m.points.empty())
+                if (m.isKnown() && ! m.hasContent())
                     continue;
                 bool still = false;
                 for (auto& l : y.automation) if (l.target == m.target) still = true;
@@ -2251,10 +2251,12 @@ var Edit::toVar (bool asTemplate) const
     o->setProperty ("format", asTemplate ? "lathe-template" : "lathe-project");
     // Lathes from before automation would drop the lanes; newer ones refuse a file that needs more.
     // A song opened from before automation, still without any, stays format 1 (see loadedFormat).
+    // Format 3 only for LFO regions, so songs without them still open in 0.17-0.25.
     const bool automated = hasAutomation();
-    o->setProperty ("version", automated ? kFormatVersion : jlimit (1, kFormatVersion, loadedFormat));
+    const int format = hasLfoRegions() ? kLfoFormat : automated ? kAutomationFormat : jlimit (1, kAutomationFormat, loadedFormat);
+    o->setProperty ("version", format);
     if (automated)
-        o->setProperty ("needs", kFormatVersion);
+        o->setProperty ("needs", format);
     o->setProperty ("sampleRate", sampleRate);
     o->setProperty ("tempo", tempo);
     o->setProperty ("timeSignature", Array<var> { timeSigNum, timeSigDen });
@@ -2876,7 +2878,16 @@ bool Edit::hasAutomation() const
 {
     for (auto& t : allTracks())
         for (auto& l : t->automation)
-            if (! l.isKnown() || ! l.points.empty())
+            if (! l.isKnown() || l.hasContent())
+                return true;
+    return false;
+}
+
+bool Edit::hasLfoRegions() const
+{
+    for (auto& t : allTracks())
+        for (auto& l : t->automation)
+            if (l.isKnown() && ! l.lfos.empty())
                 return true;
     return false;
 }

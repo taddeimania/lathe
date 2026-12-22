@@ -391,7 +391,7 @@ var Tools::automationOf (const Track& t, bool full) const
     Array<var> lanes;
     for (auto& l : t.automation)
     {
-        if (l.isKnown() && l.points.empty())
+        if (l.isKnown() && ! l.hasContent())
             continue;
         String name = l.isKnown() ? edit.laneName (l.target).toLowerCase() : String ("a lane from a newer Lathe");
         if (l.target.kind == AutoKind::send)
@@ -419,8 +419,15 @@ var Tools::automationOf (const Track& t, bool full) const
             continue;
         }
         const auto& pts = l.points;
-        const double from = pts.front().beat, to = pts.back().beat;
-        brief.add (name + " (" + String ((int) pts.size()) + (pts.size() == 1 ? " point" : " points") + ", bars "
+        double from = pts.empty() ? 1.0e12 : pts.front().beat, to = pts.empty() ? 0.0 : pts.back().beat;
+        for (auto& r : l.lfos)
+        {
+            from = jmin (from, r.start);
+            to = jmax (to, r.end);
+        }
+        const int nl = (int) l.lfos.size();
+        brief.add (name + " (" + String ((int) pts.size()) + (pts.size() == 1 ? " point" : " points")
+                   + (nl > 0 ? ", " + String (nl) + (nl == 1 ? " LFO" : " LFOs") : String()) + ", bars "
                    + barText (from) + " to " + barText (to) + (state == "playing" ? String() : ", " + state.upToFirstOccurrenceOf (" (", false, false)) + ")");
         if (! full)
             continue;
@@ -430,6 +437,31 @@ var Tools::automationOf (const Track& t, bool full) const
         set (lo, "state", state);
         set (lo, "from_bar", rounded (toBar (from), 0.01));
         set (lo, "to_bar", rounded (toBar (to), 0.01));
+        if (nl > 0)
+        {
+            // LFO regions: a waveform riding on the line (set_lfo changes them).
+            Array<var> regions;
+            for (int i = 0; i < nl; ++i)
+            {
+                const auto& r = l.lfos[(size_t) i];
+                var ro = obj();
+                set (ro, "lfo", i + 1);
+                set (ro, "from_bar", rounded (toBar (r.start), 0.001));
+                set (ro, "to_bar", rounded (toBar (r.end), 0.001));
+                set (ro, "wave", automation::lfoShapeId (r.shape));
+                set (ro, "rate", automation::lfoRateText (r));
+                set (ro, "depth", String (roundToInt (r.depth * 100.0f)) + "%");
+                set (ro, "direction", automation::lfoDirectionId (r.direction));
+                if (! exactlyEqual (r.phase, 0.0f))
+                    set (ro, "phase_degrees", roundToInt (r.phase * 360.0f) % 360);
+                if (r.shape == LfoShape::square)
+                    set (ro, "width", String (roundToInt (r.width * 100.0f)) + "%");
+                if (r.shape == LfoShape::randomSteps || r.shape == LfoShape::smoothRandom)
+                    set (ro, "seed", (int64) r.seed);
+                regions.add (ro);
+            }
+            set (lo, "lfos", regions);
+        }
         auto pointVar = [&] (const AutoPoint& p)
         {
             var po = obj();
@@ -1418,7 +1450,7 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         // tempo, time signature) change the song as a whole.
         static const StringArray oneChannel { "rename_track", "add_plugin", "remove_plugin", "move_plugin", "set_plugin_on",
                                               "set_input", "set_output", "set_send", "set_mixer", "set_eq", "set_track",
-                                              "set_automation", "clear_automation" };
+                                              "set_automation", "clear_automation", "set_lfo" };
         const bool trackKeys = action == "set_keys" && c.hasProperty ("track");   // without one: the song's
         if ((! oneChannel.contains (action) && ! trackKeys) || ! add (c.getProperty ("track", {})))
             return false;
@@ -1794,6 +1826,157 @@ int pluginRole (const PluginSlot& s, const String& catalogKind)
     return 2;
 }
 } // namespace
+
+String Tools::setLfo (const var& c, Track& t, const AutoTarget& target, bool ranged, double from, double to, String& error)
+{
+    auto op = c.getProperty ("lfo", "add").toString().trim().toLowerCase().removeCharacters (" -_");
+    if (! StringArray { "add", "edit", "remove", "flatten", "reroll" }.contains (op))
+    {
+        error = "\"lfo\" is \"add\" (the default), \"edit\", \"remove\", \"flatten\" (into ordinary points) or \"reroll\" (new random values).";
+        return {};
+    }
+    const double bpb = edit.beatsPerBar(), tempo = edit.tempo;
+    const auto laneWords = edit.laneName (t, target) + " on " + quoted (t.name);
+
+    auto number = [] (const var& v, double& out) -> bool
+    {
+        if (v.isInt() || v.isInt64() || v.isDouble()) { out = (double) v; return std::isfinite (out); }
+        const auto text = v.toString().trim().trimCharactersAtEnd ("%").trimCharactersAtEnd (String::fromUTF8 ("\xc2\xb0")).trim();
+        if (! text.containsOnly ("-+.0123456789") || ! text.containsAnyOf ("0123456789"))
+            return false;
+        out = text.getDoubleValue();
+        return true;
+    };
+    // The call's settings onto a region.
+    auto read = [&] (LfoRegion& r) -> bool
+    {
+        if (hasKey (c, "wave") && ! automation::lfoShapeFromId (c["wave"].toString(), r.shape))
+        {
+            error = "\"wave\" is \"sine\", \"triangle\", \"saw_up\", \"saw_down\", \"square\", \"random\" (random steps) or \"smooth_random\".";
+            return false;
+        }
+        if (hasKey (c, "rate") && ! automation::parseLfoRate (c["rate"].toString(), r))
+        {
+            error = "\"rate\" is a note length tied to the tempo, \"1/32\" to \"1/2\" or \"1 bar\", \"2 bars\", \"4 bars\", \"8 bars\", "
+                    "each \"dotted\" or \"triplet\" too (\"1/8 dotted\", \"1/16t\"), or a free rate in Hz (\"2.5 Hz\", 0.01 to 40).";
+            return false;
+        }
+        double v = 0.0;
+        if (hasKey (c, "depth"))
+        {
+            if (! number (c["depth"], v)) { error = "\"depth\" is a percentage of the control's whole range, 0 to 100."; return false; }
+            r.depth = (float) jlimit (0.0, 1.0, v / 100.0);
+        }
+        if (hasKey (c, "phase"))
+        {
+            if (! number (c["phase"], v)) { error = "\"phase\" is where in its cycle it starts, in degrees (0 to 360)."; return false; }
+            r.phase = (float) (v / 360.0 - std::floor (v / 360.0));
+        }
+        if (hasKey (c, "width"))
+        {
+            if (! number (c["width"], v)) { error = "\"width\" is how much of each cycle a square spends up, 5 to 95 (%)."; return false; }
+            r.width = (float) jlimit (0.05, 0.95, v / 100.0);
+        }
+        if (hasKey (c, "direction") && ! automation::lfoDirectionFromId (c["direction"].toString(), r.direction))
+        {
+            error = "\"direction\" is \"around\" (both ways from the line), \"above\" (up from it only) or \"below\".";
+            return false;
+        }
+        if (hasKey (c, "seed"))
+        {
+            if (! number (c["seed"], v)) { error = "\"seed\" is a whole number."; return false; }
+            r.seed = (uint32) (int64) v;
+        }
+        return true;
+    };
+    auto describe = [&] (const LfoRegion& r)
+    {
+        const auto dir = r.direction == LfoDirection::above ? "above the line" : r.direction == LfoDirection::below ? "below the line" : "around the line";
+        return "bars " + barText (r.start) + " to " + barText (r.end) + ": " + automation::lfoShapeName (r.shape).toLowerCase() + " at "
+             + automation::lfoRateText (r) + ", depth " + String (roundToInt (r.depth * 100.0f)) + "%, " + dir;
+    };
+
+    if (op == "add")
+    {
+        if (! ranged || to < 0.0 || to - from < kLfoMinBeats)
+        {
+            error = "adding an LFO needs from_bar and to_bar (where it starts and ends; at least a 32nd note long).";
+            return {};
+        }
+        auto r = automation::defaultLfo (target, from, to);
+        if (! read (r))
+            return {};
+        const bool wasOverridden = edit.isOverridden (t, target);
+        auto& lane = edit.laneFor (t, target);   // a point at the control's value if it's new
+        const int i = automation::addLfo (lane, r, bpb, tempo);
+        if (i < 0) { error = "that LFO is too short."; return {}; }
+        edit.reenableAutomation (&t, &target);
+        String what = "LFO " + String (i + 1) + " on " + laneWords + ", " + describe (lane.lfos[(size_t) i])
+                    + ". It rides on the lane's line (the drawn value is its centre)";
+        if (wasOverridden)
+            what << ". The person had moved that control, overriding the lane; it plays the lane again now";
+        if (! lane.on)
+            what << ". The lane is off, so it doesn't play";
+        return what;
+    }
+
+    auto* lane = Edit::findLane (t, target);
+    if (lane == nullptr || lane->lfos.empty())
+    {
+        error = laneWords + " has no LFO (set_lfo with \"lfo\":\"add\" makes one).";
+        return {};
+    }
+    int index = -1;
+    if (hasKey (c, "lfo_index"))
+        index = (int) c["lfo_index"] - 1;
+    else if (hasKey (c, "at_bar"))
+        index = lane->lfoAt (toBeats ((double) c["at_bar"]));
+    else if (op != "edit" && ranged)
+        index = lane->lfoAt (from);
+    else if (lane->lfos.size() == 1)
+        index = 0;
+    if (index < 0 || index >= (int) lane->lfos.size())
+    {
+        error = "say which LFO: \"lfo_index\" (1-based, as describe_track lists them) or \"at_bar\" (a bar inside it). "
+                + laneWords + " has " + String ((int) lane->lfos.size()) + (lane->lfos.size() == 1 ? " LFO." : " LFOs.");
+        return {};
+    }
+
+    if (op == "remove")
+    {
+        const auto was = lane->lfos[(size_t) index];
+        automation::removeLfo (*lane, index);
+        return "Removed the LFO over " + describe (was).upToFirstOccurrenceOf (":", false, false) + " on " + laneWords + " (the line under it plays)";
+    }
+    if (op == "flatten")
+    {
+        const auto was = lane->lfos[(size_t) index];
+        const auto before = lane->points.size();
+        automation::flattenLfo (*lane, index, bpb, tempo);
+        return "Flattened the LFO over " + describe (was).upToFirstOccurrenceOf (":", false, false) + " on " + laneWords + " into "
+             + String ((int) (lane->points.size() - jmin (before, lane->points.size()))) + " more points that play the same";
+    }
+    auto& r = lane->lfos[(size_t) index];
+    if (op == "reroll")
+    {
+        automation::rerollLfo (r);
+        const bool random = r.shape == LfoShape::randomSteps || r.shape == LfoShape::smoothRandom;
+        return "New random values for LFO " + String (index + 1) + " on " + laneWords
+             + (random ? String() : String (" (its wave, ") + automation::lfoShapeName (r.shape).toLowerCase() + ", doesn't use them until it's a random one)");
+    }
+    // edit
+    auto changed = r;
+    if (! read (changed))
+        return {};
+    lane->lfos[(size_t) index] = changed;
+    if (ranged)
+        automation::setLfoSpan (*lane, index, from, to >= 0.0 ? to : changed.end);
+    automation::sortLfos (*lane);
+    const int now = lane->lfoAt (jmax (from, changed.start));
+    edit.reenableAutomation (&t, &target);
+    return "LFO " + String ((now >= 0 ? now : index) + 1) + " on " + laneWords + ", " + describe (lane->lfos[(size_t) (now >= 0 ? now : index)]);
+}
+
 
 var Tools::editSession (const var& args, String& status)
 {
@@ -2487,11 +2670,12 @@ var Tools::editSession (const var& args, String& status)
             return "Time signature " + String (num) + "/" + String (den);
         }
 
-        if (action == "set_automation" || action == "clear_automation")
+        if (action == "set_automation" || action == "clear_automation" || action == "set_lfo")
         {
             auto t = needTrack();
             if (t == nullptr) return {};
             const bool clearing = action == "clear_automation";
+            const bool lfoAction = action == "set_lfo";
 
             // Which lane: volume, pan, mute, a send (with "return", or "send:Verb"), or a plug-in's
             // parameter ("plugin" with "plugin" and "param", or "plugin:Poly Synth/Cutoff").
@@ -2562,15 +2746,34 @@ var Tools::editSession (const var& args, String& status)
             if (from < 0.0 || (to >= 0.0 && to < from)) { error = "from_bar is 1 or more, and to_bar after it."; return {}; }
             const String span = ranged ? " from bar " + barText (from) + (to >= 0.0 ? " to " + barText (to) : String()) : String();
 
+            if (lfoAction)
+                return setLfo (c, *t, *target, ranged, from, to, error);
+
             if (clearing)
             {
                 int n = 0;
                 for (auto& l : t->automation)
                 {
-                    if (! l.isKnown() || (target && l.target != *target) || l.points.empty())
+                    if (! l.isKnown() || (target && l.target != *target) || ! l.hasContent())
                         continue;
-                    if (ranged) automation::clearRange (l, from, to);
-                    else        l.points.clear();
+                    if (ranged)
+                    {
+                        automation::clearRange (l, from, to);
+                        // LFO regions in the range go; ones over its edges are trimmed back.
+                        if (! l.lfos.empty())
+                        {
+                            LfoRegion cut;
+                            cut.start = from;
+                            cut.end = to >= 0.0 ? to : 1.0e9;
+                            const int i = automation::addLfo (l, cut, edit.beatsPerBar(), edit.tempo);
+                            automation::removeLfo (l, i);
+                        }
+                    }
+                    else
+                    {
+                        l.points.clear();
+                        l.lfos.clear();
+                    }
                     ++n;
                 }
                 for (auto& l : t->automation)

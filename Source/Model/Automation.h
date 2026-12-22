@@ -61,20 +61,62 @@ struct AutoTarget
     }
 };
 
+/** An LFO region's waveform. */
+enum class LfoShape { sine = 0, triangle, sawUp, sawDown, square, randomSteps, smoothRandom };
+/** Which way it moves from the drawn line: both ways, up only, down only. */
+enum class LfoDirection { around = 0, above, below };
+
+/** A stretch of a lane whose value is generated (docs/automation.md, "LFO regions"): a
+    waveform riding on the lane's drawn line. The drawn value is the centre; the LFO adds an
+    offset on the curve's scale, clamped to the control's range (and snapped to a switch's
+    steps). It's a pure function of song position: cycles count from the region's start, and
+    the random shapes take their values from the seed and the cycle's number. */
+struct LfoRegion
+{
+    double start = 0.0, end = 4.0;     // beats
+    LfoShape shape = LfoShape::sine;
+    bool synced = true;                // true: `rate`; false: `hz`
+    String rate = "1/8";               // "1/32".."1/2", "1bar".."8bar", + "d" (dotted) or "t" (triplet)
+    float hz = 1.0f;                   // free rate, kLfoMinHz..kLfoMaxHz
+    float depth = 0.5f;                // 0..1 of the control's whole range (peak to peak)
+    float phase = 0.0f;                // 0..1 of a cycle, where it starts
+    float width = 0.5f;                // square: the part of a cycle spent high, 0.05..0.95
+    LfoDirection direction = LfoDirection::around;
+    uint32 seed = 1;                   // the random shapes' values
+    var extras;                        // keys from a newer Lathe, written back as they were
+
+    /** Same content (what undo and Cloud compare). */
+    bool operator== (const LfoRegion& o) const;
+    bool operator!= (const LfoRegion& o) const   { return ! operator== (o); }
+};
+
+constexpr float kLfoMinHz = 0.01f, kLfoMaxHz = 40.0f;
+/** The shortest region, in beats. */
+constexpr double kLfoMinBeats = 0.125;
+
 struct AutoLane
 {
     AutoTarget target;
     std::vector<AutoPoint> points;   // in order of beat; two may share a beat (a jump)
+    std::vector<LfoRegion> lfos;     // in order of start, never overlapping (0.26.0)
     bool on = true;                  // off: ignored, the control keeps its own value
     bool shown = true;               // drawn under the track while the track shows its lanes
     float height = 52.0f;            // its row in the arrangement
     var raw;                         // unknown lanes: what was read, written back as it was
+    var extras;                      // known lanes: keys from a newer Lathe, written back as they were
 
     bool isKnown() const noexcept    { return target.kind != AutoKind::unknown; }
-    /** Plays: on, known and has points. (An overridden control is the engine's business.) */
-    bool isActive() const noexcept   { return on && isKnown() && ! points.empty(); }
-    /** The value at a beat, in the lane's units (no declick; what the lane draws). */
+    /** Has points or LFO regions (a lane with neither is only a row someone opened). */
+    bool hasContent() const noexcept { return ! points.empty() || ! lfos.empty(); }
+    /** Plays: on, known and has content. (An overridden control is the engine's business.) */
+    bool isActive() const noexcept   { return on && isKnown() && hasContent(); }
+    /** The drawn value at a beat, in the lane's units (no declick, no LFO: the line). */
     float valueAt (double beat) const;
+    /** What plays at a beat, in the lane's units: the line plus any LFO region over it (no
+        declick). The song's beats per bar and tempo give the LFOs' rates. */
+    float playedAt (double beat, double beatsPerBar, double tempo) const;
+    /** The LFO region at a beat (start <= beat < end), or -1. */
+    int lfoAt (double beat) const noexcept;
     /** Same content (what undo and Cloud compare): points, target and on; not the view state. */
     bool sameContent (const AutoLane& o) const;
 };
@@ -134,6 +176,65 @@ namespace automation
     /** The point indices between two beats (inclusive). */
     std::set<int> pointsIn (const AutoLane&, double from, double to);
 
+    // --- LFO regions (all keep them in order and apart)
+    /** "sine", "triangle", "saw_up", "saw_down", "square", "random", "smooth_random"; and back
+        (false if it isn't one). */
+    String lfoShapeId (LfoShape);
+    bool lfoShapeFromId (const String&, LfoShape&);
+    /** "Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random Steps", "Smooth Random". */
+    String lfoShapeName (LfoShape);
+    String lfoDirectionId (LfoDirection);   // "around", "above", "below"
+    bool lfoDirectionFromId (const String&, LfoDirection&);
+    /** Every synced rate, slowest last: "1/32t", "1/32", "1/32d", ... "8bar". */
+    const StringArray& lfoRateIds();
+    /** A synced rate's cycle in beats (0 if it isn't one). */
+    double lfoRateBeats (const String& id, double beatsPerBar);
+    /** "1/8", "1/8 dotted", "1/4 triplet", "1 bar", "2 bars". */
+    String lfoRateName (const String& id);
+    /** Reads "1/8", "1/8d", "1/8 dotted", "1/16 triplet", "2 bars", "1 bar", "2.5 Hz". Sets
+        synced and rate, or hz. False if it isn't one. */
+    bool parseLfoRate (const String&, LfoRegion&);
+    /** "1/8" or "2.5 Hz". */
+    String lfoRateText (const LfoRegion&);
+    /** One cycle, in beats. */
+    double lfoPeriodBeats (const LfoRegion&, double beatsPerBar, double tempo);
+
+    /** The waveform, -1..1, at a position in cycles (from the region's start, phase added).
+        edge: how long a jump (a square's edges, a saw's reset, a random step) takes, in cycles
+        (0: instant). */
+    float lfoWave (const LfoRegion&, double cycles, double edge) noexcept;
+    /** The value on the curve's scale with the LFO over `base` (also on the curve's scale),
+        wave -1..1, clamped to the control's range and snapped to its steps if it has any. */
+    float lfoApply (const AutoTarget&, const LfoRegion&, float base, float wave, float amount = 1.0f) noexcept;
+    /** The curve's lowest and highest value (0..1; pan -1..1). */
+    float curveMin (AutoKind) noexcept;
+    float curveMax (AutoKind) noexcept;
+    /** How many values a discrete control has (mute 2, a switch's steps), else 0. */
+    int curveSteps (const AutoTarget&) noexcept;
+
+    /** A new region's settings for a lane (a fresh seed): a gentle sine; a square that mutes,
+        all the way, on mute; full depth on a switch. */
+    LfoRegion defaultLfo (const AutoTarget&, double start, double end);
+    /** Adds a region from `from` to `to` (beats), with r's settings. Regions it covers go;
+        ones it overlaps are trimmed back to it (keeping their waveform where it was). Returns
+        its index, or -1 if it's too short. */
+    int addLfo (AutoLane&, LfoRegion r, double beatsPerBar, double tempo);
+    /** Moves or resizes a region, kept off its neighbours and beat 0, at least kLfoMinBeats.
+        Its waveform starts at its start, so it moves with it. */
+    void setLfoSpan (AutoLane&, int index, double start, double end);
+    void removeLfo (AutoLane&, int index);
+    /** Turns a region into ordinary points that play it closely (step points on a discrete
+        control), and removes the region. */
+    void flattenLfo (AutoLane&, int index, double beatsPerBar, double tempo);
+    /** A new random seed (never the one it has). */
+    void rerollLfo (LfoRegion&);
+    /** Keeps the regions in order, apart, in range and at least kLfoMinBeats. */
+    void sortLfos (AutoLane&);
+    /** A region's settings from a file or the assistant ({"start", "end", "shape", ...}); keys
+        it doesn't know go in extras. */
+    var lfoToVar (const LfoRegion&);
+    LfoRegion lfoFromVar (const var&);
+
     // --- files
     var toVar (const AutoLane&);
     /** A lane from a file. Lanes this Lathe doesn't know come back as kind `unknown`, holding
@@ -151,8 +252,16 @@ struct AutoCurve
     struct Node { double x; float y; AutoShape shape; float tension; };
     std::vector<Node> nodes;
 
-    /** declick: how long a step or a jump takes, in samples (0: instant). */
-    static AutoCurve compile (const AutoLane&, double samplesPerBeat, double declick);
+    /** An LFO region in samples (its settings in `region`, its period worked out). */
+    struct Lfo { double x0, x1, period; LfoRegion region; };
+    std::vector<Lfo> lfos;   // in order, apart
+    AutoTarget target;       // what clamps and snaps the LFOs
+    double declick = 0.0;
+
+    /** declick: how long a step or a jump takes, in samples (0: instant). The song's beats per
+        bar and the sample rate give the LFOs' rates. */
+    static AutoCurve compile (const AutoLane&, double samplesPerBeat, double declick,
+                              double beatsPerBar = 4.0, double sampleRate = 48000.0);
 
     bool empty() const noexcept   { return nodes.empty(); }
     float valueAt (double x) const noexcept;
@@ -160,6 +269,14 @@ struct AutoCurve
     void fill (double x0, int len, float* out) const noexcept;
     /** True if the value doesn't change over [x0, x0 + len). */
     bool isFlat (double x0, int len) const noexcept;
+
+private:
+    float lineAt (double x) const noexcept;               // the points alone
+    const Lfo* lfoNear (double x) const noexcept;         // the region x is in (or its declick tail)
+    float lfoValue (const Lfo&, double x, float line) const noexcept;
+    float snappedAt (double x) const noexcept;            // discrete: line + LFO, snapped, no declick
+    float withLfo (double x, float line) const noexcept;  // the value at x, given the line there
+    bool touchesLfo (double x0, int len) const noexcept;  // a region (or its declick tail) in [x0, x0 + len)
 };
 
 /** How long a step or jump takes in playback: 3 ms. */

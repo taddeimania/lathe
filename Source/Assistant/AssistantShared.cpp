@@ -459,7 +459,7 @@ var toolDefinitions()
                                                          "add_plugin", "remove_plugin", "move_plugin", "set_plugin_on",
                                                          "set_input", "set_output", "set_send", "set_mixer", "set_eq", "set_track",
                                                          "set_tempo", "set_time_signature", "set_keys",
-                                                         "set_automation", "clear_automation" } },
+                                                         "set_automation", "clear_automation", "set_lfo" } },
                                   { "description", "What to change" } }) },
             { "track", prop ("string", "The track it applies to: name or id. Tracks added earlier in the same call can be named. "
                                        "set_keys: that track's own keys instead of the song's") },
@@ -508,14 +508,32 @@ var toolDefinitions()
                                                    { "bar", "key" }) },
                                 { "description", "set_keys: the key changes, each lasting until the next" } }) },
             { "from_bar", prop ("number", "set_keys, set_automation, clear_automation: only replace (or clear) from this bar on "
-                                          "(default: the whole lane). A ramp: where it starts") },
+                                          "(default: the whole lane). A ramp: where it starts. set_lfo add: where the LFO starts; "
+                                          "set_lfo edit: moves its start here") },
             { "to_bar", prop ("number", "set_keys, set_automation, clear_automation: ...up to this bar; what was playing there "
-                                        "carries on from it. A ramp: where it ends") },
-            { "lane", prop ("string", "set_automation, clear_automation: what the lane drives: \"volume\", \"pan\", \"mute\", "
+                                        "carries on from it. A ramp: where it ends. set_lfo add or edit: where the LFO ends") },
+            { "lane", prop ("string", "set_automation, clear_automation, set_lfo: what the lane drives: \"volume\", \"pan\", \"mute\", "
                                       "\"send\" (with \"return\") or \"plugin\" (with \"plugin\" and \"param\"; or \"plugin:Poly Synth/Cutoff\"), "
                                       "a plug-in's knob: a filter opening over a build, more reverb mix in the last chorus. "
                                       "clear_automation without it: every lane on the track") },
-            { "param", prop ("string", "set_automation, clear_automation with lane \"plugin\": the parameter's name, id or number, as get_plugin_params lists it") },
+            { "lfo", prop ("string", "set_lfo: \"add\" (default; with from_bar and to_bar), \"edit\" (change its settings, or move it "
+                                     "with from_bar/to_bar), \"remove\", \"flatten\" (turn it into ordinary points that play the same) "
+                                     "or \"reroll\" (new random values for the random waves)") },
+            { "lfo_index", prop ("number", "set_lfo edit, remove, flatten, reroll: which LFO on the lane, 1-based as describe_track lists them "
+                                           "(or give at_bar; a lane with one LFO needs neither)") },
+            { "at_bar", prop ("number", "set_lfo edit, remove, flatten, reroll: a bar inside the LFO") },
+            { "wave", prop ("string", "set_lfo: \"sine\" (default), \"triangle\", \"saw_up\", \"saw_down\", \"square\", "
+                                      "\"random\" (random steps, sample and hold) or \"smooth_random\"") },
+            { "rate", prop ("string", "set_lfo: one cycle's length, tied to the tempo: \"1/32\" to \"1/2\", \"1 bar\", \"2 bars\", \"4 bars\", "
+                                      "\"8 bars\", each also \"dotted\" or \"triplet\" (\"1/8 dotted\", \"1/16t\"); or free, \"2.5 Hz\" "
+                                      "(0.01 to 40). Default \"1/8\"") },
+            { "depth", prop ("number", "set_lfo: how far it moves, as a percentage of the control's whole range (peak to peak), 0-100. "
+                                       "Default 30 (100 on mute and switches)") },
+            { "phase", prop ("number", "set_lfo: where in its cycle it starts, degrees 0-360 (default 0)") },
+            { "width", prop ("number", "set_lfo with wave square: how much of each cycle it spends up, 5-95 (%; default 50)") },
+            { "direction", prop ("string", "set_lfo: \"around\" the line (default), \"above\" it only or \"below\" it only") },
+            { "seed", prop ("number", "set_lfo: the random waves' seed (the same seed plays the same values)") },
+            { "param", prop ("string", "set_automation, clear_automation, set_lfo with lane \"plugin\": the parameter's name, id or number, as get_plugin_params lists it") },
             { "points", object ({ { "type", "array" },
                                   { "items", schema ({ { "bar", prop ("number", "Where (1-based; 17.5 is halfway through bar 17)") },
                                                        { "value", prop ("string", "volume and send: dB (-6, \"-inf\"); pan: -1 to 1 or \"30% L\", \"C\"; "
@@ -585,6 +603,14 @@ var toolDefinitions()
                          "change during the song, and set_mixer when it shouldn't. clear_automation takes lanes away (the "
                          "control's own setting plays again). describe_track lists a track's lanes and points; a lane the "
                          "person overrode by moving its control (or turned off) is marked, and renders play what they hear.\n"
+                         "An LFO region makes part of a lane move by itself: a waveform riding on the lane's line, the drawn "
+                         "value its centre, clamped to the control's range. A tremolo, an auto-pan, a filter wobble over a "
+                         "rising sweep (draw the rise with set_automation, then put an LFO over it), a mute stutter (a square "
+                         "on mute; switches and mute snap to their steps). set_lfo adds one: "
+                         "{\"action\":\"set_lfo\",\"track\":\"Pad\",\"lane\":\"plugin:Poly Synth/Cutoff\",\"from_bar\":17,\"to_bar\":25,"
+                         "\"wave\":\"triangle\",\"rate\":\"1/8\",\"depth\":40}; with \"lfo\" \"edit\", \"remove\", \"flatten\" or "
+                         "\"reroll\" it changes one (describe_track lists them under each lane's \"lfos\"). It plays the same "
+                         "every time: loops restart it in phase and renders match playback.\n"
                          "Volume, pan, send levels, the EQ and automation are part of the undo step; mute, solo, monitoring "
                          "and arm change live and aren't.",
                          schema ({ { "changes", object ({ { "type", "array" }, { "items", change },

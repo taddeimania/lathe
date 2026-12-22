@@ -108,7 +108,7 @@ public:
         follow();
         bool hasLanes = false;
         for (auto& l : track->automation)
-            hasLanes = hasLanes || ! l.points.empty() || ! l.isKnown();
+            hasLanes = hasLanes || l.hasContent() || ! l.isKnown();
         lanesButton.setToggleState (track->showAutomation, dontSendNotification);
         lanesButton.setColour (TextButton::textColourOffId, hasLanes ? track->colour.brighter (0.5f) : theme::text);
         updateMutedLook();
