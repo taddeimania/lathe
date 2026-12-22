@@ -3,6 +3,26 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.26.0
+
+- **LFO regions on automation lanes.** Pick some bars on any lane, right-click and choose **Add LFO**: that
+  stretch moves by itself, as a sine, triangle, saw up or down, square (with a pulse width), random steps or
+  smooth random. Set its rate to the tempo, from 1/32 to 8 bars with dotted and triplet, or free in Hz; its
+  depth, its phase, and whether it moves around the line, above it or below it.
+- **It rides on what you've drawn.** The line under a region is its centre: draw a slow filter rise, put a 1/8
+  triangle over it, and the filter wobbles on its way up. It works on volume, pan, mute, sends and any
+  plug-in's knob.
+- **A square on mute is a stutter.** Mute and a plug-in's switches and menus snap to their steps, without
+  clicks.
+- **Move it, resize it, edit it.** Each region is a coloured block showing its waveform: drag it or its edges,
+  click its top strip for its settings, **Re-roll** the random shapes, or **Flatten to Points** to edit it by
+  hand. Every change is one undo step.
+- **It plays the same every time.** Loops restart it in phase, jumping the playhead lands on the right value,
+  and exports match what you hear exactly, on any number of cores.
+- **The assistant** can add, change, move, remove, flatten and re-roll LFOs, and sees them on every lane.
+- Songs with LFO regions need Lathe 0.26.0: older versions refuse to open them, and Lathe Cloud turns away
+  their pushes, so nobody drops the LFOs by accident. Everyone in the band should update.
+
 ## New in 0.25.1
 
 - **Sounds aren't cut off when the loop jumps back.** A drum hit just before the loop end plays on to its end,
