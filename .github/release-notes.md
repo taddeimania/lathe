@@ -3,6 +3,11 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.26.1
+
+- **LFO labels read cleanly.** An LFO region's label no longer starts with a stray "â ¿", and its strip is
+  drawn over the waveform instead of under it.
+
 ## New in 0.26.0
 
 - **LFO regions on automation lanes.** Pick some bars on any lane, right-click and choose **Add LFO**: that
