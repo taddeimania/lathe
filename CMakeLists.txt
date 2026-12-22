@@ -487,6 +487,10 @@ if(LATHE_BUILD_TESTS)
         juce::juce_recommended_config_flags)
     if(MSVC)
         target_compile_options(LatheTests PRIVATE /utf-8)
+        # The test functions are long, and MSVC gives each of their temporaries its own stack
+        # slot. Windows' default 1 MB main-thread stack overflowed on entering the control
+        # surface tests (0.27.0), so give the tests the 8 MB macOS and Linux have.
+        target_link_options(LatheTests PRIVATE /STACK:8388608)
     endif()
     # Copied on every build, not only when LatheTests itself relinks: a change to just the
     # host or the scanner would otherwise leave the tests running the old one.
