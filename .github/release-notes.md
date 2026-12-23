@@ -3,6 +3,14 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.27.1
+
+- **Inputs in the Launch view.** The new **I/O** button shows a row under each column with the track's input,
+  its MIDI channel and its monitoring, the same controls as on the arrangement and the mixer.
+- **Split a multi-channel sequencer across tracks.** Set several MIDI tracks to the same port and give each its own
+  channel (Ch 1, Ch 2, ...): each hears only its part. See "Inputs" in the Launch view guide.
+- **The assistant** sees each track's input, MIDI channel and monitoring when it looks at the Launch view.
+
 ## New in 0.27.0
 
 - **Play the Launch view with an APC or a Launchpad.** Plug in an Akai APC mini mk2 or APC Key 25 mk2, or a
