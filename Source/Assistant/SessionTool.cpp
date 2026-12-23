@@ -159,6 +159,15 @@ var Tools::sessionGrid() const
             set (to, "next", (st.recordQueued ? "records into scene " : "launches scene ") + String (st.queued + 1) + " at the next quantize point");
         else if (st.stopQueued)
             set (to, "next", "stops at the next quantize point");
+        if (t->holdsClips())
+        {
+            // What it records and plays while armed, as the Launch view's input row shows it (set_input changes it).
+            set (to, "input", describeInput (*t));
+            if (t->isMidi())
+                set (to, "midi_input_channel", t->midiInputChannel > 0 ? var (t->midiInputChannel) : var ("all"));
+            const int mon = t->monitor.load();   // as describe_track says it
+            set (to, "monitoring", mon == (int) Monitor::in ? "in" : mon == (int) Monitor::off ? "off" : "auto");
+        }
         if (t->arm.load())
             set (to, "armed", true);
         if (auto slots = slotsOf (*t); ! slots.isVoid())

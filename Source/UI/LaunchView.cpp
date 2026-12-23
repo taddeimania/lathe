@@ -61,6 +61,117 @@ PopupMenu colourMenu (Colour now)
 } // namespace
 
 //==============================================================================
+/** A track's input row in the Launch view: the same picker, channel button and monitoring as the
+    mixer's "In" row, so behaviour, undo and dimming match. */
+class LaunchView::InputStrip : public Component
+{
+public:
+    InputStrip (AppContext& c, std::shared_ptr<Track> t) : ctx (c), track (std::move (t))
+    {
+        if (! track->holdsClips())
+            return;
+        input.setWantsKeyboardFocus (false);
+        input.setTooltip (track->isMidi()
+                              ? "MIDI input: a device (or All of them), another MIDI track, or None. Play or record it while the track is armed."
+                              : "Audio input: your interface, or another track (to record an instrument with its effects)");
+        input.onChange = [this]
+        {
+            if (track->isMidi()) applyMidiInput (input, *track, ctx.engine.getMidiInputNames());
+            else                 applyAudioInput (input, *track);
+            ctx.edit.changed();
+        };
+        addAndMakeVisible (input);
+
+        if (track->isMidi())
+        {
+            inputChannel.onPick = [this] (int ch)
+            {
+                track->midiInputChannel = ch;
+                ctx.edit.changed();
+            };
+            addAndMakeVisible (inputChannel);
+        }
+
+        for (auto* b : { &monAuto, &monIn, &monOff })
+        {
+            b->setClickingTogglesState (false);
+            b->setWantsKeyboardFocus (false);
+            b->setColour (TextButton::buttonOnColourId, theme::accent);
+            addAndMakeVisible (b);
+        }
+        monAuto.setTooltip ("Monitor: hear the input while the track is armed");
+        monIn.setTooltip ("Monitor: always hear the input, armed or not");
+        monOff.setTooltip ("Monitor: never hear the input (use the interface's direct monitoring)");
+        monAuto.onClick = [this] { setMonitor (Monitor::automatic); };
+        monIn.onClick   = [this] { setMonitor (Monitor::in); };
+        monOff.onClick  = [this] { setMonitor (Monitor::off); };
+        update();
+    }
+
+    const std::shared_ptr<Track>& getTrack() const noexcept   { return track; }
+
+    /** Shows the track as it is; refills the input list only when its choices could have changed. */
+    void update()
+    {
+        if (! track->holdsClips())
+            return;
+        const auto key = track->isMidi() ? midiInputKey (ctx.edit, *track, ctx.engine.getMidiInputNames())
+                                         : audioInputKey (ctx.edit, *track, ctx.engine.getInputChannelNames().size());
+        if (key != inputKey)
+        {
+            inputKey = key;
+            if (track->isMidi()) fillMidiInputs (input, ctx.edit, *track, ctx.engine.getMidiInputNames());
+            else                 fillAudioInputs (input, ctx.edit, *track, ctx.engine.getInputChannelNames().size());
+        }
+        if (track->isMidi())
+        {
+            inputChannel.show (*track);
+            // Say what the channel is for, as it's how a multi-channel sequencer is split across tracks.
+            inputChannel.setTooltip (inputChannel.getTooltip()
+                                     + ". Which MIDI channel this track hears: pick one per track to split a multi-track sequencer.");
+        }
+        const int mon = track->monitor.load();
+        monAuto.setToggleState (mon == (int) Monitor::automatic, dontSendNotification);
+        monIn.setToggleState (mon == (int) Monitor::in, dontSendNotification);
+        monOff.setToggleState (mon == (int) Monitor::off, dontSendNotification);
+        setAlpha (ctx.isLocalOnly (track->id) ? 0.4f : 1.0f);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (3, 4);
+        auto top = r.removeFromTop (20);
+        if (track->isMidi())
+        {
+            inputChannel.setBounds (top.removeFromRight (30));
+            top.removeFromRight (2);
+        }
+        input.setBounds (top);
+        r.removeFromTop (2);
+        auto m = r.removeFromTop (20);
+        const int w = m.getWidth() / 3;
+        monAuto.setBounds (m.removeFromLeft (w));
+        monIn.setBounds (m.removeFromLeft (w));
+        monOff.setBounds (m);
+    }
+
+private:
+    void setMonitor (Monitor m)
+    {
+        track->monitor = (int) m;
+        ctx.edit.touched();
+        update();
+    }
+
+    AppContext& ctx;
+    std::shared_ptr<Track> track;
+    ComboBox input;
+    MidiInputChannelButton inputChannel;
+    TextButton monAuto { "Auto" }, monIn { "In" }, monOff { "Off" };
+    String inputKey;
+};
+
+//==============================================================================
 LaunchView::LaunchView (AppContext& c) : ctx (c)
 {
     setWantsKeyboardFocus (true);
@@ -101,6 +212,18 @@ LaunchView::LaunchView (AppContext& c) : ctx (c)
         addAndMakeVisible (b);
     }
 
+    inputsShown = ctx.settings.getBoolValue ("launchInputs", true);
+    styleToggle (inputsButton, "I/O", theme::accent,
+                 "Show each track's input: the audio or MIDI input it records and plays, the MIDI channel it hears, and monitoring. "
+                 "Give tracks one channel each to split a multi-track sequencer.");
+    inputsButton.setWantsKeyboardFocus (false);
+    inputsButton.setToggleState (inputsShown, dontSendNotification);
+    inputsButton.onClick = [this] { setInputsShown (! inputsShown); };
+    addAndMakeVisible (inputsButton);
+    inputsHolder.setInterceptsMouseClicks (false, true);
+    addChildComponent (inputsHolder);
+    inputsHolder.setVisible (inputsShown);
+
     for (auto* b : { &hbar, &vbar })
     {
         b->addListener (this);
@@ -123,7 +246,50 @@ int LaunchView::numRows() const
 
 Rectangle<int> LaunchView::gridArea() const
 {
-    return getLocalBounds().withTrimmedTop (kToolbar + kHeader).withTrimmedBottom (kFooter + kScroll).withTrimmedRight (kScenes + kScroll);
+    return getLocalBounds().withTrimmedTop (kToolbar + kHeader).withTrimmedBottom (kFooter + kScroll + inputsHeight()).withTrimmedRight (kScenes + kScroll);
+}
+
+Rectangle<int> LaunchView::inputsArea() const
+{
+    const auto grid = gridArea();
+    return { 0, grid.getBottom(), grid.getRight(), inputsHeight() };
+}
+
+void LaunchView::setInputsShown (bool on)
+{
+    if (on == inputsShown)
+        return;
+    inputsShown = on;
+    ctx.settings.setValue ("launchInputs", on);
+    inputsButton.setToggleState (on, dontSendNotification);
+    inputsHolder.setVisible (on);
+    resized();
+    repaint();
+}
+
+void LaunchView::updateInputStrips()
+{
+    // One strip per track, in track order: rebuilt when the tracks change, else just brought up to date.
+    bool same = inputStrips.size() == numTracks();
+    for (int i = 0; same && i < numTracks(); ++i)
+        same = inputStrips[i]->getTrack() == ctx.edit.tracks[(size_t) i];
+    if (! same)
+    {
+        inputStrips.clear();
+        for (auto& t : ctx.edit.tracks)
+            inputsHolder.addAndMakeVisible (inputStrips.add (new InputStrip (ctx, t)));
+    }
+    else
+        for (auto* s : inputStrips)
+            s->update();
+    layoutInputStrips();
+}
+
+void LaunchView::layoutInputStrips()
+{
+    inputsHolder.setBounds (inputsArea());
+    for (int i = 0; i < inputStrips.size(); ++i)
+        inputStrips[i]->setBounds (columnX (i), 0, kColumn, kInputs);
 }
 
 void LaunchView::refresh()
@@ -141,6 +307,7 @@ void LaunchView::refresh()
     quantizeBox.setSelectedId (quantizeId (ctx.edit.launchQuantize), dontSendNotification);
     shown.assign ((size_t) numTracks(), {});
     updateScrollBars();
+    updateInputStrips();
     repaint();
 }
 
@@ -163,6 +330,7 @@ void LaunchView::updateScrollBars()
         b->setVisible (x + 64 <= grid.getRight());
         x += 68;
     }
+    layoutInputStrips();
 }
 
 void LaunchView::scrollBarMoved (ScrollBar* bar, double start)
@@ -178,6 +346,7 @@ void LaunchView::resized()
     quantizeLabel.setBounds (bar.removeFromLeft (94));
     quantizeBox.setBounds (bar.removeFromLeft (136));
     bar.removeFromLeft (14);
+    inputsButton.setBounds (bar.removeFromRight (40));
     recordingLabel.setBounds (bar.removeFromLeft (jmin (bar.getWidth(), 330)));
 
     const auto grid = gridArea();
@@ -604,6 +773,19 @@ void LaunchView::paint (Graphics& g)
     g.fillRect (stopAll.withWidth (34).withSizeKeepingCentre (10, 10));
     g.setFont (theme::font (12.5f));
     g.drawText ("Stop All Clips", stopAll.withTrimmedLeft (34), Justification::centredLeft);
+
+    // The input row: what each part of it is, beside the scenes.
+    if (inputsShown)
+    {
+        const auto io = inputsArea();
+        g.setColour (theme::border);
+        g.drawHorizontalLine (io.getY(), 0.0f, (float) io.getRight());
+        g.setColour (theme::textDim);
+        g.setFont (theme::font (11.5f));
+        auto labels = Rectangle<int> (grid.getRight() + 10, io.getY() + 4, kScenes - 16, 20);
+        g.drawText ("Input", labels, Justification::centredLeft);
+        g.drawText ("Monitor", labels.translated (0, 22), Justification::centredLeft);
+    }
 }
 
 String LaunchView::getTooltip()

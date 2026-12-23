@@ -37,6 +37,10 @@ public:
     void launchSelected();
     /** Scrolls to a slot and selects it. */
     void reveal (int trackId, int row);
+    /** The input row over each track's footer (its input, MIDI channel and monitoring): the I/O button.
+        Saved in the settings as "launchInputs". */
+    bool areInputsShown() const noexcept   { return inputsShown; }
+    void setInputsShown (bool on);
 
     void paint (Graphics&) override;
     void resized() override;
@@ -73,6 +77,13 @@ private:
     // geometry
     static constexpr int kToolbar = 32, kHeader = 40, kRow = 32, kLaunch = 24, kFooter = 56, kScenes = 160, kScroll = 10;
     static constexpr int kColumn = theme::stripWidth;
+    /** The input row: an input picker (and a MIDI track's channel) over the monitoring buttons. */
+    static constexpr int kInputs = 50;
+    int inputsHeight() const   { return inputsShown ? kInputs : 0; }
+    /** Where the input row is: between the grid and the footer, as wide as the grid. */
+    Rectangle<int> inputsArea() const;
+    void updateInputStrips();
+    void layoutInputStrips();
     /** The rows on show: the song's scenes, or the 8 it gets when the session is first used. */
     int numRows() const;
     int numTracks() const   { return (int) ctx.edit.tracks.size(); }
@@ -106,6 +117,12 @@ private:
     Label quantizeLabel;
     Label recordingLabel;   // "Recording to the arrangement", while Record is on
     TextButton addAudioButton { "+ Audio" }, addMidiButton { "+ MIDI" };
+    TextButton inputsButton { "I/O" };
+    bool inputsShown = true;
+    /** Holds the input strips, so a column scrolled past the grid is clipped. */
+    Component inputsHolder;
+    class InputStrip;
+    OwnedArray<InputStrip> inputStrips;   // one per track, in track order
     int scrollX = 0, scrollY = 0;
     int selectedScene = -1;
     std::vector<Engine::SessionStatus> shown;   // what each column was last drawn as

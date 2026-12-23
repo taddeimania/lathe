@@ -42,6 +42,25 @@ To rename a clip, a track or a scene, click it and press Cmd/Ctrl+R.
 
 Right-click a scene to insert, duplicate, move or delete one. Double-click its name to call it "Chorus".
 
+## Inputs
+
+The **I/O** button at the top right of the Launch view shows or hides a row of inputs under the columns, above the stop buttons. Lathe remembers whether it's shown.
+
+- **Input:** where the track's sound or notes come from, the same list as on the arrangement and the mixer. On an audio track, an input of your interface or another track. On a MIDI track, a MIDI device, **All** of them, another MIDI track, or **None**.
+- **Channel** (MIDI tracks): the button beside the input. **All** hears every channel; **Ch 1** to **Ch 16** hears only that one. It's dimmed while the input is another track or None, as the channel picks from a device's notes.
+- **Monitor:** **Auto** plays the input through the track while it's armed, **In** always does, and **Off** never does.
+
+### Split a multi-channel sequencer across tracks
+
+A hardware sequencer with several tracks usually sends each one on its own MIDI channel, all down one cable. To give each its own Lathe track:
+
+1. Add a MIDI track per sequencer track, each with the instrument you want it to play.
+2. In the input row, set each one's input to the sequencer's MIDI port (or All).
+3. Give each a channel: **Ch 1** on the first track, **Ch 2** on the next, and so on.
+4. Arm them, or set their monitoring to **In**. Each track now plays only its part.
+
+Record into a slot on each one and each part becomes its own loop to launch.
+
 ## Recording into a slot
 
 1. Arm the track. Its empty slots show a red circle.

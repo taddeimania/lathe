@@ -6282,6 +6282,127 @@ void controlSurfaceTests (PluginHost& host, AudioPool& pool, PropertiesFile& pro
     }
 }
 
+//==============================================================================
+// The Launch view's input row (0.27.1): a 4-track hardware sequencer split across tracks by MIDI
+// channel, while clips launch; and launch_view telling the assistant each track's input.
+void launchInputTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "Launch view inputs" << std::endl;
+
+    // Two tracks on one sequencer port, on Ch 1 and Ch 2: each hears only its channel, armed and launched.
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;
+        e.ensureScenes();
+        std::vector<std::shared_ptr<Track>> t;
+        std::vector<NoteLog*> logs;
+        for (int i = 0; i < 2; ++i)
+        {
+            auto track = e.addTrack (TrackKind::midi, "Seq " + String (i + 1));
+            auto p = std::make_unique<NoteLog>();
+            logs.push_back (p.get());
+            auto slot = makeTestSlot (std::move (p), "Log");
+            slot->description.isInstrument = true;
+            track->plugins.push_back (slot);
+            track->midiInput = "Sequencer";
+            track->midiInputChannel = i + 1;
+            track->arm = true;   // monitoring Auto: heard while armed
+            Clip c;   // an empty launch clip, so the track plays from the Launch view
+            c.kind = ClipKind::midi;
+            c.name = "Loop";
+            c.length = 4.0;
+            e.setSlotClip (*track, 0, c);
+            t.push_back (track);
+        }
+        Engine eng (host, pool, props);
+        eng.addSimulatedMidiInput ("seq", "Sequencer");
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 256);
+        eng.audioDeviceAboutToStart (&dev);
+        for (auto& track : t)
+            eng.prepareSlot (*track->plugins[0]);
+        eng.rebuild();
+        AudioBuffer<float> ins (2, 256), outs (2, 256);
+        ins.clear();
+        auto block = [&] (int n) { for (int i = 0; i < n; ++i) eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, 256, {}); };
+
+        e.launchQuantize = LaunchQuantize::none;
+        eng.launchScene (0);
+        block (8);
+        check (eng.getSessionStatus (t[0]->id).playing == 0 && eng.getSessionStatus (t[1]->id).playing == 0, "both tracks' launch clips play");
+
+        auto heard = [&] (int track)
+        {
+            std::set<int> pitches;
+            for (auto& ev : logs[(size_t) track]->events)
+                if (ev.on)
+                    pitches.insert (ev.pitch);
+            return pitches;
+        };
+        auto send = [&]
+        {
+            for (auto* l : logs)
+                l->events.clear();
+            // The sequencer's four tracks, one note each: channel n plays pitch 40 + n.
+            for (int ch = 1; ch <= 4; ++ch)
+            {
+                auto m = MidiMessage::noteOn (ch, 40 + ch, (uint8) 100);
+                m.setTimeStamp (Time::getMillisecondCounterHiRes() * 0.001);
+                eng.receiveMidi ("seq", m);
+            }
+            block (4);
+        };
+        send();
+        check (heard (0) == std::set<int> { 41 }, "Seq 1 (Ch 1) hears only channel 1's note (" + String ((int) heard (0).size()) + " notes)");
+        check (heard (1) == std::set<int> { 42 }, "Seq 2 (Ch 2) hears only channel 2's note (" + String ((int) heard (1).size()) + " notes)");
+
+        t[1]->midiInputChannel = 0;
+        eng.rebuild();
+        send();
+        check (heard (0) == std::set<int> { 41 } && heard (1) == std::set<int> { 41, 42, 43, 44 }, "set to All, Seq 2 hears all four channels again");
+
+        t[0]->arm = false;
+        eng.rebuild();
+        send();
+        check (heard (0).empty(), "unarmed on monitoring Auto, Seq 1 hears nothing while its clip plays");
+        eng.setEdit (nullptr);
+    }
+
+    // launch_view (get) says each track's input, MIDI channel and monitoring.
+    {
+        Edit s;
+        s.ensureScenes();
+        auto seq = s.addTrack (TrackKind::midi, "Seq 3");
+        seq->midiInput = "Sequencer";
+        seq->midiInputChannel = 3;
+        auto vox = s.addTrack (TrackKind::audio, "Vox");
+        vox->monitor = (int) Monitor::in;
+        s.addTrack (TrackKind::bus, "Verb");
+        Engine eng (host, pool, props);
+        eng.setEdit (&s);
+        assistant::Tools tools (s, eng);
+        String status;
+        const auto grid = JSON::parse (tools.call ("launch_view", JSON::parse (R"({"action":"get"})"), status)["content"][0]["text"].toString());
+        auto named = [&] (const String& name)
+        {
+            if (auto* a = grid["tracks"].getArray())
+                for (auto& t : *a)
+                    if (t["track"].toString() == name)
+                        return t;
+            return var();
+        };
+        const auto seqOut = named ("Seq 3"), voxOut = named ("Vox"), verbOut = named ("Verb");
+        check ((int) seqOut["midi_input_channel"] == 3 && seqOut["input"].toString().contains ("channel 3 only")
+                   && seqOut["monitoring"].toString() == "auto",
+               "launch_view gives a MIDI track's input, channel and monitoring: " + seqOut["input"].toString());
+        check (voxOut.isObject() && ! voxOut.hasProperty ("midi_input_channel") && voxOut["monitoring"].toString() == "in" && voxOut.hasProperty ("input"),
+               "...an audio track's input and monitoring, and no MIDI channel");
+        check (! verbOut.hasProperty ("input"), "...and no input for a return track");
+        eng.setEdit (nullptr);
+    }
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI juce;
@@ -13878,6 +13999,7 @@ int main (int argc, char** argv)
     sessionTests (host, pool, props, dir);
     launchRecordingTests (host, pool, props, dir);
     controlSurfaceTests (host, pool, props);
+    launchInputTests (host, pool, props);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;
