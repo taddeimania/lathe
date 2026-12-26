@@ -144,6 +144,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return gettingStarted (args, status);
     if (name == "launch_view")
         return session (args, status);
+    if (name == "controller_map")
+        return controllerMap (args, status);
 
     return toolText ("Unknown tool: " + name, true);
 }
@@ -379,6 +381,8 @@ var Tools::describeSession() const
         set (o, "launch_view", sessionView);
     if (auto list = surfacesSummary(); list.size() > 0)
         set (o, "control_surfaces", list);
+    if (! edit.songMappings.empty())
+        set (o, "song_mappings", songMappingsSummary());
 
     Array<var> problems;
     for (auto& p : findProblems())

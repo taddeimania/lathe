@@ -105,6 +105,47 @@ struct Scene
     bool operator== (const Scene& o) const noexcept   { return uid == o.uid && name == o.name && extras == o.extras; }
 };
 
+/** A control on a controller tied to one exact setting in this song (docs/controllers.md, "Song
+    mappings"), e.g. knob 3 always turns this song's bass synth cutoff. Saved in the song, apart
+    from the controller's map; while the song is open it wins over the map's action for that control. */
+struct SongMapping
+{
+    // The control: which controller, and the message it sends.
+    String controller;      // the id of the map it was learned with ("apc-key-25-mk2")
+    String port;            // ...and its MIDI port, so the same controller with another map still finds it
+    String controllerName;  // for people ("APC Key 25 mk2")
+    bool cc = true;         // a CC, else a note
+    int channel = 1, number = 0;
+    String kind = "knob";   // button, fader, knob or endless
+    String label;           // what's printed on it, if the map said
+    // The setting: a track's control, or a plug-in parameter.
+    String track;           // the track's tag; "master" for the master
+    String target;          // volume, pan, mute, solo, arm, send or param
+    String bus;             // send: the return's tag
+    String plugin;          // param: the plug-in's tag
+    String param;           // param: the parameter's id (Edit::parameterId)
+    String paramName;       // param: its name, for people
+    /** Properties from the file that this Lathe doesn't know, written back as they were. */
+    NamedValueSet extras;
+
+    static const StringArray& targets();   // volume, pan, mute, solo, arm, send, param
+    bool isButtonTarget() const   { return target == "mute" || target == "solo" || target == "arm"; }
+    /** The same physical control (controller and message)? */
+    bool sameControl (const SongMapping& o) const noexcept
+    {
+        return (controller == o.controller || (port.isNotEmpty() && port == o.port)) && cc == o.cc && channel == o.channel && number == o.number;
+    }
+    bool operator== (const SongMapping& o) const noexcept
+    {
+        return controller == o.controller && port == o.port && controllerName == o.controllerName && cc == o.cc && channel == o.channel
+            && number == o.number && kind == o.kind && label == o.label && track == o.track && target == o.target && bus == o.bus
+            && plugin == o.plugin && param == o.param && paramName == o.paramName && extras == o.extras;
+    }
+    var toVar() const;
+    /** False (with why) for one that isn't a song mapping. */
+    static bool fromVar (const var&, SongMapping& out, String& why);
+};
+
 namespace session
 {
     /** "song", "none", "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars", "8 bars". */
@@ -468,6 +509,19 @@ public:
     /** When launches land, unless a clip has its own setting (never `song`). Default: 1 bar. */
     LaunchQuantize launchQuantize = LaunchQuantize::bar;
     static constexpr int kDefaultScenes = 8, kMaxScenes = 256;
+
+    // --- song mappings (docs/controllers.md): controls tied to one exact setting in this song
+    std::vector<SongMapping> songMappings;
+    /** Adds one, replacing a mapping of the same control. Call changed() after (an undo step). */
+    void setSongMapping (const SongMapping&);
+    /** Removes the mapping of a control. Returns whether there was one. Call changed() after. */
+    bool clearSongMapping (const SongMapping& sameControlAs);
+    /** "Knob 3 on APC Key 25 mk2", "CC 21, channel 1 on nanoKONTROL2". */
+    static String describeControl (const SongMapping&);
+    /** ""Bass" volume", ""Bass" Poly Synth: Cutoff", or "(a deleted track) volume". */
+    String describeTarget (const SongMapping&) const;
+    /** The track a mapping's setting is on (null if it's gone). */
+    std::shared_ptr<Track> mappingTrack (const SongMapping&) const;
     /** Makes the 8 empty scenes a new song starts with, if there are none yet. No undo step. */
     void ensureScenes();
     /** A scene's row (0-based), or -1. */

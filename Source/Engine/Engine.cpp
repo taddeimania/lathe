@@ -838,9 +838,12 @@ void Engine::receiveMidi (const String& id, const MidiMessage& m)
         if (midiInputIds[i] != id || (size_t) i >= collectors.size())
             continue;
         // A control surface's port: everything (SysEx too) goes to the surfaces, which only queue it.
-        if ((size_t) i < claimedInputs.size() && claimedInputs[(size_t) i])
+        const auto* filter = (size_t) i < inputFilters.size() ? inputFilters[(size_t) i].get() : nullptr;
+        if (((size_t) i < claimedInputs.size() && claimedInputs[(size_t) i]) || filter != nullptr)
             if (auto* l = controlListener.load())
                 l->controlMidi (midiInputNames[i], m);
+        if (filter != nullptr && filter->keeps (m))
+            continue;        // a control a map of your own uses: not a note to play
         if (! m.isSysEx())   // SysEx never reaches tracks
             collectors[(size_t) i]->addMessageToQueue (m);
     }
@@ -861,14 +864,46 @@ void Engine::setClaimedMidiInputs (const StringArray& portNames)
     updateClaimed();
 }
 
+void Engine::setFilteredMidiInputs (std::map<String, ControlFilter> filters)
+{
+    filterNames = std::move (filters);
+    updateClaimed();
+}
+
+void Engine::ControlFilter::add (bool cc, int channel, int number)
+{
+    if (channel < 1 || channel > 16 || number < 0 || number > 127)
+        return;
+    (cc ? ccs : notes).set ((size_t) ((channel - 1) * 128 + number));
+}
+
+bool Engine::ControlFilter::keeps (const MidiMessage& m) const noexcept
+{
+    const auto* d = m.getRawData();
+    if (m.getRawDataSize() < 2 || d[0] < 0x80 || d[0] >= 0xf0)
+        return false;
+    const int type = d[0] & 0xf0, index = (d[0] & 0x0f) * 128 + (d[1] & 0x7f);
+    if (type == 0x80 || type == 0x90 || type == 0xa0)
+        return notes.test ((size_t) index);
+    if (type == 0xb0)
+        return ccs.test ((size_t) index);
+    return false;
+}
+
 void Engine::updateClaimed()
 {
     std::vector<char> claimed;
+    std::vector<std::shared_ptr<const ControlFilter>> filters;
     for (int i = 0; i < midiInputNames.size(); ++i)
+    {
         claimed.push_back (claimedNames.contains (midiInputNames[i]) ? 1 : 0);
+        const auto it = filterNames.find (midiInputNames[i]);
+        filters.push_back (it != filterNames.end() && ! claimed.back() ? std::make_shared<const ControlFilter> (it->second) : nullptr);
+    }
     const ScopedLock sl (graphLock);
     SpinLock::ScopedLockType ml (midiLock);
     std::swap (claimedInputs, claimed);
+    std::swap (inputFilters, filters);
 }
 
 void Engine::addSimulatedMidiInput (const String& inputId, const String& name)

@@ -1,4 +1,5 @@
 #include "ControlSurfaces.h"
+#include "../Model/NoteEdit.h"
 
 namespace lathe::control
 {
@@ -90,6 +91,7 @@ ControlSurfaces::ControlSurfaces (Edit& e, Engine& eng, PropertiesFile* s)
         return nullptr;
     };
     engine.setControlListener (this);
+    loadAssignments();
 }
 
 ControlSurfaces::~ControlSurfaces()
@@ -123,6 +125,65 @@ void ControlSurfaces::refresh()
     refresh (engine.getMidiInputNames(), outs);
 }
 
+namespace
+{
+    /** The built-in maps as shared pointers that own nothing (they live as long as Lathe). */
+    const std::vector<std::shared_ptr<const Map>>& builtinShared()
+    {
+        static const std::vector<std::shared_ptr<const Map>> list = []
+        {
+            std::vector<std::shared_ptr<const Map>> out;
+            for (auto& m : builtinMaps())
+                out.push_back (std::shared_ptr<const Map> (std::shared_ptr<const Map>(), &m));
+            return out;
+        }();
+        return list;
+    }
+}
+
+void ControlSurfaces::setUserMaps (UserMaps* u)
+{
+    userMaps = u;
+}
+
+std::shared_ptr<const Map> ControlSurfaces::findMap (const String& id) const
+{
+    for (auto& m : builtinShared())
+        if (m->id.equalsIgnoreCase (id.trim()))
+            return m;
+    return userMaps != nullptr ? userMaps->find (id) : nullptr;
+}
+
+std::vector<std::shared_ptr<const Map>> ControlSurfaces::allMaps() const
+{
+    auto out = builtinShared();
+    if (userMaps != nullptr)
+        for (auto& m : userMaps->maps())
+            out.push_back (m);
+    return out;
+}
+
+void ControlSurfaces::loadAssignments()
+{
+    assignments.clear();
+    if (settings == nullptr)
+        return;
+    if (auto* o = JSON::parse (settings->getValue ("controllerMaps")).getDynamicObject())
+        for (auto& p : o->getProperties())
+            assignments[p.name.toString()] = p.value.toString();
+}
+
+void ControlSurfaces::saveAssignments()
+{
+    if (settings == nullptr)
+        return;
+    auto* o = new DynamicObject();
+    var v (o);
+    for (auto& [port, id] : assignments)
+        o->setProperty (port, id);
+    settings->setValue ("controllerMaps", JSON::toString (v, true));
+}
+
 void ControlSurfaces::refresh (const StringArray& inputPorts, const StringArray& outputPorts)
 {
     lastInputs = inputPorts;
@@ -139,28 +200,74 @@ void ControlSurfaces::refresh (const StringArray& inputPorts, const StringArray&
         return {};
     };
 
+    // Which map each port gets: the one picked for it in Settings, else a built-in map that matches
+    // it (each built-in map on the first port its patterns match, as they're written to pick the
+    // controller's control port), else one of yours that matches it.
+    std::vector<std::pair<std::shared_ptr<const Map>, String>> wanted;
+    std::set<String> taken;
+    for (auto& [port, id] : assignments)
+        if (inputPorts.contains (port))
+        {
+            taken.insert (port);
+            if (id != "none")
+                if (auto m = findMap (id))
+                    wanted.push_back ({ m, port });
+        }
+    auto autoMatch = [&] (const std::shared_ptr<const Map>& m)
+    {
+        for (auto& w : wanted)
+            if (w.first->id == m->id)
+                return;   // picked for a port already
+        const auto in = firstMatch (m->inputPorts, inputPorts);
+        if (in.isEmpty() || taken.count (in) > 0)
+            return;
+        taken.insert (in);
+        wanted.push_back ({ m, in });
+    };
+    for (auto& m : builtinShared())
+        autoMatch (m);
+    if (userMaps != nullptr)
+        for (auto& m : userMaps->maps())
+            autoMatch (m);
+
     std::vector<std::unique_ptr<Device>> next;
     bool anyChange = false;
-    for (auto& map : builtinMaps())
+    for (auto& [map, in] : wanted)
     {
-        const auto in = firstMatch (map.inputPorts, inputPorts);
-        if (in.isEmpty())
-            continue;
-        const auto out = firstMatch (map.outputPorts, outputPorts);
+        const auto out = firstMatch (map->outputPorts, outputPorts);
         std::unique_ptr<Device> d;
         for (auto& old : devices)
-            if (old != nullptr && old->map == &map && old->inputPort == in && old->outputPort == out)
+            if (old != nullptr && old->map->id == map->id && old->inputPort == in && old->outputPort == out)
                 d = std::move (old);
         if (d == nullptr)
         {
             d = std::make_unique<Device>();
-            d->map = &map;
+            d->map = map;
             d->inputPort = in;
             d->outputPort = out;
-            d->enabled = ! off.contains (map.id);
-            d->modes = map.modes;
+            d->enabled = ! off.contains (map->id);
+            d->modes = map->modes;
             if (d->enabled)
                 start (*d);
+            anyChange = true;
+        }
+        else if (d->map != map)
+        {
+            // The same map, edited: its controls may have moved, so pickups start again; modes it
+            // no longer has go, new ones start where the map says.
+            if (d->enabled && d->out != nullptr)
+                for (auto& [key, value] : d->sent)   // what it lit may not be a control any more
+                    if (value != 0)
+                        d->out->send ((key.first & 0xf0) == 0x90 ? MidiMessage::noteOn ((key.first & 0x0f) + 1, key.second, (uint8) 0)
+                                                                 : MidiMessage::controllerEvent ((key.first & 0x0f) + 1, key.second, 0));
+            d->sent.clear();
+            d->map = map;
+            d->pickups.clear();
+            for (auto it = d->modes.begin(); it != d->modes.end();)
+                it = map->modes.count (it->first) ? std::next (it) : d->modes.erase (it);
+            for (auto& [group, startValue] : map->modes)
+                d->modes.insert ({ group, startValue });
+            clampBox (*d);
             anyChange = true;
         }
         next.push_back (std::move (d));
@@ -172,6 +279,17 @@ void ControlSurfaces::refresh (const StringArray& inputPorts, const StringArray&
             anyChange = true;
         }
     devices = std::move (next);
+
+    // Learning carries on into the same map on the same port, or stops if it's gone.
+    if (learning.device >= 0)
+    {
+        learning.device = -1;
+        for (size_t i = 0; i < devices.size(); ++i)
+            if (devices[i]->map->id == learning.mapId && devices[i]->enabled)
+                learning.device = (int) i;
+        if (learning.device < 0)
+            learning = {};
+    }
 
     {
         SpinLock::ScopedLockType sl (portsLock);
@@ -186,17 +304,135 @@ void ControlSurfaces::refresh (const StringArray& inputPorts, const StringArray&
         changed();
 }
 
+String ControlSurfaces::mapIdForPort (const String& port) const
+{
+    for (auto& d : devices)
+        if (d->inputPort == port && d->enabled)
+            return d->map->id;
+    return {};
+}
+
+void ControlSurfaces::assignMap (const String& port, const String& mapId)
+{
+    assignments[port] = mapId.isEmpty() ? String ("none") : mapId;
+    if (settings != nullptr && mapId.isNotEmpty())
+    {
+        // Picking a built-in map turns it on again if it was switched off.
+        auto offList = StringArray::fromTokens (settings->getValue ("controlSurfacesOff"), ";", "");
+        offList.removeString (mapId);
+        offList.removeEmptyStrings();
+        settings->setValue ("controlSurfacesOff", offList.joinIntoString (";"));
+    }
+    saveAssignments();
+    refresh (lastInputs, lastOutputs);
+}
+
+Result ControlSurfaces::updateUserMap (const Map& m)
+{
+    if (userMaps == nullptr)
+        return Result::fail ("Lathe has nowhere to keep maps of your own here.");
+    if (auto existing = findMap (m.id); existing != nullptr && existing->builtin)
+        return Result::fail ("\"" + existing->name + "\" is built into Lathe: make a copy of it to change it.");
+    if (auto r = userMaps->save (m); r.failed())
+        return r;
+    refresh (lastInputs, lastOutputs);
+    return Result::ok();
+}
+
+Result ControlSurfaces::newUserMap (const String& port, const String& copyOfMapId, const String& name, String& idOut)
+{
+    if (userMaps == nullptr)
+        return Result::fail ("Lathe has nowhere to keep maps of your own here.");
+    Map m;
+    if (copyOfMapId.isNotEmpty())
+    {
+        auto from = findMap (copyOfMapId);
+        if (from == nullptr)
+            return Result::fail ("There's no map called \"" + copyOfMapId + "\".");
+        m = *from;
+        m.builtin = false;
+        m.name = name.isNotEmpty() ? name : from->name + " (mine)";
+    }
+    else
+    {
+        m.name = name.isNotEmpty() ? name : port;
+        m.inputPorts = { port };
+        m.outputPorts = { port };
+        if (port.startsWithIgnoreCase ("MIDIIN"))   // Windows names a device's second port MIDIIN2 (...) / MIDIOUT2 (...)
+            m.outputPorts.add ("MIDIOUT" + port.substring (6));
+    }
+    m.format = kMapFormat;
+    m.id = userMaps->uniqueId (m.name);
+    if (auto r = userMaps->save (m); r.failed())
+        return r;
+    idOut = m.id;
+    if (port.isNotEmpty())
+        assignMap (port, m.id);
+    return Result::ok();
+}
+
+Result ControlSurfaces::removeUserMap (const String& id)
+{
+    if (userMaps == nullptr || userMaps->find (id) == nullptr)
+        return Result::fail ("You have no map called \"" + id + "\".");
+    if (learning.mapId.equalsIgnoreCase (id))
+        endLearn();
+    if (auto r = userMaps->remove (id); r.failed())
+        return r;
+    for (auto it = assignments.begin(); it != assignments.end();)
+        it = it->second.equalsIgnoreCase (id) ? assignments.erase (it) : std::next (it);
+    saveAssignments();
+    refresh (lastInputs, lastOutputs);
+    return Result::ok();
+}
+
+int ControlSurfaces::deviceForMapping (const SongMapping& m) const
+{
+    for (size_t i = 0; i < devices.size(); ++i)
+        if (devices[i]->enabled && (devices[i]->map->id == m.controller || (m.port.isNotEmpty() && devices[i]->inputPort == m.port)))
+            return (int) i;
+    return -1;
+}
+
+void ControlSurfaces::timerCallback()
+{
+    if (edit.songMappings != appliedMappings)   // another song, an undo, a mapping learned or cleared
+        applyClaims();
+    updateLights();
+}
+
 void ControlSurfaces::applyClaims()
 {
     engine.setClaimedMidiInputs (claimedInputs());
+    // A map of your own keeps only its own controls (and the song's mappings) from tracks: the
+    // rest of the controller plays as usual.
+    appliedMappings = edit.songMappings;
+    std::map<String, Engine::ControlFilter> filters;
+    for (size_t i = 0; i < devices.size(); ++i)
+    {
+        const auto& d = *devices[i];
+        if (! d.enabled || d.map->builtin || (int) i == learning.device)
+            continue;
+        auto& f = filters[d.inputPort];
+        for (auto& c : d.map->controls)
+            for (int col = 0; col < c.columns; ++col)
+                for (int row = 0; row < c.rows; ++row)
+                    f.add (c.message == Control::Message::cc, c.channel, c.numberAt (col, row));
+        for (auto& m : edit.songMappings)
+            if (deviceForMapping (m) == (int) i)
+                f.add (m.cc, m.channel, m.number);
+    }
+    engine.setFilteredMidiInputs (std::move (filters));
 }
 
 StringArray ControlSurfaces::claimedInputs() const
 {
+    // The built-in maps take their control port whole (it has nothing to play), and so does a port
+    // while you're learning a map on it.
     StringArray out;
-    for (auto& d : devices)
-        if (d->enabled)
-            out.add (d->inputPort);
+    for (size_t i = 0; i < devices.size(); ++i)
+        if (devices[i]->enabled && (devices[i]->map->builtin || (int) i == learning.device))
+            out.add (devices[i]->inputPort);
     return out;
 }
 
@@ -241,7 +477,8 @@ void ControlSurfaces::stopDevice (Device& d)
         // lightsOff can't find a device that's already left the list: switch its lights off here.
         for (auto& [key, value] : d.sent)
             if (value != 0)
-                d.out->send (key.first == 0x90 ? MidiMessage::noteOn (1, key.second, (uint8) 0) : MidiMessage::controllerEvent (1, key.second, 0));
+                d.out->send ((key.first & 0xf0) == 0x90 ? MidiMessage::noteOn ((key.first & 0x0f) + 1, key.second, (uint8) 0)
+                                                        : MidiMessage::controllerEvent ((key.first & 0x0f) + 1, key.second, 0));
         d.sent.clear();
         for (auto& bye : d.map->goodbye)
             d.out->send (MidiMessage (bye.getData(), (int) bye.getSize()));
@@ -384,7 +621,8 @@ std::shared_ptr<Track> ControlSurfaces::trackFor (const Device& d, const ActionS
         case TrackTarget::Kind::column:
         case TrackTarget::Kind::boxTrack:
         {
-            const int index = d.trackOffset + (a.track.kind == TrackTarget::Kind::column ? column : a.track.number - 1);
+            // A grid's pad acts on its own column: from the box's first track, or from track N.
+            const int index = d.trackOffset + column + (a.track.kind == TrackTarget::Kind::column ? 0 : a.track.number - 1);
             return isPositiveAndBelow (index, (int) edit.tracks.size()) ? edit.tracks[(size_t) index] : nullptr;
         }
     }
@@ -393,7 +631,7 @@ std::shared_ptr<Track> ControlSurfaces::trackFor (const Device& d, const ActionS
 
 int ControlSurfaces::rowFor (const Device& d, const ActionSpec& a, int row) const
 {
-    return d.rowOffset + (a.row > 0 ? a.row - 1 : row);
+    return d.rowOffset + row + (a.row > 0 ? a.row - 1 : 0);   // a grid's from its row, or from row N
 }
 
 void ControlSurfaces::prepareLaunch()
@@ -421,6 +659,11 @@ void ControlSurfaces::handleMidi (int device, const MidiMessage& m)
     auto& d = *devices[(size_t) device];
     if (! d.enabled)
         return;
+    if (device == learning.device)
+    {
+        learnFrom (device, m);
+        return;
+    }
 
     if (m.isSysEx())
     {
@@ -438,6 +681,8 @@ void ControlSurfaces::handleMidi (int device, const MidiMessage& m)
         return;
     }
 
+    if (applySongMapping (d, m))   // the open song's mapping of this control wins over the map's
+        return;
     const auto r = findControl (d, m);
     if (r.control == nullptr)
         return;
@@ -452,8 +697,22 @@ void ControlSurfaces::handleMidi (int device, const MidiMessage& m)
             updateLights();
             return;
         }
-        if (down)
-            press (d, a, r);
+        if (! down)
+        {
+            // Let go of Clear or Duplicate (with or without Shift, whichever was pressed):
+            // its group goes back to where it starts.
+            for (auto* held : { &c.action, &c.shift })
+                if (held->action == Action::holdMode)
+                    if (auto mode = d.modes.find (held->group); mode != d.modes.end() && mode->second == held->value)
+                    {
+                        const auto start = d.map->modes.find (held->group);
+                        mode->second = start != d.map->modes.end() ? start->second : String();
+                        sendModeMessages (d, held->group);
+                        updateLights();
+                    }
+            return;
+        }
+        press (d, a, r);
         return;
     }
     move (d, a, r, m.isController() ? m.getControllerValue() : m.getVelocity());
@@ -565,6 +824,25 @@ void ControlSurfaces::press (Device& d, const ActionSpec& a, const Resolved& r)
             if (track != nullptr && selectTrack)
                 selectTrack (track->id);
             break;
+        case Action::deleteClip: case Action::duplicateClip: case Action::doubleClip: case Action::quantizeClip:
+            if (track == nullptr || ! editSlot (d, a.action, *track, rowFor (d, a, r.row)))
+                return;
+            break;
+        case Action::selectSend:
+        {
+            const int which = jmax (0, a.send - 1) + r.row + r.column;
+            if (! isPositiveAndBelow (which, (int) edit.buses.size()))
+                return;
+            d.sendIndex = which;
+            if (showStatus)
+                showStatus (d.map->name + ": sends to \"" + edit.buses[(size_t) which]->name + "\"");
+            changed();
+            break;
+        }
+        case Action::holdMode:
+            d.modes[a.group] = a.value;
+            sendModeMessages (d, a.group);
+            break;
         case Action::setMode:
         {
             auto& mode = d.modes[a.group];
@@ -578,6 +856,7 @@ void ControlSurfaces::press (Device& d, const ActionSpec& a, const Resolved& r)
                 mode = start;
             else
                 mode = a.value;
+            sendModeMessages (d, a.group);
             if (showStatus)
             {
                 String extra;
@@ -596,97 +875,212 @@ void ControlSurfaces::press (Device& d, const ActionSpec& a, const Resolved& r)
     updateLights();
 }
 
-void ControlSurfaces::move (Device& d, const ActionSpec& a, const Resolved& r, int value)
+bool ControlSurfaces::editSlot (Device& d, Action action, Track& track, int row)
+{
+    if (! track.holdsClips() || ! isPositiveAndBelow (row, (int) edit.scenes.size()) || engine.isRecording())
+        return false;
+    auto* clip = edit.slotClip (track, row);
+    if (clip == nullptr)
+        return false;
+    auto say = [&] (const String& text) { if (showStatus) showStatus (d.map->name + ": " + text); };
+    const String name = "\"" + (clip->name.isNotEmpty() ? clip->name : track.name) + "\"";
+    String label;
+    if ((action == Action::doubleClip || action == Action::quantizeClip) && clip->kind != ClipKind::midi)
+    {
+        say (String (action == Action::doubleClip ? "only a MIDI clip can be doubled" : "only a MIDI clip can be quantized") + " from here");
+        return false;
+    }
+    edit.commitUndoStep();
+    switch (action)
+    {
+        case Action::deleteClip:
+            edit.clearSlot (track, row);
+            label = "Deleted a launch clip";
+            break;
+        case Action::duplicateClip:
+            if (edit.duplicateSlots ({ { track.id, row } }).empty())
+                return false;
+            label = "Duplicated a launch clip";
+            break;
+        case Action::doubleClip:
+        {
+            // As Shift + Duplicate does in Live: the loop twice as long, the notes played again.
+            const auto notes = clip->notes;
+            for (auto n : notes)
+            {
+                n.start += clip->length;
+                clip->notes.push_back (n);
+            }
+            clip->length *= 2.0;
+            label = "Doubled a launch clip";
+            break;
+        }
+        case Action::quantizeClip:
+        {
+            noteedit::QuantizeOptions q;
+            q.gridStep = 0.25;
+            q.ends = false;   // keep lengths, as Live's Quantise button does
+            noteedit::quantize (clip->notes, {}, q);
+            label = "Quantized a launch clip";
+            break;
+        }
+        default:
+            return false;
+    }
+    edit.labelNextStep (label, false);
+    edit.changed();
+    say (label.replace ("a launch clip", name));
+    return true;
+}
+
+void ControlSurfaces::sendModeMessages (Device& d, const String& group)
+{
+    const auto g = d.map->modeMessages.find (group);
+    if (g == d.map->modeMessages.end())
+        return;
+    const auto v = g->second.find (d.modes[group]);
+    if (v == g->second.end())
+        return;
+    for (auto& bytes : v->second)
+        if (bytes.getSize() > 0)
+            sendTo (d, MidiMessage (bytes.getData(), (int) bytes.getSize()));
+}
+
+std::optional<ControlSurfaces::Level> ControlSurfaces::levelFor (Device& d, const ActionSpec& a, int column)
 {
     if (! isContinuous (a.action))
-        return;
-    String key;
-    std::function<float()> get;
-    std::function<void (float)> set;
-    auto track = a.action == Action::deviceKnob ? trackFor (d, selectedTrackSpec(), 0)
-                                                : trackFor (d, a, r.column);
+        return std::nullopt;
+    auto track = a.action == Action::deviceKnob ? trackFor (d, selectedTrackSpec(), 0) : trackFor (d, a, column);
     if (track == nullptr)
-        return;
-    auto& t = *track;
-
-    if (a.action == Action::volume)
-    {
-        key = "volume " + t.uid;
-        get = [this, &t] { return dbToFaderPos (edit.isAutomated (t, AutoTarget::volume()) ? t.playedVolumeDb.load() : t.volumeDb.load()); };
-        set = [this, &t] (float v) { takeOver (edit, t, AutoTarget::volume()); t.volumeDb = faderPosToDb (v); edit.adjusted(); };
-    }
-    else if (a.action == Action::pan)
-    {
-        key = "pan " + t.uid;
-        get = [this, &t] { return ((edit.isAutomated (t, AutoTarget::pan()) ? t.playedPan.load() : t.pan.load()) + 1.0f) * 0.5f; };
-        set = [this, &t] (float v) { takeOver (edit, t, AutoTarget::pan()); t.pan = jlimit (-1.0f, 1.0f, v * 2.0f - 1.0f); edit.adjusted(); };
-    }
+        return std::nullopt;
+    SongMapping m;   // the same setting, said exactly
+    m.track = track->isMaster() ? String ("master") : track->uid;
+    if (a.action == Action::volume)   m.target = "volume";
+    else if (a.action == Action::pan) m.target = "pan";
     else if (a.action == Action::send)
     {
-        if (edit.buses.empty() || ! t.holdsClips())
-            return;
+        if (edit.buses.empty() || ! track->holdsClips())
+            return std::nullopt;
         const int n = (int) edit.buses.size();
         const int which = a.send > 0 ? a.send - 1 : d.sendIndex % n;
         if (which >= n)
-            return;
-        auto bus = edit.buses[(size_t) which];
+            return std::nullopt;
+        m.target = "send";
+        m.bus = edit.buses[(size_t) which]->uid;
+    }
+    else   // deviceKnob
+    {
+        if (track->plugins.empty())
+            return std::nullopt;
+        auto slot = track->plugins[(size_t) (d.deviceIndex % (int) track->plugins.size())];
+        const auto params = Edit::automatableParameters (*slot);
+        if (a.knob < 1 || a.knob > (int) params.size())
+            return std::nullopt;
+        m.target = "param";
+        m.plugin = slot->uid;
+        m.param = Edit::parameterId (*params[(size_t) a.knob - 1]);
+    }
+    return levelFor (m);
+}
+
+std::optional<ControlSurfaces::Level> ControlSurfaces::levelFor (const SongMapping& m)
+{
+    auto track = edit.mappingTrack (m);
+    if (track == nullptr)
+        return std::nullopt;
+    auto& t = *track;
+    Level l;
+    if (m.target == "volume")
+    {
+        l.key = "volume " + t.uid;
+        l.get = [this, track] { return dbToFaderPos (edit.isAutomated (*track, AutoTarget::volume()) ? track->playedVolumeDb.load() : track->volumeDb.load()); };
+        l.set = [this, track] (float v) { takeOver (edit, *track, AutoTarget::volume()); track->volumeDb = faderPosToDb (v); edit.adjusted(); };
+        return l;
+    }
+    if (m.target == "pan")
+    {
+        l.key = "pan " + t.uid;
+        l.get = [this, track] { return ((edit.isAutomated (*track, AutoTarget::pan()) ? track->playedPan.load() : track->pan.load()) + 1.0f) * 0.5f; };
+        l.set = [this, track] (float v) { takeOver (edit, *track, AutoTarget::pan()); track->pan = jlimit (-1.0f, 1.0f, v * 2.0f - 1.0f); edit.adjusted(); };
+        return l;
+    }
+    if (m.target == "send")
+    {
+        std::shared_ptr<Track> bus;
+        for (auto& b : edit.buses)
+            if (b->uid == m.bus)
+                bus = b;
+        if (bus == nullptr || ! t.holdsClips())
+            return std::nullopt;
         const auto target = AutoTarget::send (bus->uid);
-        key = "send " + t.uid + " " + bus->uid;
-        get = [this, &t, bus, target]
+        l.key = "send " + t.uid + " " + bus->uid;
+        l.get = [this, track, bus, target]
         {
-            auto s = t.getSend (bus->id, false);
-            return s == nullptr ? 0.0f : dbToFaderPos (edit.isAutomated (t, target) ? s->playedDb.load() : s->levelDb.load());
+            auto s = track->getSend (bus->id, false);
+            return s == nullptr ? 0.0f : dbToFaderPos (edit.isAutomated (*track, target) ? s->playedDb.load() : s->levelDb.load());
         };
-        set = [this, &t, bus, target] (float v)
+        l.set = [this, track, bus, target] (float v)
         {
-            const bool fresh = t.getSend (bus->id, false) == nullptr;
-            auto s = t.getSend (bus->id, true);
-            takeOver (edit, t, target);
+            const bool fresh = track->getSend (bus->id, false) == nullptr;
+            auto s = track->getSend (bus->id, true);
+            takeOver (edit, *track, target);
             s->levelDb = faderPosToDb (v);
             if (fresh) edit.changed();   // a new send: the engine has to see it
             else       edit.adjusted();
         };
+        return l;
     }
-    else   // deviceKnob
+    if (m.target == "param")
     {
-        if (t.plugins.empty())
-            return;
-        auto slot = t.plugins[(size_t) (d.deviceIndex % (int) t.plugins.size())];
-        const auto params = Edit::automatableParameters (*slot);
-        if (a.knob < 1 || a.knob > (int) params.size())
-            return;
-        auto* p = params[(size_t) a.knob - 1];
-        const auto target = Edit::parameterTarget (*slot, *p);
-        key = "device " + t.uid + " " + slot->uid + " " + Edit::parameterId (*p);
-        get = [p] { return p->getValue(); };
-        set = [this, &t, p, target] (float v)
-        {
-            const bool automated = edit.isAutomated (t, target);
-            p->beginChangeGesture();   // as turning its knob does (plug-in settings aren't undo steps)
-            p->setValueNotifyingHost (jlimit (0.0f, 1.0f, v));
-            p->endChangeGesture();
-            if (automated)
-                edit.overrideAutomation (t, target);
-            edit.markDirty();
-        };
+        for (auto& slot : t.plugins)
+            if (slot->uid == m.plugin)
+                for (auto* p : Edit::automatableParameters (*slot))
+                    if (Edit::parameterId (*p) == m.param)
+                    {
+                        const auto target = Edit::parameterTarget (*slot, *p);
+                        l.key = "device " + t.uid + " " + slot->uid + " " + m.param;
+                        // The slot keeps the parameter alive for as long as these are used (one message).
+                        l.get = [p] { return p->getValue(); };
+                        l.set = [this, track, p, target] (float v)
+                        {
+                            const bool automated = edit.isAutomated (*track, target);
+                            p->beginChangeGesture();   // as turning its knob does (plug-in settings aren't undo steps)
+                            p->setValueNotifyingHost (jlimit (0.0f, 1.0f, v));
+                            p->endChangeGesture();
+                            if (automated)
+                                edit.overrideAutomation (*track, target);
+                            edit.markDirty();
+                        };
+                        return l;
+                    }
     }
+    return std::nullopt;
+}
 
-    const auto& c = *r.control;
-    if (c.kind == Control::Kind::endless)
+void ControlSurfaces::move (Device& d, const ActionSpec& a, const Resolved& r, int value)
+{
+    if (auto level = levelFor (d, a, r.column))
+        setLevel (d, r.index, r.control->kind, *level, value, r.control->lights.style != Lights::Style::level);
+}
+
+void ControlSurfaces::setLevel (Device& d, int pickupKey, Control::Kind kind, const Level& level, int value, bool pickUp)
+{
+    if (kind == Control::Kind::endless)
     {
         // Relative: 1..63 up, 65..127 down (two's complement), a step of 1/100 each.
         const int delta = value < 64 ? value : value - 128;
-        set (jlimit (0.0f, 1.0f, get() + (float) delta / 100.0f));
+        level.set (jlimit (0.0f, 1.0f, level.get() + (float) delta / 100.0f));
         return;
     }
 
     // Absolute faders and knobs pick up: after the target changes (a box move, a mode, a song,
     // or the mouse moved it) a fader does nothing until it reaches or passes the current value.
-    const float v = (float) value / 127.0f, now = get();
-    auto& p = d.pickups[r.index];
-    if (p.target != key)
+    // One whose lights show the level (the Launchpad's LED faders) goes straight there.
+    const float v = (float) value / 127.0f, now = level.get();
+    auto& p = d.pickups[pickupKey];
+    if (p.target != level.key)
     {
-        p.target = key;
+        p.target = level.key;
         p.picked = false;
         p.sentValue = -1.0f;
     }
@@ -697,13 +1091,64 @@ void ControlSurfaces::move (Device& d, const ActionSpec& a, const Resolved& r, i
         const float last = p.controllerValue >= 0 ? (float) p.controllerValue / 127.0f : -1.0f;
         const bool close = std::abs (v - now) <= 1.5f / 127.0f;
         const bool crossed = last >= 0.0f && ((last <= now && v >= now) || (last >= now && v <= now));
-        p.picked = close || crossed;
+        p.picked = ! pickUp || close || crossed;
     }
     p.controllerValue = value;
     if (! p.picked)
         return;
-    set (v);
-    p.sentValue = get();
+    level.set (v);
+    p.sentValue = level.get();
+}
+
+bool ControlSurfaces::applySongMapping (Device& d, const MidiMessage& m)
+{
+    if (edit.songMappings.empty() || ! (m.isNoteOnOrOff() || m.isController()))
+        return false;
+    const bool cc = m.isController();
+    const int number = cc ? m.getControllerNumber() : m.getNoteNumber();
+    for (size_t i = 0; i < edit.songMappings.size(); ++i)
+    {
+        const auto sm = edit.songMappings[i];   // a copy: setting a level can change the song
+        if (sm.cc != cc || sm.channel != m.getChannel() || sm.number != number
+            || ! (sm.controller == d.map->id || (sm.port.isNotEmpty() && sm.port == d.inputPort)))
+            continue;
+        const int value = cc ? m.getControllerValue() : (m.isNoteOn() ? m.getVelocity() : 0);
+        if (sm.kind == "button")
+        {
+            if (value == 0)
+                return true;   // let go
+            auto track = edit.mappingTrack (sm);
+            if (track == nullptr)
+                return true;
+            if (sm.target == "mute")
+            {
+                takeOver (edit, *track, AutoTarget::mute());
+                track->mute = ! track->mute.load();
+                edit.touched();
+            }
+            else if (sm.target == "solo" && ! track->isMaster())
+            {
+                track->solo = ! track->solo.load();
+                edit.touched();
+            }
+            else if (sm.target == "arm" && track->holdsClips())
+            {
+                track->arm = ! track->arm.load();
+                edit.touched();
+            }
+            else if (auto level = levelFor (sm))   // a plug-in switch: on, or off
+                level->set (level->get() >= 0.5f ? 0.0f : 1.0f);
+            updateLights();
+            return true;
+        }
+        if (auto level = levelFor (sm))
+        {
+            const auto kind = sm.kind == "endless" ? Control::Kind::endless : sm.kind == "fader" ? Control::Kind::fader : Control::Kind::knob;
+            setLevel (d, -1 - (int) i, kind, *level, value, true);
+        }
+        return true;
+    }
+    return false;
 }
 
 //==============================================================================
@@ -713,6 +1158,7 @@ LightState ControlSurfaces::lightState (const Device& d, const ActionSpec& a, in
     switch (a.action)
     {
         case Action::launchSlot:
+        case Action::deleteClip: case Action::duplicateClip: case Action::doubleClip: case Action::quantizeClip:
         {
             auto t = trackFor (d, a, column);
             if (t == nullptr || ! t->holdsClips())
@@ -754,10 +1200,18 @@ LightState ControlSurfaces::lightState (const Device& d, const ActionSpec& a, in
             auto t = trackFor (d, a, column);
             return onIf (t != nullptr && getSelectedTrack && getSelectedTrack() == t->id);
         }
-        case Action::setMode:
+        case Action::setMode: case Action::holdMode:
         {
             const auto it = d.modes.find (a.group);
             return onIf (it != d.modes.end() && it->second == a.value);
+        }
+        case Action::selectSend:
+        {
+            // Each return in its colour; the one Send mode works on pulses.
+            const int which = jmax (0, a.send - 1) + row + column, n = (int) edit.buses.size();
+            if (! isPositiveAndBelow (which, n))
+                return LightState::off;
+            return d.sendIndex % n == which ? LightState::playing : LightState::clip;
         }
         case Action::moveBox:
         {
@@ -801,13 +1255,45 @@ void ControlSurfaces::updateLights (bool force)
                 for (int row = 0; row < c.rows; ++row)
                 {
                     const int number = c.number + col * c.columnStep + row * c.rowStep;
-                    const auto state = lightState (d, a, col, row);
                     int channel = c.lights.channel > 0 ? c.lights.channel : c.channel, value = 0;
+                    if (c.lights.style == Lights::Style::level)
+                    {
+                        // A fader made of lights: show where its level is now.
+                        const auto level = levelFor (d, a, col);
+                        value = level ? jlimit (0, 127, roundToInt (level->get() * 127.0f)) : 0;
+                        if (c.lights.colourChannel > 0)
+                        {
+                            // Its colour: the track's (the selected track's for a device knob); dark with no level.
+                            auto t = a.action == Action::deviceKnob ? trackFor (d, selectedTrackSpec(), 0) : trackFor (d, a, col);
+                            const int hue = level && t != nullptr ? jmax (1, apcPaletteIndex (t->colour)) : 0;
+                            const auto key = std::make_pair (0xb0 | (c.lights.colourChannel - 1), number);
+                            if (auto it = d.sent.find (key); it == d.sent.end() || it->second != hue)
+                            {
+                                d.sent[key] = hue;
+                                sendTo (d, MidiMessage::controllerEvent (c.lights.colourChannel, number, hue));
+                            }
+                        }
+                        const int status = (c.message == Control::Message::note ? 0x90 : 0xb0) | (channel - 1);
+                        const auto key = std::make_pair (status, number);
+                        if (auto it = d.sent.find (key); it != d.sent.end() && it->second == value)
+                            continue;
+                        d.sent[key] = value;
+                        sendTo (d, c.message == Control::Message::note ? MidiMessage::noteOn (channel, number, (uint8) value)
+                                                                       : MidiMessage::controllerEvent (channel, number, value));
+                        continue;
+                    }
+                    const auto state = lightState (d, a, col, row);
                     bool flashFromDark = false;
                     if (c.lights.style == Lights::Style::apcRgb || c.lights.style == Lights::Style::launchpadRgb)
                     {
                         Colour colour = Colours::white;
-                        if (auto t = trackFor (d, a, col))
+                        if (a.action == Action::selectSend)
+                        {
+                            const int which = jmax (0, a.send - 1) + row + col;
+                            if (isPositiveAndBelow (which, (int) edit.buses.size()))
+                                colour = edit.buses[(size_t) which]->colour;
+                        }
+                        else if (auto t = usesTrack (a.action) ? trackFor (d, a, col) : nullptr)   // scene buttons, modes: white
                         {
                             colour = t->colour;
                             const int r = rowFor (d, a, row);
@@ -872,7 +1358,294 @@ void ControlSurfaces::lightsOff (int device)
     auto& d = *devices[(size_t) device];
     for (auto& [key, value] : d.sent)
         if (value != 0)
-            sendTo (d, key.first == 0x90 ? MidiMessage::noteOn (1, key.second, (uint8) 0) : MidiMessage::controllerEvent (1, key.second, 0));
+            sendTo (d, (key.first & 0xf0) == 0x90 ? MidiMessage::noteOn ((key.first & 0x0f) + 1, key.second, (uint8) 0)
+                                                  : MidiMessage::controllerEvent ((key.first & 0x0f) + 1, key.second, 0));
     d.sent.clear();
+}
+//==============================================================================
+// Learn (docs/controllers.md)
+namespace
+{
+    /** What a learned control is called in the map's list until you rename it. */
+    String shortLabel (const ActionSpec& a)
+    {
+        auto words = [] (Action x)
+        {
+            const auto n = String (actionName (x)).replaceCharacter ('_', ' ');
+            return n.substring (0, 1).toUpperCase() + n.substring (1);
+        };
+        auto track = [&]() -> String
+        {
+            switch (a.track.kind)
+            {
+                case TrackTarget::Kind::selected: return " (selected track)";
+                case TrackTarget::Kind::master:   return " (master)";
+                case TrackTarget::Kind::boxTrack: return " " + String (a.track.number);
+                case TrackTarget::Kind::column:   return {};
+            }
+            return {};
+        };
+        switch (a.action)
+        {
+            case Action::launchSlot:  return "Pad " + String (a.track.number) + "-" + String (jmax (1, a.row));
+            case Action::launchScene: return "Scene " + String (jmax (1, a.row));
+            case Action::deviceKnob:  return "Device knob " + String (a.knob);
+            case Action::send:        return "Send" + (a.send > 0 ? " " + String (a.send) : String()) + track();
+            default: break;
+        }
+        return words (a.action) + (usesTrack (a.action) ? track() : String());
+    }
+}
+
+Result ControlSurfaces::beginLearn (const String& port)
+{
+    if (userMaps == nullptr)
+        return Result::fail ("Lathe has nowhere to keep maps of your own here.");
+    if (! lastInputs.contains (port))
+        return Result::fail ("\"" + port + "\" isn't plugged in.");
+    String id;
+    std::shared_ptr<const Map> current;
+    for (auto& d : devices)
+        if (d->inputPort == port && d->enabled)
+            current = d->map;
+    String said;
+    if (current != nullptr && ! current->builtin)
+        id = current->id;
+    else
+    {
+        // A built-in map isn't changed: learning goes into a copy of it, which the port then uses.
+        if (auto r = newUserMap (port, current != nullptr ? current->id : String(), {}, id); r.failed())
+            return r;
+        said = current != nullptr ? " (a copy of the built-in map, so the built-in one stays as it is)" : String (" (a new map)");
+    }
+    learning = {};
+    learning.mapId = id;
+    for (size_t i = 0; i < devices.size(); ++i)
+        if (devices[i]->map->id == id && devices[i]->inputPort == port)
+        {
+            if (! devices[i]->enabled)
+                setEnabled ((int) i, true);
+            learning.device = (int) i;
+        }
+    if (learning.device < 0)
+    {
+        learning = {};
+        return Result::fail ("Couldn't start learning on \"" + port + "\".");
+    }
+    applyClaims();
+    changed();
+    if (onLearned)
+        onLearned ("Learning into \"" + devices[(size_t) learning.device]->map->name + "\"" + said
+                   + ". Click something in Lathe, then move a control on " + port + ".");
+    return Result::ok();
+}
+
+void ControlSurfaces::setLearnTarget (const LearnTarget& t)
+{
+    if (learning.device < 0)
+        return;
+    learning.target = t;
+    learning.lastHeard.reset();
+    learning.values.clear();
+    learning.toldToClick = false;
+}
+
+void ControlSurfaces::endLearn()
+{
+    if (learning.device < 0)
+        return;
+    learning = {};
+    applyClaims();
+    changed();
+}
+
+void ControlSurfaces::learnFrom (int device, const MidiMessage& m)
+{
+    const auto h = hear (m);
+    if (! h)
+        return;
+    auto& d = *devices[(size_t) device];
+
+    // More from the control learned just now: a fader moving, or an endless knob turning, which
+    // shows itself after a few steps.
+    if (learning.lastHeard && learning.lastHeard->message == h->message && learning.lastHeard->channel == h->channel
+        && learning.lastHeard->number == h->number)
+    {
+        if (h->message != Control::Message::cc)
+            return;
+        learning.values.push_back (h->value);
+        if (! looksEndless (learning.values))
+            return;
+        if (learning.songMapping)
+        {
+            for (auto sm : edit.songMappings)
+                if (sm.sameControl ({ d.map->id, d.inputPort, {}, true, h->channel, h->number }) && (sm.kind == "fader" || sm.kind == "knob"))
+                {
+                    sm.kind = "endless";
+                    edit.setSongMapping (sm);
+                    edit.touched();
+                    if (onLearned) onLearned (Edit::describeControl (sm) + " is an endless knob: it turns the setting up and down from where it is.");
+                }
+            return;
+        }
+        if (isPositiveAndBelow (learning.lastControl, (int) d.map->controls.size()))
+        {
+            const auto& c = d.map->controls[(size_t) learning.lastControl];
+            if ((c.kind == Control::Kind::fader || c.kind == Control::Kind::knob) && c.message == Control::Message::cc && c.number == h->number
+                && c.channel == h->channel)
+            {
+                Map map = *d.map;
+                map.controls[(size_t) learning.lastControl].kind = Control::Kind::endless;
+                const auto label = map.controls[(size_t) learning.lastControl].label;
+                if (updateUserMap (map).wasOk() && onLearned)
+                    onLearned ((label.isNotEmpty() ? label : String ("It")) + " is an endless knob: it turns things up and down from where they are.");
+            }
+        }
+        return;
+    }
+
+    if (! learning.target)
+    {
+        if (! learning.toldToClick && onLearned)
+            onLearned ("Click something in Lathe first (a slot, a fader, Play...), then move the control.");
+        learning.toldToClick = true;
+        return;
+    }
+    const auto target = *learning.target;
+    learning.target.reset();   // one control per click
+    learnInto (d.map->id, *h, target, false);
+}
+
+void ControlSurfaces::learnInto (const String& mapId, Heard h, LearnTarget target, bool replace)
+{
+    int device = -1;
+    for (size_t i = 0; i < devices.size(); ++i)
+        if (devices[i]->map->id == mapId)
+            device = (int) i;
+    if (device < 0)
+        return;
+    auto& d = *devices[(size_t) device];
+    auto say = [this] (const String& text) { if (onLearned) onLearned (text); };
+    const bool note = h.message == Control::Message::note;
+    learning.lastHeard = h;
+    learning.values = { h.value };
+
+    // This song only: a song mapping, saved in the song (an undo step).
+    if (target.songOnly && target.song)
+    {
+        SongMapping sm = *target.song;
+        sm.controller = d.map->id;
+        sm.port = d.inputPort;
+        sm.controllerName = d.map->name;
+        sm.cc = ! note;
+        sm.channel = h.channel;
+        sm.number = h.number;
+        if (note && ! sm.isButtonTarget() && sm.target != "param")
+        {
+            say ("A pad or key can't set a level: move a fader or knob.");
+            return;
+        }
+        sm.kind = sm.isButtonTarget() || note ? "button" : target.fader ? "fader" : "knob";
+        int col = 0, row = 0;
+        for (auto& c : d.map->controls)
+            if (c.sends (h.message, h.channel, h.number, col, row) && c.label.isNotEmpty())
+                sm.label = c.isGrid() ? c.label + " " + String (col + 1) + "-" + String (row + 1) : c.label;
+        edit.setSongMapping (sm);
+        edit.touched();
+        learning.songMapping = true;
+        applyClaims();
+        say (Edit::describeControl (sm) + " now sets " + edit.describeTarget (sm) + ", in this song only.");
+        return;
+    }
+    if (target.action.isNone())
+    {
+        say ("That can only be mapped for this song: click it again and pick \"This song only\".");
+        return;
+    }
+
+    Control c;
+    c.message = h.message;
+    c.channel = h.channel;
+    c.number = h.number;
+    const bool level = isContinuous (target.action.action);
+    if (level && note)
+    {
+        say ("A pad or key can't set a level: move a fader or knob.");
+        return;
+    }
+    c.kind = level ? (target.fader ? Control::Kind::fader : Control::Kind::knob) : Control::Kind::button;
+    c.action = target.action;
+    c.label = shortLabel (target.action);
+
+    Map map = *d.map;
+    int existing = -1, col = 0, row = 0;
+    for (size_t i = 0; i < map.controls.size(); ++i)
+        if (map.controls[i].sends (c.message, c.channel, c.number, col, row))
+            existing = (int) i;
+    int last = learning.lastControl;
+    if (existing >= 0)
+    {
+        const auto& e = map.controls[(size_t) existing];
+        if (! e.isGrid() && e.action == c.action && e.kind == c.kind && ! e.hasShift && e.modeGroup.isEmpty())
+        {
+            learning.lastControl = existing;
+            say (describeMessage (c) + " already does that.");
+            return;
+        }
+        if (! replace)
+        {
+            const auto question = describeMessage (c) + " is already "
+                                + (e.label.isNotEmpty() ? "\"" + e.label + "\"" : String ("mapped")) + ": "
+                                + describeSpec (e.action, e.isGrid())
+                                + (e.isGrid() ? " (it's one pad of a grid of " + String (e.columns * e.rows) + ", and the whole grid goes)" : String())
+                                + ". Replace it with " + target.label + "?";
+            if (! askReplace)
+            {
+                say (question.upToFirstOccurrenceOf (":", false, false) + ", so nothing changed.");
+                return;
+            }
+            askReplace (question, [safe = WeakReference<ControlSurfaces> (this), mapId, h, target] (bool yes)
+            {
+                if (safe == nullptr)
+                    return;
+                if (yes)
+                    safe->learnInto (mapId, h, target, true);
+                else if (safe->onLearned)
+                    safe->onLearned ("Kept it as it was.");
+            });
+            return;
+        }
+        map.controls.erase (map.controls.begin() + existing);
+        if (last == existing)    last = -1;
+        else if (last > existing) --last;
+    }
+    map.controls.push_back (c);
+    int added = (int) map.controls.size() - 1;
+    String said = describeMessage (c) + " now does: " + target.label + ".";
+
+    // Grid fill: this and the control learned before it, if their numbers make a regular grid.
+    if (isPositiveAndBelow (last, added))
+    {
+        Map without = map;
+        without.controls.erase (without.controls.begin() + added);
+        without.controls.erase (without.controls.begin() + last);
+        if (auto grid = fillGrid (map.controls[(size_t) last], c, without))
+        {
+            without.controls.push_back (*grid);
+            map = without;
+            added = (int) map.controls.size() - 1;
+            said = "Filled a grid: " + describeMessage (*grid) + ", " + describeSpec (grid->action, true) + ".";
+        }
+    }
+    learning.lastControl = added;
+    learning.songMapping = false;
+    if (auto r = updateUserMap (map); r.failed())
+    {
+        say (r.getErrorMessage());
+        return;
+    }
+    if (target.fader && level)
+        said << " A fader in Lathe maps by its place in the session box, not that one track.";
+    say (said);
 }
 } // namespace lathe::control

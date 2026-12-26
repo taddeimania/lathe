@@ -8,11 +8,13 @@ A control surface is a box of pads, buttons, faders and knobs that plays Lathe's
 
 Plug one in and it lights up. There's nothing to set up.
 
-## Turning one on or off
+Any other MIDI controller can play Lathe too, with a map of your own: see [Making your own map](#making-your-own-map).
 
-**Settings > Control surfaces** lists the surfaces that are plugged in, each with an on/off switch. While a surface is off, its pads are dark and its MIDI port is an ordinary MIDI input again. Lathe remembers the choice on this computer.
+## Picking a map
 
-While a surface is on, its control port is left out of every track's **All** MIDI input, so pressing a pad doesn't also play a note. Keyboards are separate ports and stay ordinary MIDI inputs: the APC Key 25 mk2's keys, and the Launchpad Pro MK3's Note, Chord and Custom modes, play the armed or selected track as any keyboard does. If you do want a track to hear the pads as notes, pick the APC's port by name in the track's input menu.
+**Settings > Control surfaces** lists every MIDI controller that's plugged in, built in or not. Each one has a menu: a built-in map, one of your own, or **No map**, which makes it an ordinary MIDI input again (its pads go dark). Lathe remembers the choice on this computer. Beside the menu, **Map** starts learning (see below) and **Edit...** opens the map's list of controls.
+
+While a built-in map is on, its control port is left out of every track's **All** MIDI input, so pressing a pad doesn't also play a note. Keyboards are separate ports and stay ordinary MIDI inputs: the APC Key 25 mk2's keys, and the Launchpad Pro MK3's Note, Chord and Custom modes, play the armed or selected track as any keyboard does. If you do want a track to hear the pads as notes, pick the APC's port by name in the track's input menu.
 
 ## The session box
 
@@ -75,15 +77,47 @@ Lathe uses the Launchpad's DAW mode, the mode Novation made for music software: 
   - **Mute:** mute the track
   - **Solo:** solo the track
   - **Stop Clip:** stop the track's clip
+
+  **Shift + Track Select** always selects the track, whatever the row is set to.
 - **Play** and **Record:** what they say. Play stops when Lathe is playing.
 - **Shift +** the printed second functions: **Undo** (Record Arm), **Redo** (Mute), **Click** (Solo: the metronome), **Tap** (Sends: tap the tempo). **Shift + Stop Clip** stops every clip.
-- Volume, Pan, Device, Clear, Duplicate, Quantise and Fixed Length do nothing in Lathe yet.
+- **Volume, Pan, Sends** and **Device** turn the pads into 8 faders, one column per track in the box: the volume, pan, send or the knobs 1 to 8 of the selected track's device. Slide a finger up a column, or tap a pad to jump there. The pads light up to the level, in the track's colour. In **Sends**, the > buttons pick the return, each lit in its return's colour, and the one in use pulses; pressing Sends again also moves to the next return. Press **Device** again for the next device. Press the same button again to go back to the clips.
+- **Clear** + a pad deletes that slot's clip.
+- **Duplicate** + a pad copies the clip into the next free slot below it. **Shift + Duplicate** + a pad doubles the clip: twice as long, with its notes played twice (MIDI clips).
+- **Quantise** + a pad moves the clip's notes to the nearest 1/16 (MIDI clips), keeping their lengths.
+- Each of these is one undo step. Hold the button down while you press the pads; let go and the pads launch clips again.
+- Fixed Length, Shift + Quantise (Record Quantise) and Shift + Record (Capture MIDI) do nothing in Lathe, so they stay dark.
 
 The pads show the same states as on the APCs: the clip's colour, pulsing while it plays and flashing while it waits to start; red pulsing while it records; dark red on an armed track's empty slots. The > buttons and the mode buttons light green. When you switch a Launchpad off in Settings, or quit Lathe, its lights go dark and it leaves DAW mode.
 
+### Matches Live's Launchpad Pro MK3 script
+
+Lathe's Launchpad map is made to feel like Ableton Live's own Launchpad Pro MK3 setup, so moving between the two is easy. This compares what the buttons do, nothing more.
+
+| On the Launchpad | In Live | In Lathe |
+|---|---|---|
+| Pads, > buttons | Launch clips and scenes | The same |
+| Arrows, Shift + arrows | Move the session box, a page with Shift | The same |
+| Track Select row | Selects, or arms, mutes, solos or stops, picked by the buttons below | The same |
+| Shift + Track Select | Selects | Selects, whatever the row is set to |
+| Volume, Pan, Sends, Device | 8 faders made of pads, in the tracks' colours | The same |
+| Sends + the > buttons | Pick the return, lit in its colour | The same |
+| Device faders | The selected track's device, knobs 1 to 8 | The same; Device again moves to the next device |
+| Shift + Record Arm, Mute, Solo, Sends | Undo, Redo, Click, Tap | The same |
+| Clear + a pad | Deletes the clip | The same |
+| Duplicate + a pad | Duplicates the clip | The same: into the next free slot below |
+| Shift + Duplicate + a pad | Doubles the clip's loop | The same, for MIDI clips |
+| Quantise + a pad | Quantises the clip | The same, to 1/16s, for MIDI clips |
+| Shift + Quantise | Record Quantise | Nothing (dark) |
+| Fixed Length | The length of new recordings | Nothing (dark) |
+| Shift + Record | Capture MIDI | Nothing (dark) |
+| Session overview | Zoomed-out box moving | Not in Lathe |
+| Note mode | Arms the selected track by itself | Note mode plays the armed track, or the selected one when none is armed |
+| Drum mode delete, Print to Clip | Sequencer and drum extras | Not in Lathe |
+
 ## Faders pick up
 
-When a fader's track changes (you move the box, pick another fader mode, open another song, or move that track's fader with the mouse), the fader does nothing until you move it past the track's current level. Then it takes over. So levels never jump when you touch a fader. The APC Key 25 mk2's knobs turn without end and always move the level from where it is, so they never need to pick up.
+When a fader's track changes (you move the box, pick another fader mode, open another song, or move that track's fader with the mouse), the fader does nothing until you move it past the track's current level. Then it takes over. So levels never jump when you touch a fader. The APC Key 25 mk2's knobs turn without end and always move the level from where it is, so they never need to pick up. Nor do the Launchpad Pro MK3's faders: they show where the level is, and touching one sets it there.
 
 ## Undo and automation
 
@@ -93,9 +127,11 @@ A fader or knob on a surface counts the same as dragging the control in Lathe. A
 
 The [AI assistant](ai-assistant.md) sees which surfaces are plugged in, whether each is on, and where its session box is (`describe_session`, and `launch_view` with action `surfaces`). It can switch a surface on or off and move its box, the same as you can.
 
+With `controller_map` it can also list the maps and which controller uses each, read a map's controls, set, change or clear a control, start, delete or pick a map, and read, set and clear the song's own mappings. Learning (moving a control) stays yours to do, since it needs your hands.
+
 ## Controller maps
 
-Each surface works through a **controller map**: a small JSON file that says what each pad, button, fader and knob does, and what to send back to light it. The two APC maps ship inside Lathe. A later version of Lathe will let you make your own map for any controller, by moving a control and clicking what it should do.
+Each surface works through a **controller map**: a small JSON file that says what each pad, button, fader and knob does, and what to send back to light it. The APC and Launchpad maps ship inside Lathe; maps of your own are files in `Documents/Lathe/Controllers`.
 
 A map has:
 
@@ -104,20 +140,24 @@ A map has:
 - `ports`: the MIDI port names it matches (`in`, and `out` for the lights). `*` matches anything, and case doesn't matter.
 - `modes`: named groups of choices and where each starts, such as `"buttons": "clip_stop"`.
 - `hello` and `goodbye`: bytes to send when the surface starts and stops, in hex.
+- `mode_messages`: bytes to send when a mode changes, by group and value, such as `"layout": { "volume": ["F0 ... F7"] }` (the Launchpad uses them to show its faders).
 - `controls`: each one's MIDI message (`midi` note or cc, `channel`, `number`), its `kind` (button, fader, knob, or endless for a knob that turns without end), its `action`, an optional `shift` action, optional actions `by_mode`, and optional `lights`. A grid of pads is one control with `columns`, `rows`, `column_step` and `row_step`.
 
-An action is a name, or an object with `do` and its target. Targets go by position, so one map works in every song: `"track": 3` is the third track in the session box, and `"selected"` and `"master"` also work. A pad in a grid acts on its own column and row.
+An action is a name, or an object with `do` and its target. Targets go by position, so one map works in every song: `"track": 3` is the third track in the session box, and `"selected"` and `"master"` also work. A pad in a grid acts on its own column and row; a grid's `track` and `row`, if given, say where it starts (`"track": 5` makes an 8-pad row play tracks 5 to 12 of the box).
 
 | Action | Does |
 |---|---|
 | `play`, `stop`, `record`, `loop`, `metronome`, `tap_tempo`, `undo`, `redo` | The transport |
 | `launch_slot`, `launch_scene`, `stop_track`, `stop_all`, `back_to_arrangement` | The Launch view |
+| `delete_clip`, `duplicate_clip`, `double_clip`, `quantize_clip` | A slot's clip: delete it, copy it into the next free slot below, double it (MIDI), quantize it to 1/16s (MIDI) |
+| `select_send` | Picks the return Send mode works on (`send`; in a grid, each pad the next return) |
 | `move_box` | Moves the session box (`columns`, `rows`) |
 | `volume`, `pan`, `send` | A track's level (faders and knobs) |
 | `mute`, `solo`, `arm`, `select` | A track's buttons |
 | `device_knob` | Knob 1 to 8 (`knob`) of the selected track's chosen device |
 | `shift` | Shift, while held |
 | `set_mode` | Picks a mode (`group`, `value`) |
+| `hold_mode` | Picks a mode while the button is held, and goes back when it's let go (`group`, `value`): Clear and Duplicate on the Launchpad |
 
 This is part of the APC mini mk2's map. It shows the grid of pads, one track button with its choices, and the master fader:
 
@@ -144,6 +184,79 @@ This is part of the APC mini mk2's map. It shows the grid of pads, one track but
   ]
 }
 ```
+
+Lights are either a controller's own colours (`"style": "apc_mk2_rgb"` or `"launchpad_rgb"`), a value per state (`off`, `clip`, `playing`, `queued`, `recording`, and for buttons `on` and `blink`), or `"style": "level"`, which shows a fader's level. `channel` sends the lights on another channel, and with `level`, `colour_channel` also sends the track's colour (the Launchpad's faders use channel 6). Without `lights`, a control stays dark.
+
+## Making your own map
+
+Any MIDI controller can have a map: a keyboard's knobs, a fader box, a pad controller Lathe doesn't know.
+
+1. Plug it in and open **Settings > Control surfaces**. Press **Map** beside it.
+2. Settings closes and Lathe tints over: you're mapping. Click what a control should do: a slot or a scene button in the Launch view, a track's stop, mute, solo or arm button, a mixer fader, pan or send, Play, Stop, Record, Loop or the metronome. The thing you click is outlined, and it doesn't do what it normally would.
+3. Move a control on the controller. The bar along the bottom says what it now does ("Note 36 now launches the clip at track 1, row 1 of the session box").
+4. Click the next thing, move the next control, and so on. Press **Done** (or Escape) when you've finished. The map's list of controls opens.
+
+To map a plug-in's knob, open the plug-in's window while mapping, turn the knob there, then move a control.
+
+A map goes by position, so it works in every song: a mixer fader maps as "the volume of track 3 in the session box", not as the track called Bass, and the bar says so. Lathe draws your controller's session box in the Launch view as it does for the APCs. Pressing Map on a built-in map makes a copy of your own first ("APC mini mk2 (mine)") and leaves the built-in one as it is.
+
+If you move a control that's already mapped, Lathe asks before replacing it.
+
+### Rows of pads in one go
+
+To map a grid of pads, click a slot and press its pad, then click another slot and press the pad for it. When the two pads' numbers and the two slots line up (the pads go up by the same step along a row and down a column), Lathe fills in every pad between them, as one grid control. The same works for a row of scene buttons, or a row of mute or arm buttons.
+
+### The map's list
+
+**Edit...** in Settings (or Done after mapping) opens the list: every control, its MIDI message, what kind it is (button, fader, knob, or endless for a knob that turns without end), what it does and its lights.
+
+- Click a control's action to pick another from the menu.
+- Pick its kind, if Lathe guessed wrong.
+- **Lights:** pick a value to send back for each state: off, has a clip, playing, queued, recording. Your controller's manual says which value is which colour. The starting choice is no lights.
+- **x** deletes a control: it plays notes again.
+- Rename the map at the top. **Export...** saves it as a file to share, and **Delete Map** moves it to the bin.
+
+A built-in map's list is read-only; **Make a Copy** gives you one to change.
+
+### Your map and your tracks
+
+While a map of your own is on, only the controls it maps are kept from tracks. Everything else on the controller still reaches tracks' **All** input, so a keyboard with a few mapped knobs still plays notes. (A built-in map keeps the whole control port, as above.)
+
+### Map files
+
+Your maps are files in **Documents/Lathe/Controllers**, one `.json` file each, in the format above. **Show Maps Folder** in Settings opens it. **Import Map...** adds a file someone shared. A file that isn't a map, is broken, or comes from a newer Lathe is refused, and Settings says which and why. Maps are only ever read as data: they can say what a control does and what bytes to send to the controller, and nothing else.
+
+Here is a small map made by learning, for a keyboard with 8 knobs and a row of pads:
+
+```json
+{
+  "format": 1,
+  "id": "my-keyboard",
+  "name": "My Keyboard",
+  "ports": { "in": ["My Keyboard*"], "out": ["My Keyboard*"] },
+  "controls": [
+    { "label": "Pads", "midi": "note", "channel": 10, "number": 36, "kind": "button",
+      "columns": 8, "rows": 1, "column_step": 1, "row_step": 0,
+      "action": "launch_slot",
+      "lights": { "off": 0, "clip": 1, "playing": 5, "queued": 3, "recording": 9 } },
+    { "label": "Knob 1", "midi": "cc", "channel": 1, "number": 70, "kind": "knob",
+      "action": { "do": "volume", "track": 1 } },
+    { "label": "Knob 2", "midi": "cc", "channel": 1, "number": 71, "kind": "knob",
+      "action": { "do": "volume", "track": 2 } },
+    { "label": "Knob 8", "midi": "cc", "channel": 1, "number": 77, "kind": "endless",
+      "action": { "do": "device_knob", "knob": 1 } },
+    { "label": "Play", "midi": "cc", "channel": 1, "number": 115, "kind": "button", "action": "play" }
+  ]
+}
+```
+
+## Song mappings
+
+Sometimes a control should move one exact thing in one song: the cutoff of the synth on the Bass track, the send to that song's reverb. That's a **song mapping**. While mapping, click a mixer control or turn a plug-in's knob, and Lathe asks: **The map** (by position, every song) or **This song only** (exactly that setting). A plug-in's knob is usually a song mapping, since the map can't know your plug-ins.
+
+Song mappings are saved in the song. While the song is open, a song mapping wins over the map for that control. They travel with the song through Lathe Cloud, and each one added or removed is an undo step. The map's list shows the open song's mappings for that controller, with **Remove** beside each.
+
+A song mapping can set a track's (or the master's) volume, pan, a send, mute, solo or arm, or any plug-in parameter Lathe can automate. Faders and knobs pick up as above; a button flips mute, solo, arm or an on/off parameter. Songs with song mappings open in older versions of Lathe, which keep the mappings without using them.
 
 ## If a surface isn't found
 

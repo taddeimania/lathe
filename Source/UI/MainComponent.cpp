@@ -457,8 +457,43 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
         surfaces->selectTrack = [this] (int id) { ctx.selectTrack (id); };
         surfaces->onChange = [this] { session.repaint(); arrangement.repaint(); };
         surfaces->showStatus = [this] (const String& st) { setStatus (st); };
+        userMaps = std::make_unique<control::UserMaps> (control::getControllersDir());
+        surfaces->setUserMaps (userMaps.get());
         ctx.surfaces = surfaces.get();
         surfaces->refresh();
+
+        // Making your own map: learn mode lies over the window, and asks before replacing a control.
+        learnOverlay = std::make_unique<LearnOverlay> (ctx);
+        addChildComponent (*learnOverlay);
+        surfaces->onLearned = [this] (const String& what)
+        {
+            learnOverlay->setMessage (what + " Click something else to map another control, or Done.");
+            setStatus (what);
+        };
+        surfaces->askReplace = [] (const String& question, std::function<void (bool)> answer)
+        {
+            AlertWindow::showOkCancelBox (MessageBoxIconType::QuestionIcon, "Replace it?", question, "Replace", "Keep It", nullptr,
+                                          ModalCallbackFunction::create ([answer] (int r) { answer (r == 1); }));
+        };
+        learnOverlay->onDone = [this] (const String& mapId)
+        {
+            if (mapId.isNotEmpty())
+                showControllerMapWindow (ctx, mapId);
+        };
+        ctx.startLearning = [this] (const String& port)
+        {
+            if (surfaces == nullptr)
+                return;
+            if (auto r = surfaces->beginLearn (port); r.failed())
+            {
+                AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Map a controller", r.getErrorMessage());
+                return;
+            }
+            learnOverlay->setBounds (getLocalBounds());
+            learnOverlay->setMessage ({});
+            learnOverlay->start();
+        };
+        ctx.showControllerMap = [this] (const String& mapId) { showControllerMapWindow (ctx, mapId); };
     }
 
     // AI assistant (MCP) connection: off unless you turned it on (Options > AI Assistant).
@@ -533,8 +568,12 @@ MainComponent::~MainComponent()
     if (aiAssistant != nullptr)
         aiAssistant->onActivity = nullptr;   // a dialog may keep it alive a moment longer
     aiAssistant.reset();   // before the project and engine it reads
+    ctx.startLearning = nullptr;
+    ctx.showControllerMap = nullptr;
+    learnOverlay.reset();
     ctx.surfaces = nullptr;
     surfaces.reset();      // the pads go dark
+    userMaps.reset();
     ctx.compare = nullptr;
     compare.reset();
     notes->removeChangeListener (this);
@@ -1875,6 +1914,8 @@ void MainComponent::showAssistantBar()
 void MainComponent::resized()
 {
     auto r = getLocalBounds();
+    if (learnOverlay != nullptr)
+        learnOverlay->setBounds (r);
     transport.setBounds (r.removeFromTop (theme::transportHeight));
     if (pushBanner.isVisible())
         pushBanner.setBounds (r.removeFromTop (28));

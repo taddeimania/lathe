@@ -2,6 +2,7 @@
 
 #include "Widgets.h"
 #include "TransportBar.h"
+#include "ControllerMaps.h"
 
 namespace lathe
 {
@@ -12,6 +13,7 @@ class LaunchView : public Component,
                     public DragAndDropTarget,
                     public FileDragAndDropTarget,
                     public TooltipClient,
+                    public LearnSource,
                     private ScrollBar::Listener
 {
 public:
@@ -20,6 +22,8 @@ public:
 
     /** Re-reads the song. */
     void refresh();
+    /** Learn mode: slots and scene buttons (by place in the session box), stop, arm, solo, mute, Stop All. */
+    std::optional<control::LearnTarget> learnTargetAt (Point<int>, Rectangle<int>& area) override;
     /** Launch state, ~30x a second. */
     void tick();
 

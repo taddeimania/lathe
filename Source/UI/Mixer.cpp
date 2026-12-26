@@ -2,6 +2,7 @@
 #include "AutomationLane.h"
 #include "EqEditor.h"
 #include "StripLayout.h"
+#include "ControllerMaps.h"
 
 namespace lathe
 {
@@ -52,7 +53,7 @@ private:
 } // namespace
 
 //==============================================================================
-class ChannelStrip : public Component
+class ChannelStrip : public Component, public LearnSource
 {
 public:
     ChannelStrip (AppContext& c, std::shared_ptr<Track> t)
@@ -456,6 +457,28 @@ public:
             g.setColour (theme::accent);
             g.drawRect (getLocalBounds().withTrimmedRight (1), 2);
         }
+    }
+
+    /** Learn mode: the main mix's fader, pan, sends, mute, solo and arm. */
+    std::optional<control::LearnTarget> learnTargetAt (Point<int> p, Rectangle<int>& area) override
+    {
+        if (cue != nullptr)
+            return std::nullopt;   // a cue mix's levels aren't the track's
+        auto hit = [&] (Component& c) { return c.isVisible() && c.getBounds().contains (p); };
+        auto use = [&] (Component& c, control::Action a, bool fader, int send = 0)
+        {
+            area = c.getBounds();
+            return learn::trackTarget (ctx, *track, a, fader, send);
+        };
+        if (hit (fader))   return use (fader, control::Action::volume, true);
+        if (hit (pan))     return use (pan, control::Action::pan, true);
+        if (hit (mute))    return use (mute, control::Action::mute, false);
+        if (hit (solo))    return use (solo, control::Action::solo, false);
+        if (hit (arm))     return use (arm, control::Action::arm, false);
+        for (int i = 0; i < sends.size(); ++i)
+            if (hit (*sends[i]))
+                return use (*sends[i], control::Action::send, true, i + 1);
+        return std::nullopt;
     }
 
     /** Which sections show; the mixer picks one plan for every strip so their rows line up. */

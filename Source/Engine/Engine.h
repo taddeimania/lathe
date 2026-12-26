@@ -225,6 +225,19 @@ public:
         one by name still hears it. Message thread. */
     void setClaimedMidiInputs (const StringArray& portNames);
     StringArray getClaimedMidiInputs() const   { return claimedNames; }
+    /** The controls a map of your own uses on an input (docs/controllers.md): only these messages
+        are kept from tracks, the rest of the controller plays as usual. */
+    struct ControlFilter
+    {
+        std::bitset<16 * 128> notes, ccs;   // channel (0-15) * 128 + number
+        void add (bool cc, int channel1to16, int number);
+        /** A note (on, off or poly pressure) or CC this filter keeps? */
+        bool keeps (const MidiMessage&) const noexcept;
+        bool empty() const noexcept   { return notes.none() && ccs.none(); }
+    };
+    /** Inputs (by port name) a map of your own uses: every message goes to the listener, and the
+        ones the filter keeps don't reach tracks. Message thread. */
+    void setFilteredMidiInputs (std::map<String, ControlFilter>);
     /** An incoming message from the input with this identifier: what the MIDI callback does, so
         tests can play MIDI in without a device. Any thread but the audio thread. */
     void receiveMidi (const String& inputId, const MidiMessage&);
@@ -403,6 +416,8 @@ private:
     StringArray openedMidiInputs;   // every input ever opened, unplugged ones too (message thread)
     std::vector<char> claimedInputs;   // parallel to collectors: a control surface's (guarded like them)
     StringArray claimedNames;          // message thread
+    std::vector<std::shared_ptr<const ControlFilter>> inputFilters;   // parallel to collectors (guarded by midiLock)
+    std::map<String, ControlFilter> filterNames;                      // message thread
     StringArray simulatedIds, simulatedNames;   // tests' inputs (message thread)
     std::atomic<ControlListener*> controlListener { nullptr };
     void updateClaimed();               // message thread: claimedInputs from claimedNames

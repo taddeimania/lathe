@@ -5699,7 +5699,7 @@ void controlSurfaceTests (PluginHost& host, AudioPool& pool, PropertiesFile& pro
         refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":7,"action":{"do":"set_mode","group":"g","value":"v"}}]})", "mode group");
         refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":7,"action":{"do":"launch_slot","track":"master"}}]})", "master");
         check (parseAction ("Back To Arrangement") == Action::backToArrangement && ! parseAction ("nope").has_value()
-                   && String (actionName (Action::deviceKnob)) == "device_knob" && allActions().size() == 24,
+                   && String (actionName (Action::deviceKnob)) == "device_knob" && allActions().size() == 30,
                "the action list, with permanent names");
         check (portMatches ("*APC mini mk2 Contr*", "APC mini mk2 Control") && portMatches ("APC mini mk2", "apc MINI mk2")
                    && ! portMatches ("APC mini mk2", "APC mini mk2 Notes"),
@@ -6401,6 +6401,700 @@ void launchInputTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
         check (! verbOut.hasProperty ("input"), "...and no input for a return track");
         eng.setEdit (nullptr);
     }
+}
+
+//==============================================================================
+// Controller maps of your own (0.28.0, docs/controllers.md): learn, grid fill, map files, controls
+// kept from tracks, song mappings and the controller_map tool. Each part is its own small function
+// with its Engine on the heap (a long function overflowed MSVC's stack in 0.27.0).
+namespace mapping
+{
+using namespace control;
+
+/** A folder for map files, emptied as it goes. */
+struct MapsFolder
+{
+    MapsFolder() : dir (File::getSpecialLocation (File::tempDirectory).getNonexistentChildFile ("LatheMaps", "")) { dir.createDirectory(); }
+    ~MapsFolder() { dir.deleteRecursively(); }
+    File dir;
+};
+
+/** An Edit with 10 MIDI tracks of one clip each, 8 scenes, and the surfaces on an engine. */
+struct Rig
+{
+    Rig (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+    {
+        edit = std::make_unique<Edit>();
+        edit->sampleRate = 48000.0;
+        edit->ensureScenes();
+        for (int i = 0; i < 10; ++i)
+        {
+            auto t = edit->addTrack (TrackKind::midi, "T" + String (i + 1));
+            Clip c;
+            c.kind = ClipKind::midi;
+            c.length = 4.0;
+            c.notes = { { 60, 0.0, 1.0, 0.8f } };
+            edit->setSlotClip (*t, 0, c);
+        }
+        engine = std::make_unique<Engine> (host, pool, props);
+        engine->setEdit (edit.get());
+        maps = std::make_unique<UserMaps> (folder.dir);
+        surfaces = std::make_unique<ControlSurfaces> (*edit, *engine, nullptr);
+        surfaces->openOutput = [this] (const String&) { return std::make_unique<CaughtLights> (lights, offThread); };
+        surfaces->setUserMaps (maps.get());
+        surfaces->onLearned = [this] (const String& s) { said = s; };
+    }
+    ~Rig()
+    {
+        surfaces.reset();
+        engine->setEdit (nullptr);
+    }
+    /** A message from the controller on `port`, as it arrives. */
+    void send (const String& port, const MidiMessage& m)
+    {
+        const int d = surfaces->learningDevice() >= 0 ? surfaces->learningDevice() : findPort (port);
+        if (d >= 0)
+            surfaces->handleMidi (d, m);
+    }
+    int findPort (const String& port) const
+    {
+        for (int i = 0; i < surfaces->numDevices(); ++i)
+            if (surfaces->getDevice (i).inputPort == port)
+                return i;
+        return -1;
+    }
+    const Map& map (const String& port) const   { return *surfaces->getDevice (findPort (port)).map; }
+
+    MapsFolder folder;
+    std::unique_ptr<Edit> edit;
+    std::unique_ptr<Engine> engine;
+    std::unique_ptr<UserMaps> maps;
+    std::vector<MidiMessage> lights;
+    std::atomic<int> offThread { 0 };
+    std::unique_ptr<ControlSurfaces> surfaces;
+    String said;
+};
+
+LearnTarget slotTarget (int track, int row)
+{
+    LearnTarget t;
+    t.action.action = Action::launchSlot;
+    t.action.track = { TrackTarget::Kind::boxTrack, track };
+    t.action.row = row;
+    t.label = "the slot";
+    return t;
+}
+
+LearnTarget volumeTarget (int track, const Edit& e)
+{
+    LearnTarget t;
+    t.action.action = Action::volume;
+    t.action.track = { TrackTarget::Kind::boxTrack, track };
+    t.label = "the volume of track " + String (track) + " in the box";
+    t.fader = true;
+    SongMapping s;
+    s.track = e.tracks[(size_t) track - 1]->uid;
+    s.target = "volume";
+    t.song = s;
+    return t;
+}
+
+void learnTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    Rig r (host, pool, props);
+    r.surfaces->refresh ({ "nanoPAD", "Keyboard" }, { "nanoPAD" });
+    check (r.surfaces->numDevices() == 0 && r.surfaces->controllerPorts().size() == 2,
+           "a controller with no map is listed as a port, with no map");
+    check (r.surfaces->beginLearn ("nanoPAD").wasOk() && r.surfaces->isLearning() && r.maps->maps().size() == 1
+               && r.surfaces->mapIdForPort ("nanoPAD") == "nanopad",
+           "Map on a controller with no map starts one of your own, which the port then uses");
+    check (r.surfaces->claimedInputs().contains ("nanoPAD") && r.engine->getClaimedMidiInputs().contains ("nanoPAD"),
+           "while learning, the port reaches no track");
+
+    r.send ("nanoPAD", MidiMessage::noteOn (1, 36, (uint8) 100));
+    check (r.map ("nanoPAD").controls.empty() && r.said.contains ("Click something"), "a control moved before anything was clicked asks for a click");
+
+    r.surfaces->setLearnTarget (slotTarget (1, 1));
+    r.send ("nanoPAD", MidiMessage::noteOn (1, 36, (uint8) 100));
+    r.send ("nanoPAD", MidiMessage::noteOff (1, 36));
+    const auto& m = r.map ("nanoPAD");
+    check (m.controls.size() == 1 && m.controls[0].message == Control::Message::note && m.controls[0].number == 36
+               && m.controls[0].action.action == Action::launchSlot && m.controls[0].action.track.number == 1 && m.controls[0].action.row == 1
+               && m.controls[0].kind == Control::Kind::button && m.controls[0].lights.style == Lights::Style::none,
+           "click a slot, press a pad: the pad launches that place in the box, with no lights until you give it some");
+    check (r.folder.dir.getChildFile ("nanopad.json").existsAsFile(), "the map is saved in its file as it's learned");
+
+    r.send ("nanoPAD", MidiMessage::noteOn (1, 37, (uint8) 100));
+    check (r.map ("nanoPAD").controls.size() == 1, "one control per click: another pad does nothing until the next click");
+
+    // A fader in Lathe maps by its place in the box, and the banner says so.
+    r.surfaces->setLearnTarget (volumeTarget (3, *r.edit));
+    for (int v : { 10, 20, 30, 40 })
+        r.send ("nanoPAD", MidiMessage::controllerEvent (1, 7, v));
+    const auto& f = r.map ("nanoPAD").controls.back();
+    check (f.kind == Control::Kind::fader && f.action.action == Action::volume && f.action.track.kind == TrackTarget::Kind::boxTrack
+               && f.action.track.number == 3 && r.said.contains ("place in the session box"),
+           "a mixer fader maps by position (track 3 in the box), and says so: " + r.said);
+
+    // An endless knob shows itself by sending the same small steps.
+    r.surfaces->setLearnTarget (volumeTarget (4, *r.edit));
+    for (int i = 0; i < 4; ++i)
+        r.send ("nanoPAD", MidiMessage::controllerEvent (1, 16, 1));
+    check (r.map ("nanoPAD").controls.back().kind == Control::Kind::endless, "a knob that sends 1, 1, 1... is learned as endless");
+
+    // A pad can't set a level.
+    r.surfaces->setLearnTarget (volumeTarget (5, *r.edit));
+    const auto before = r.map ("nanoPAD").controls.size();
+    r.send ("nanoPAD", MidiMessage::noteOn (1, 50, (uint8) 100));
+    check (r.map ("nanoPAD").controls.size() == before && r.said.contains ("can't set a level"), "a pad clicked onto a fader is refused: " + r.said);
+
+    r.surfaces->endLearn();
+    check (! r.surfaces->isLearning() && ! r.engine->getClaimedMidiInputs().contains ("nanoPAD"), "Done: the port isn't held whole any more");
+}
+
+void gridTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    Rig r (host, pool, props);
+    r.surfaces->refresh ({ "Pads" }, {});
+    r.surfaces->beginLearn ("Pads");
+    // An APC-style grid: rows numbered across, the top row highest.
+    r.surfaces->setLearnTarget (slotTarget (1, 1));
+    r.send ("Pads", MidiMessage::noteOn (1, 56, (uint8) 100));
+    r.surfaces->setLearnTarget (slotTarget (8, 8));
+    r.send ("Pads", MidiMessage::noteOn (1, 7, (uint8) 100));
+    {
+        const auto& m = r.map ("Pads");
+        check (m.controls.size() == 1 && m.controls[0].columns == 8 && m.controls[0].rows == 8 && m.controls[0].number == 56
+                   && m.controls[0].columnStep == 1 && m.controls[0].rowStep == -8 && m.controls[0].action.track.number == 1
+                   && m.controls[0].action.row == 1 && m.boxColumns() == 8 && m.boxRows() == 8,
+               "the first and last pad fill in a regular 8 x 8 grid: " + r.said);
+    }
+    r.surfaces->endLearn();
+
+    check (learnPosition (r.map ("Pads").controls[0]) == std::make_pair (1, 1), "a grid's place is where it starts");
+
+    // Irregular numbers stay single pads.
+    Map empty;
+    Control a, b;
+    a.number = 10; a.action = slotTarget (1, 1).action;
+    b.number = 13; b.action = slotTarget (2, 2).action;
+    auto square = fillGrid (a, b, empty);
+    check (square && square->columns == 2 && square->rows == 2 && square->columnStep == 1 && square->rowStep == 2,
+           "two corners, 10 and 13, make a 2 x 2 grid numbered across: 10 11 / 12 13");
+    b.number = 11; b.action = slotTarget (3, 1).action;
+    check (! fillGrid (a, b, empty).has_value(), "pads 10 and 11 two tracks apart aren't a regular grid, so they stay as they are");
+    b.number = 12;
+    auto row = fillGrid (a, b, empty);
+    check (row && row->columns == 3 && row->rows == 1 && row->columnStep == 1, "a row: 10, (11), 12 across three tracks");
+    // Scene buttons: a column.
+    Control s1, s2;
+    s1.message = s2.message = Control::Message::cc;
+    s1.number = 82; s1.action.action = Action::launchScene; s1.action.row = 1;
+    s2.number = 86; s2.action.action = Action::launchScene; s2.action.row = 5;
+    auto col = fillGrid (s1, s2, empty);
+    check (col && col->rows == 5 && col->columns == 1 && col->rowStep == 1 && col->action.row == 1, "scene buttons fill a column");
+    // A grid that would take another control's notes isn't made.
+    Map taken;
+    Control other;
+    other.number = 11;
+    taken.controls.push_back (other);
+    check (! fillGrid (a, b, taken).has_value(), "a grid never takes another control's messages");
+
+    // A grid from track 3, row 2 launches from there.
+    Rig r2 (host, pool, props);
+    Map own;
+    own.name = "Offset";
+    own.id = "offset";
+    own.inputPorts = { "Off" };
+    Control grid;
+    grid.number = 0;
+    grid.columns = 2;
+    grid.rows = 2;
+    grid.rowStep = 2;
+    grid.action = slotTarget (3, 2).action;
+    own.controls.push_back (grid);
+    check (r2.maps->save (own).wasOk(), "a map with an offset grid saves");
+    r2.surfaces->refresh ({ "Off" }, {});
+    check (r2.surfaces->boxColumns (0) == 4 && r2.surfaces->boxRows (0) == 3, "its box reaches track 4 and row 3");
+}
+
+void replaceTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    Rig r (host, pool, props);
+    r.surfaces->refresh ({ "Box" }, {});
+    r.surfaces->beginLearn ("Box");
+    r.surfaces->setLearnTarget (slotTarget (1, 1));
+    r.send ("Box", MidiMessage::noteOn (1, 40, (uint8) 100));
+    // Already mapped: asked first.
+    String asked;
+    bool answer = false;
+    r.surfaces->askReplace = [&] (const String& q, std::function<void (bool)> reply) { asked = q; reply (answer); };
+    LearnTarget play;
+    play.action.action = Action::play;
+    play.label = "Play";
+    r.surfaces->setLearnTarget (play);
+    r.send ("Box", MidiMessage::noteOn (1, 40, (uint8) 100));
+    check (asked.contains ("already") && r.map ("Box").controls[0].action.action == Action::launchSlot,
+           "a control that's already mapped asks before it's replaced, and no keeps it: " + asked);
+    answer = true;
+    r.surfaces->setLearnTarget (play);
+    r.send ("Box", MidiMessage::noteOn (1, 40, (uint8) 100));
+    check (r.map ("Box").controls.size() == 1 && r.map ("Box").controls[0].action.action == Action::play, "yes replaces it");
+    r.surfaces->askReplace = nullptr;
+    r.surfaces->setLearnTarget (slotTarget (2, 1));
+    r.send ("Box", MidiMessage::noteOn (1, 40, (uint8) 100));
+    check (r.map ("Box").controls[0].action.action == Action::play, "with nobody to ask, nothing is replaced");
+
+    // Two controls on one message can't be in a map at all.
+    Map dup = r.map ("Box");
+    dup.controls.push_back (dup.controls[0]);
+    check (r.surfaces->updateUserMap (dup).failed(), "a map with a duplicate control isn't saved");
+    check (r.surfaces->updateUserMap (builtinMaps()[0]).failed(), "a built-in map can't be changed");
+}
+
+void levelTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    Rig r (host, pool, props);
+    Map m;
+    m.name = "Faders";
+    m.id = "faders";
+    m.inputPorts = { "Faders" };
+    Control fader, knob;
+    fader.message = knob.message = Control::Message::cc;
+    fader.number = 1; fader.kind = Control::Kind::fader;
+    fader.action.action = Action::volume; fader.action.track = { TrackTarget::Kind::boxTrack, 1 };
+    knob.number = 2; knob.kind = Control::Kind::endless;
+    knob.action.action = Action::pan; knob.action.track = { TrackTarget::Kind::boxTrack, 2 };
+    m.controls = { fader, knob };
+    check (r.maps->save (m).wasOk(), "a map of faders saves");
+    r.surfaces->refresh ({ "Faders" }, {});
+    check (r.surfaces->numDevices() == 1 && ! r.surfaces->getDevice (0).map->builtin, "one of your maps is used by the port it names");
+    auto& t1 = *r.edit->tracks[0];
+    t1.volumeDb = 0.0f;   // fader position 0.75
+    r.send ("Faders", MidiMessage::controllerEvent (1, 1, 10));
+    check (exactlyEqual (t1.volumeDb.load(), 0.0f), "fader pickup: far from the level, it does nothing");
+    r.send ("Faders", MidiMessage::controllerEvent (1, 1, 100));
+    check (t1.volumeDb.load() > 0.0f, "...until it passes the level, then it takes over");
+    auto& t2 = *r.edit->tracks[1];
+    t2.pan = 0.0f;
+    r.send ("Faders", MidiMessage::controllerEvent (1, 2, 5));
+    check (std::abs (t2.pan.load() - 0.1f) < 1.0e-4f, "an endless knob steps from where the level is (5 steps up)");
+    r.send ("Faders", MidiMessage::controllerEvent (1, 2, 126));
+    check (std::abs (t2.pan.load() - 0.06f) < 1.0e-4f, "...and down (126 is 2 down)");
+}
+
+void fileTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    Rig r (host, pool, props);
+    r.folder.dir.getChildFile ("broken.json").replaceWithText ("{ not json");
+    r.folder.dir.getChildFile ("newer.json").replaceWithText (R"({"format":99,"name":"Future","ports":{"in":["F"]},"controls":[]})");
+    r.folder.dir.getChildFile ("code.json").replaceWithText (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":1,"action":"rm -rf"}]})");
+    r.folder.dir.getChildFile ("good.json").replaceWithText (R"({"format":1,"id":"good","name":"Good","ports":{"in":["G"]},"controls":[]})");
+    r.maps->reload();
+    check (r.maps->maps().size() == 1 && r.maps->problems().size() == 3, "bad files are left out, the good one is read");
+    String reasons;
+    for (auto& p : r.maps->problems())
+        reasons << p.file.getFileName() << ": " << p.why << " | ";
+    check (reasons.contains ("isn't JSON") && reasons.contains ("newer Lathe") && reasons.contains ("isn't an action"),
+           "each with its reason: " + reasons);
+
+    String id;
+    check (r.maps->importFile (r.folder.dir.getChildFile ("newer.json"), id).getErrorMessage().contains ("newer Lathe"),
+           "importing a map from a newer Lathe is refused, with the reason");
+    check (r.maps->importFile (r.folder.dir.getChildFile ("broken.json"), id).failed(), "importing a bad file is refused");
+
+    // Export and import: the same map, under a new id when its id is taken.
+    auto exported = r.folder.dir.getSiblingFile ("LatheExported.json");
+    check (UserMaps::exportTo (*r.maps->find ("good"), exported).wasOk(), "export writes the map's file");
+    check (r.maps->importFile (exported, id).wasOk() && id == "good-2" && r.maps->find ("good-2") != nullptr,
+           "importing it again gives it a new id, so nothing is overwritten: " + id);
+    check (UserMaps::exportTo (builtinMaps()[0], exported).wasOk() && r.maps->importFile (exported, id).wasOk() && id == "apc-mini-mk2-2"
+               && r.maps->find (id)->controls.size() == builtinMaps()[0].controls.size(),
+           "a built-in map can be exported and comes back in as yours: " + id);
+    exported.deleteFile();
+    check (r.maps->remove ("good-2").wasOk() && r.maps->find ("good-2") == nullptr, "a map of yours can be deleted");
+}
+
+/** A note or CC played into the engine on an input, and the notes a track heard. */
+std::set<int> playInto (Engine& eng, NoteLog& log, const String& input, const std::vector<MidiMessage>& msgs)
+{
+    log.events.clear();
+    for (auto m : msgs)
+    {
+        m.setTimeStamp (Time::getMillisecondCounterHiRes() * 0.001);
+        eng.receiveMidi (input, m);
+    }
+    AudioBuffer<float> ins (2, 256), outs (2, 256);
+    ins.clear();
+    for (int i = 0; i < 4; ++i)
+        eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, 256, {});
+    std::set<int> heard;
+    for (auto& ev : log.events)
+        if (ev.on)
+            heard.insert (ev.pitch);
+    return heard;
+}
+
+void keptFromTracksTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    MapsFolder folder;
+    auto e = std::make_unique<Edit>();
+    e->sampleRate = 48000.0;
+    auto t = e->addTrack (TrackKind::midi, "Keys");
+    auto p = std::make_unique<NoteLog>();
+    auto* log = p.get();
+    auto slot = makeTestSlot (std::move (p), "Log");
+    slot->description.isInstrument = true;
+    t->plugins.push_back (slot);
+    t->monitor = (int) Monitor::in;
+    auto eng = std::make_unique<Engine> (host, pool, props);
+    eng->addSimulatedMidiInput ("ctl", "My Controller");
+    eng->setEdit (e.get());
+    FakeDevice dev (2, 2, 0, 0, 256);
+    eng->audioDeviceAboutToStart (&dev);
+    eng->prepareSlot (*slot);
+    UserMaps maps (folder.dir);
+    Map m;
+    m.name = "My Controller";
+    m.id = "mine";
+    m.inputPorts = { "My Controller" };
+    Control pad;
+    pad.number = 36;
+    pad.action.action = Action::stopAll;
+    m.controls = { pad };
+    maps.save (m);
+    {
+        ControlSurfaces s (*e, *eng, nullptr);
+        s.openOutput = [] (const String&) { return std::unique_ptr<SurfaceOutput>(); };
+        s.setUserMaps (&maps);
+        s.refresh (eng->getMidiInputNames(), {});
+        eng->rebuild();
+        auto heard = playInto (*eng, *log, "ctl", { MidiMessage::noteOn (1, 36, (uint8) 100), MidiMessage::noteOn (1, 60, (uint8) 100) });
+        check (heard == std::set<int> { 60 }, "with your map on, its mapped pad (36) doesn't play, the rest of the controller (60) does");
+        check (s.claimedInputs().isEmpty(), "...so the port stays part of All (only the built-in maps take a port whole)");
+
+        // A song mapping's control is kept from tracks too.
+        SongMapping sm;
+        sm.controller = "mine";
+        sm.cc = false;
+        sm.number = 62;
+        sm.kind = "button";
+        sm.track = t->uid;
+        sm.target = "mute";
+        e->setSongMapping (sm);
+        s.songMappingsChanged();   // (the timer notices too)
+        heard = playInto (*eng, *log, "ctl", { MidiMessage::noteOn (1, 62, (uint8) 100), MidiMessage::noteOn (1, 64, (uint8) 100) });
+        check (heard.count (62) == 0, "a song mapping's control doesn't play a note either");
+
+        s.assignMap ("My Controller", {});
+        heard = playInto (*eng, *log, "ctl", { MidiMessage::noteOn (1, 36, (uint8) 100) });
+        check (heard == std::set<int> { 36 } && s.numDevices() == 0, "with no map picked, it's an ordinary MIDI input again");
+    }
+    eng->audioDeviceStopped();
+    eng->setEdit (nullptr);
+}
+
+void songMappingTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    Rig r (host, pool, props);
+    // The map: CC 21 is track 1's volume. The song: CC 21 is track 2's pan, and CC 22 a plug-in's Gain.
+    Map m;
+    m.name = "Knobs";
+    m.id = "knobs";
+    m.inputPorts = { "Knobs" };
+    Control knob;
+    knob.message = Control::Message::cc;
+    knob.number = 21;
+    knob.kind = Control::Kind::endless;
+    knob.action.action = Action::volume;
+    knob.action.track = { TrackTarget::Kind::boxTrack, 1 };
+    m.controls = { knob };
+    r.maps->save (m);
+    r.surfaces->refresh ({ "Knobs" }, {});
+    auto gainPlugin = std::make_unique<ParamGainPlugin>();
+    auto* gain = gainPlugin->gain;
+    auto slot = makeTestSlot (std::move (gainPlugin), "Gain");
+    slot->uid = "p-gain";
+    r.edit->tracks[2]->plugins.push_back (slot);
+    gain->setValue (0.5f);
+
+    // Learned "this song only".
+    r.edit->commitUndoStep();   // where undo starts from
+    const int startDepth = r.edit->getUndoDepth();
+    r.surfaces->beginLearn ("Knobs");
+    LearnTarget pan;
+    pan.action.action = Action::pan;
+    pan.action.track = { TrackTarget::Kind::boxTrack, 2 };
+    pan.label = "pan";
+    SongMapping exact;
+    exact.track = r.edit->tracks[1]->uid;
+    exact.target = "pan";
+    pan.song = exact;
+    pan.songOnly = true;
+    r.surfaces->setLearnTarget (pan);
+    r.send ("Knobs", MidiMessage::controllerEvent (1, 21, 1));
+    r.edit->commitUndoStep();
+    check (r.edit->songMappings.size() == 1 && r.edit->songMappings[0].target == "pan" && r.edit->songMappings[0].controller == "knobs"
+               && r.map ("Knobs").controls.size() == 1 && r.map ("Knobs").controls[0].action.action == Action::volume,
+           "\"this song only\" goes into the song, and the map stays as it was: " + r.said);
+    for (int i = 0; i < 3; ++i)
+        r.send ("Knobs", MidiMessage::controllerEvent (1, 21, 1));
+    check (r.edit->songMappings[0].kind == "endless", "a song mapping learns endless knobs too");
+    r.surfaces->endLearn();
+    r.edit->commitUndoStep();
+
+    auto& t1 = *r.edit->tracks[0];
+    auto& t2 = *r.edit->tracks[1];
+    const float vol = t1.volumeDb.load();
+    t2.pan = 0.0f;
+    r.send ("Knobs", MidiMessage::controllerEvent (1, 21, 10));
+    check (exactlyEqual (t1.volumeDb.load(), vol) && std::abs (t2.pan.load() - 0.2f) < 1.0e-4f,
+           "while the song is open, its mapping wins over the map's action for that control");
+
+    SongMapping toGain;
+    toGain.controller = "knobs";
+    toGain.number = 22;
+    toGain.kind = "knob";
+    toGain.track = r.edit->tracks[2]->uid;
+    toGain.target = "param";
+    toGain.plugin = "p-gain";
+    toGain.param = Edit::parameterId (*gain);
+    r.edit->setSongMapping (toGain);
+    r.edit->touched();
+    r.edit->commitUndoStep();
+    r.surfaces->updateLights();
+    r.send ("Knobs", MidiMessage::controllerEvent (1, 22, 64));
+    r.send ("Knobs", MidiMessage::controllerEvent (1, 22, 100));
+    check (std::abs (gain->getValue() - 100.0f / 127.0f) < 1.0e-3f, "a song mapping turns one exact plug-in parameter (after picking up)");
+    check (r.edit->describeTarget (toGain) == "\"T3\" Gain: Gain", "...said in words: " + r.edit->describeTarget (toGain));
+
+    // Save and load.
+    const auto saved = r.edit->toVar (false);
+    Edit back;
+    auto noPlugins = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+    check (saved["songMappings"].size() == 2 && back.loadFrom (saved, File(), noPlugins).wasOk() && back.songMappings == r.edit->songMappings,
+           "song mappings save with the song and load back the same");
+    check (! saved.hasProperty ("needs") || (int) saved["needs"] < 4, "no new file format: older Lathes keep them as they are");
+    check (cloud::requiredAppVersion (saved) == cloud::requiredAppVersion (Edit().toVar (false))
+               || cloud::requiredAppVersion (saved) == Edit::kSessionAppVersion,
+           "Cloud doesn't need a newer Lathe for them (an older Lathe keeps them when it saves): " + cloud::requiredAppVersion (saved));
+    auto base = saved;
+    Edit theirs;
+    theirs.loadFrom (saved, File(), noPlugins);
+    theirs.tempo = 100.0;
+    auto yoursEdit = std::make_unique<Edit>();
+    yoursEdit->loadFrom (saved, File(), noPlugins);
+    yoursEdit->songMappings.pop_back();
+    const auto merged = cloud::mergeProjects (base, yoursEdit->toVar (false), theirs.toVar (false));
+    check (merged.conflicts.empty() && merged.project["songMappings"].size() == 1 && (double) merged.project["tempo"] == 100.0,
+           "Cloud merges carry your song mappings with their changes");
+
+    // Undo.
+    const int depth = r.edit->getUndoDepth();
+    r.edit->clearSongMapping (toGain);
+    r.edit->touched();
+    r.edit->commitUndoStep();
+    check (r.edit->songMappings.size() == 1 && r.edit->getUndoDepth() == depth + 1
+               && r.edit->getDoneSteps().back().label.contains ("song mapping"),
+           "clearing one is an undo step: " + r.edit->getDoneSteps().back().label);
+    r.edit->undo();
+    check (r.edit->songMappings.size() == 2, "undo brings it back");
+    r.edit->goToDepth (startDepth);
+    check (r.edit->songMappings.empty(), "undo takes back the learned ones too");
+}
+
+void launchpadFaderTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    Rig r (host, pool, props);
+    r.surfaces->refresh ({ "LPProMK3 DAW" }, { "LPProMK3 DAW" });
+    check (r.surfaces->numDevices() == 1 && r.surfaces->getDevice (0).map->id == "launchpad-pro-mk3", "the Launchpad is found");
+    int banks = 0;
+    for (auto& msg : r.lights)
+        if (msg.isSysEx() && msg.getSysExDataSize() == 5 + 1 + 2 + 32 && msg.getSysExData()[5] == 0x01)
+            ++banks;
+    check (banks == 4, "hello sets up its four fader banks: " + String (banks));
+    r.lights.clear();
+    r.send ("LPProMK3 DAW", MidiMessage::controllerEvent (1, 4, 127));   // Volume
+    r.send ("LPProMK3 DAW", MidiMessage::controllerEvent (1, 4, 0));
+    bool faders = false;
+    for (auto& msg : r.lights)
+        faders = faders || (msg.isSysEx() && msg.getSysExDataSize() == 9 && msg.getSysExData()[5] == 0x00 && msg.getSysExData()[6] == 0x01);
+    check (faders && r.surfaces->getDevice (0).modes.at ("layout") == "volume", "Volume shows the fader layout");
+    auto& t1 = *r.edit->tracks[0];
+    r.send ("LPProMK3 DAW", MidiMessage::controllerEvent (5, 16, 20));
+    check (std::abs (dbToFaderPos (t1.volumeDb.load()) - 20.0f / 127.0f) < 0.01f, "an LED fader goes straight to where it's touched (no pickup)");
+    r.lights.clear();
+    r.surfaces->updateLights();
+    bool shown = false;
+    for (auto& msg : r.lights)
+        shown = shown || (msg.isController() && msg.getChannel() == 5 && msg.getControllerNumber() == 16 && msg.getControllerValue() == 20);
+    check (shown, "its LEDs show the level");
+    r.lights.clear();
+    r.send ("LPProMK3 DAW", MidiMessage::controllerEvent (1, 4, 127));
+    bool session = false;
+    for (auto& msg : r.lights)
+        session = session || (msg.isSysEx() && msg.getSysExDataSize() == 9 && msg.getSysExData()[6] == 0x00);
+    check (session && r.surfaces->getDevice (0).modes.at ("layout") == "session", "Volume again goes back to the clips");
+}
+
+/** The Launchpad Pro MK3 behaves as it does with Live's own script, where Lathe can. */
+void launchpadLiveTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    Rig r (host, pool, props);
+    auto a = r.edit->addTrack (TrackKind::bus, "Verb");
+    auto b = r.edit->addTrack (TrackKind::bus, "Delay");
+    b->colour = Colours::orange;
+    int selected = -1;
+    r.surfaces->selectTrack = [&] (int id) { selected = id; };
+    r.surfaces->getSelectedTrack = [&] { return selected; };
+    r.surfaces->refresh ({ "LPProMK3 DAW" }, { "LPProMK3 DAW" });
+    const String port = "LPProMK3 DAW";
+    auto cc = [&] (int number, bool down) { r.send (port, MidiMessage::controllerEvent (1, number, down ? 127 : 0)); };
+    auto pad = [&] (int note) { r.send (port, MidiMessage::noteOn (1, note, (uint8) 100)); r.send (port, MidiMessage::noteOn (1, note, (uint8) 0)); };
+    auto& t = r.edit->tracks;
+    auto& d = r.surfaces->getDevice (0);
+    r.edit->commitUndoStep();
+
+    // Clear + a pad deletes its clip (top-left pad: track 1, row 1); let go and pads launch again.
+    cc (60, true);
+    check (d.modes.at ("pad") == "delete", "holding Clear picks the pads' delete mode");
+    pad (81);
+    cc (60, false);
+    check (r.edit->slotClip (*t[0], 0) == nullptr && d.modes.at ("pad") == "launch", "Clear + a pad deletes its clip, and letting go goes back");
+    r.edit->undo();
+    check (r.edit->slotClip (*t[0], 0) != nullptr, "deleting is an undo step");
+
+    // Duplicate + a pad copies the clip into the next free slot below.
+    cc (50, true);
+    pad (82);
+    cc (50, false);
+    check (r.edit->slotClip (*t[1], 1) != nullptr, "Duplicate + a pad copies its clip below");
+
+    // Shift + Duplicate + a pad doubles it.
+    cc (90, true);
+    cc (50, true);
+    cc (90, false);
+    pad (83);
+    cc (50, false);
+    const auto* doubled = r.edit->slotClip (*t[2], 0);
+    check (doubled != nullptr && exactlyEqual (doubled->length, 8.0) && doubled->notes.size() == 2 && exactlyEqual (doubled->notes[1].start, 4.0),
+           "Shift + Duplicate + a pad doubles the clip, notes and all");
+    check (d.modes.at ("pad") == "launch", "letting go of Duplicate after Shift still goes back");
+
+    // Quantise + a pad moves its notes to 1/16s.
+    r.edit->slotClip (*t[3], 0)->notes[0].start = 0.1;
+    cc (40, true);
+    pad (84);
+    cc (40, false);
+    check (std::abs (r.edit->slotClip (*t[3], 0)->notes[0].start) < 1.0e-9, "Quantise + a pad quantizes its clip");
+
+    // Sends: the > column picks the return, lit in the returns' colours.
+    cc (6, true); cc (6, false);
+    check (d.modes.at ("layout") == "send", "Sends shows the send faders");
+    cc (79, true); cc (79, false);   // the second > button
+    check (d.sendIndex == 1, "in Sends, the second > button picks the second return");
+    r.lights.clear();
+    r.surfaces->updateLights (true);
+    bool pulsing = false, colours = false;
+    for (auto& msg : r.lights)
+    {
+        pulsing = pulsing || (msg.isController() && msg.getControllerNumber() == 79 && msg.getChannel() == 3);
+        colours = colours || (msg.isController() && msg.getChannel() == 6 && msg.getControllerNumber() == 32 && msg.getControllerValue() > 0);
+    }
+    check (pulsing, "the picked return's > button pulses");
+    check (colours, "the faders take their track's colour (channel 6)");
+    r.lights.clear();
+    r.surfaces->updateLights (true);
+    bool third = false;
+    for (auto& msg : r.lights)
+        third = third || (msg.isController() && msg.getControllerNumber() == 69 && msg.getControllerValue() > 0);
+    check (! third, "a > button with no return is dark");
+    cc (6, true); cc (6, false);
+    check (d.modes.at ("layout") == "send" && d.sendIndex == 0, "Sends again still moves to the next return");
+    juce::ignoreUnused (a);
+
+    // Shift + Track Select selects, whatever the row does.
+    cc (1, true); cc (1, false);   // Record Arm
+    cc (90, true);
+    cc (103, true); cc (103, false);
+    cc (90, false);
+    check (selected == t[2]->id && ! t[2]->arm.load(), "Shift + Track Select selects the track, even in Record Arm mode");
+
+    // The new actions read and write.
+    ActionSpec spec;
+    String why;
+    check (parseActionSpec (JSON::parse (R"({"do":"hold_mode","group":"pad","value":"delete"})"), spec, why).wasOk()
+               && parseActionSpec (toVar (spec), spec, why).wasOk() && spec.action == Action::holdMode && spec.value == "delete",
+           "hold_mode reads and writes");
+    check (parseActionSpec (JSON::parse (R"({"do":"hold_mode"})"), spec, why).failed(), "hold_mode needs a group and a value");
+    check (parseAction ("select_send") && parseAction ("delete_clip") && parseAction ("duplicate_clip") && parseAction ("double_clip")
+               && parseAction ("quantize_clip"), "the clip and send actions have names");
+}
+
+void toolTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    Rig r (host, pool, props);
+    r.surfaces->refresh ({ "nanoKONTROL2", "APC mini mk2" }, {});
+    assistant::Tools tools (*r.edit, *r.engine);
+    tools.surfaces = r.surfaces.get();
+    String status;
+    auto text = [] (const var& res) { return res["content"][0]["text"].toString(); };
+    auto call = [&] (const String& json) { return tools.call ("controller_map", JSON::parse (json), status); };
+
+    auto res = call (R"({"action":"list"})");
+    const auto listed = JSON::parse (text (res));
+    check (listed["controllers"].size() == 2 && listed["maps"].size() == 3 && listed["actions"].size() == (int) allActions().size(),
+           "list: the ports, every map and every action");
+    check ((bool) call (R"({"action":"learn"})")["isError"], "learning is the person's, by hand");
+    check ((bool) call (R"({"action":"set_control","map":"apc-mini-mk2","control":{"number":1,"action":"play"}})")["isError"],
+           "a built-in map can't be changed");
+    res = call (R"({"action":"new_map","port":"nanoKONTROL2","name":"nano"})");
+    check (! (bool) res["isError"] && r.surfaces->mapIdForPort ("nanoKONTROL2") == "nano", "new_map starts one for the port: " + text (res));
+    res = call (R"({"action":"set_control","map":"nano","control":{"label":"Knob 1","midi":"cc","number":16,"kind":"knob","action":{"do":"pan","track":1}}})");
+    check (! (bool) res["isError"] && r.map ("nanoKONTROL2").controls.size() == 1, "set_control adds a control: " + text (res));
+    res = call (R"({"action":"set_control","map":"nano","control":{"midi":"cc","number":16,"kind":"knob","action":{"do":"volume","track":1}}})");
+    check ((bool) res["isError"] && text (res).contains ("replace"), "one already on that message is refused until replace: " + text (res));
+    res = call (R"({"action":"set_control","map":"nano","replace":true,"control":{"midi":"cc","number":16,"kind":"knob","action":{"do":"volume","track":1}}})");
+    check (! (bool) res["isError"] && r.map ("nanoKONTROL2").controls.size() == 1
+               && r.map ("nanoKONTROL2").controls[0].action.action == Action::volume, "replace: true replaces it");
+    res = call (R"({"action":"set_control","map":"nano","control":{"midi":"note","number":40,"action":"launch_slot","lights":{"off":0,"clip":1,"playing":2,"queued":3,"recording":4}}})");
+    check (! (bool) res["isError"] && r.map ("nanoKONTROL2").controls[1].lights.lightValue (LightState::recording) == 4, "lights: a value per state");
+    res = call (R"({"action":"get","map":"nano"})");
+    check (JSON::parse (text (res))["controls"].size() == 2 && text (res).contains ("volume of track 1"), "get reads the controls back in words");
+    res = call (R"({"action":"clear_control","map":"nano","index":1})");
+    check (! (bool) res["isError"] && r.map ("nanoKONTROL2").controls.size() == 1, "clear_control clears one");
+
+    res = tools.call ("controller_map", JSON::parse (R"({"action":"song_mappings","op":"set","controller":"nano","number":17,"track":"T2","target":"volume","kind":"fader"})"), status);
+    check (! (bool) res["isError"] && r.edit->songMappings.size() == 1 && r.edit->canUndo(), "song_mappings set ties a control to this song (an undo step): " + text (res));
+    check ((bool) call (R"({"action":"song_mappings","op":"set","controller":"nano","number":18,"track":"T2","target":"param","param":"Cutoff"})")["isError"],
+           "a parameter that isn't there is refused");
+    check (tools.describeSession()["song_mappings"].size() == 1, "describe_session lists the song's mappings");
+    check (JSON::parse (text (call (R"({"action":"song_mappings"})"))).size() == 1, "op get reads them");
+    res = call (R"({"action":"song_mappings","op":"clear","controller":"nano","number":17})");
+    check (! (bool) res["isError"] && r.edit->songMappings.empty(), "op clear removes it");
+    res = call (R"({"action":"assign","port":"nanoKONTROL2","map":"none"})");
+    check (! (bool) res["isError"] && r.surfaces->mapIdForPort ("nanoKONTROL2").isEmpty(), "assign none: no map");
+    res = call (R"({"action":"delete_map","map":"nano"})");
+    check (! (bool) res["isError"] && r.maps->find ("nano") == nullptr, "delete_map deletes it");
+    check (assistant::SessionWatch::changesSong ("controller_map", JSON::parse (R"({"action":"song_mappings","op":"set"})"))
+               && ! assistant::SessionWatch::changesSong ("controller_map", JSON::parse (R"({"action":"set_control"})")),
+           "only song mappings count as changes to the song");
+}
+} // namespace mapping
+
+void controllerMapTests (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "Controller maps of your own" << std::endl;
+    mapping::learnTests (host, pool, props);
+    mapping::gridTests (host, pool, props);
+    mapping::replaceTests (host, pool, props);
+    mapping::levelTests (host, pool, props);
+    mapping::fileTests (host, pool, props);
+    mapping::keptFromTracksTests (host, pool, props);
+    mapping::songMappingTests (host, pool, props);
+    mapping::launchpadFaderTests (host, pool, props);
+    mapping::launchpadLiveTests (host, pool, props);
+    mapping::toolTests (host, pool, props);
 }
 
 int main (int argc, char** argv)
@@ -13209,7 +13903,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 30 && listed["id"].toString() == "a", "tools/list has the thirty tools");
+        check (listed["result"]["tools"].size() == 31 && listed["id"].toString() == "a", "tools/list has the thirty-one tools (controller_map is the newest)");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);
@@ -14000,6 +14694,7 @@ int main (int argc, char** argv)
     launchRecordingTests (host, pool, props, dir);
     controlSurfaceTests (host, pool, props);
     launchInputTests (host, pool, props);
+    controllerMapTests (host, pool, props);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

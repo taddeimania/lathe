@@ -198,6 +198,7 @@ void Edit::reset()
     extras.clear();
     scenes.clear();
     launchQuantize = LaunchQuantize::bar;
+    songMappings.clear();
     loadedFormat = kFormatVersion;
     clickInMain = true;
     projectFile = File();
@@ -963,6 +964,7 @@ struct EditSnapshot
     std::vector<CueState> cues;
     std::vector<Scene> scenes;
     LaunchQuantize launchQuantize = LaunchQuantize::bar;
+    std::vector<SongMapping> songMappings;
 };
 
 static TrackState captureTrack (const std::shared_ptr<Track>& t)
@@ -1195,7 +1197,7 @@ static bool sameSnapshot (const EditSnapshot& a, const EditSnapshot& b)
     if (! exactlyEqual (a.tempo, b.tempo) || a.timeSigNum != b.timeSigNum || a.timeSigDen != b.timeSigDen
         || a.keys != b.keys || ! sameTracks (a.tracks, b.tracks) || ! sameTracks (a.buses, b.buses) || ! sameTrack (a.master, b.master)
         || a.groups.size() != b.groups.size() || a.cues.size() != b.cues.size()
-        || ! sameScenes (a.scenes, b.scenes) || a.launchQuantize != b.launchQuantize)
+        || ! sameScenes (a.scenes, b.scenes) || a.launchQuantize != b.launchQuantize || a.songMappings != b.songMappings)
         return false;
     for (size_t i = 0; i < a.groups.size(); ++i)
         if (a.groups[i].group != b.groups[i].group || a.groups[i].name != b.groups[i].name
@@ -1460,6 +1462,18 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
         out.add ("Cue mixes");
     if (a.launchQuantize != b.launchQuantize)
         out.add ("Launch quantize " + session::quantizeName (b.launchQuantize));
+    if (a.songMappings != b.songMappings)
+    {
+        // "Mapped Knob 3 on APC Key 25 mk2 to this song", "Removed a song mapping"
+        const SongMapping* added = nullptr;
+        for (auto& m : b.songMappings)
+            if (std::find (a.songMappings.begin(), a.songMappings.end(), m) == a.songMappings.end())
+                added = &m;
+        if (added != nullptr)
+            out.add ("Mapped " + Edit::describeControl (*added) + " in this song");
+        else
+            out.add (a.songMappings.size() - b.songMappings.size() == 1 ? "Removed a song mapping" : "Removed song mappings");
+    }
     if (! sameScenes (a.scenes, b.scenes))
     {
         std::vector<String> ua, ub;
@@ -1498,6 +1512,7 @@ std::shared_ptr<const EditSnapshot> Edit::capture() const
     for (auto& c : cues)   s->cues.push_back ({ c, c->name, c->colour });
     s->scenes = scenes;
     s->launchQuantize = launchQuantize;
+    s->songMappings = songMappings;
     return s;
 }
 
@@ -1550,6 +1565,7 @@ void Edit::restore (const EditSnapshot& s)
     }
     scenes = s.scenes;
     launchQuantize = s.launchQuantize;
+    songMappings = s.songMappings;
 }
 
 void Edit::scheduleUndoStep()
@@ -2086,7 +2102,7 @@ namespace
     {
         static const std::set<String> keys { "format", "version", "needs", "sampleRate", "tempo", "timeSignature", "loop",
                                              "insertMarker", "keys", "notes", "tracks", "groups", "returns", "master", "cues",
-                                             "clickInMain", "scenes", "launchQuantize" };
+                                             "clickInMain", "scenes", "launchQuantize", "songMappings" };
         return keys;
     }
 }
@@ -2361,6 +2377,16 @@ var Edit::toVar (bool asTemplate) const
         if (launchQuantize != LaunchQuantize::bar)
             o->setProperty ("launchQuantize", session::quantizeName (launchQuantize));
     }
+    // Song mappings (docs/controllers.md): written only when there are any. No format bump and no
+    // Cloud requires: an older Lathe keeps them (unknown properties are written back), it just
+    // doesn't act on them.
+    if (! songMappings.empty())
+    {
+        Array<var> list;
+        for (auto& m : songMappings)
+            list.add (m.toVar());
+        o->setProperty ("songMappings", list);
+    }
     for (auto& e : extras)
         if (! o->hasProperty (e.name))
             o->setProperty (e.name, e.value);
@@ -2461,6 +2487,16 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
     launchQuantize = LaunchQuantize::bar;
     if (auto q = session::parseQuantize (data.getProperty ("launchQuantize", "1 bar").toString()); q && *q != LaunchQuantize::song)
         launchQuantize = *q;
+
+    songMappings.clear();
+    if (auto* list = data["songMappings"].getArray())
+        for (auto& mv : *list)
+        {
+            SongMapping m;
+            String why;
+            if (SongMapping::fromVar (mv, m, why))   // one this Lathe can't read is left out
+                setSongMapping (m);
+        }
 
     cues.clear();
     clickInMain = data.hasProperty ("clickInMain") ? (bool) data["clickInMain"] : true;

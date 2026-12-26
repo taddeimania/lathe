@@ -845,7 +845,14 @@ namespace
     // input); the second is the pads, buttons and knobs.
     // Launchpad Pro MK3: Novation's DAW mode on its DAW port (the third), so Note, Chord and Custom
     // still play on its MIDI port as an ordinary input. hello enters DAW mode and shows the Session
-    // layout; goodbye leaves DAW mode. From Novation's Programmer's Reference Guide.
+    // layout; goodbye leaves DAW mode. From Novation's Programmer's Reference Guide. hello also sets up
+    // the four DAW fader banks (volumes, pans, sends, devices: 8 faders each, CCs 16-47 on channel
+    // 5); Volume, Pan, Sends and Device show one (mode_messages pick the layout) and the faders'
+    // LEDs show Lathe's levels ("level" lights on channel 5) in their track's colour (channel 6).
+    // Like Live's own Launchpad script: in Sends the > column picks the return, Clear / Duplicate /
+    // Quantise + a pad delete, copy (Shift: double) or quantise its clip (hold_mode "pad"), and
+    // Shift + Track Select selects whatever the row's mode. Fixed Length, Record Quantise and
+    // Capture MIDI have nothing in Lathe and stay dark.
     const char* const kLaunchpadProMk3 = R"LATHEMAP({
  "format": 1,
  "id": "launchpad-pro-mk3",
@@ -861,18 +868,43 @@ namespace
   ]
  },
  "modes": {
-  "buttons": "select"
+  "buttons": "select",
+  "layout": "session",
+  "pad": "launch"
+ },
+ "mode_messages": {
+  "layout": {
+   "session": [
+    "F0 00 20 29 02 0E 00 00 00 00 F7"
+   ],
+   "volume": [
+    "F0 00 20 29 02 0E 00 01 00 00 F7"
+   ],
+   "pan": [
+    "F0 00 20 29 02 0E 00 01 01 00 F7"
+   ],
+   "send": [
+    "F0 00 20 29 02 0E 00 01 02 00 F7"
+   ],
+   "device": [
+    "F0 00 20 29 02 0E 00 01 03 00 F7"
+   ]
+  }
  },
  "hello": [
   "F0 00 20 29 02 0E 10 01 F7",
-  "F0 00 20 29 02 0E 00 00 00 00 F7"
+  "F0 00 20 29 02 0E 00 00 00 00 F7",
+  "F0 00 20 29 02 0E 01 00 00 00 00 10 15 01 00 11 15 02 00 12 15 03 00 13 15 04 00 14 15 05 00 15 15 06 00 16 15 07 00 17 15 F7",
+  "F0 00 20 29 02 0E 01 01 00 00 01 18 09 01 01 19 09 02 01 1A 09 03 01 1B 09 04 01 1C 09 05 01 1D 09 06 01 1E 09 07 01 1F 09 F7",
+  "F0 00 20 29 02 0E 01 02 00 00 00 20 25 01 00 21 25 02 00 22 25 03 00 23 25 04 00 24 25 05 00 25 25 06 00 26 25 07 00 27 25 F7",
+  "F0 00 20 29 02 0E 01 03 00 00 00 28 2D 01 00 29 2D 02 00 2A 2D 03 00 2B 2D 04 00 2C 2D 05 00 2D 2D 06 00 2E 2D 07 00 2F 2D F7"
  ],
  "goodbye": [
   "F0 00 20 29 02 0E 10 00 F7"
  ],
  "controls": [
   {
-   "label": "Pads",
+   "label": "Pads (hold Clear, Duplicate or Quantise and press one to change its clip)",
    "midi": "note",
    "channel": 1,
    "number": 81,
@@ -884,10 +916,17 @@ namespace
    "action": "launch_slot",
    "lights": {
     "style": "launchpad_rgb"
+   },
+   "mode_group": "pad",
+   "by_mode": {
+    "delete": "delete_clip",
+    "duplicate": "duplicate_clip",
+    "double": "double_clip",
+    "quantize": "quantize_clip"
    }
   },
   {
-   "label": "Scene launch (the > column)",
+   "label": "Scene launch (the > column; in Sends, picks the return)",
    "midi": "cc",
    "channel": 1,
    "number": 89,
@@ -899,10 +938,14 @@ namespace
    "action": "launch_scene",
    "lights": {
     "style": "launchpad_rgb"
+   },
+   "mode_group": "layout",
+   "by_mode": {
+    "send": "select_send"
    }
   },
   {
-   "label": "Track Select row",
+   "label": "Track Select row (selects with Shift, whatever the mode)",
    "midi": "cc",
    "channel": 1,
    "number": 101,
@@ -922,7 +965,8 @@ namespace
    },
    "lights": {
     "style": "launchpad_rgb"
-   }
+   },
+   "shift": "select"
   },
   {
    "label": "Record Arm (Undo with Shift)",
@@ -973,13 +1017,65 @@ namespace
    }
   },
   {
-   "label": "Sends (Tap with Shift)",
+   "label": "Volume: the pads become 8 volume faders; again for the clips",
+   "midi": "cc",
+   "channel": 1,
+   "number": 4,
+   "kind": "button",
+   "action": {
+    "do": "set_mode",
+    "group": "layout",
+    "value": "volume"
+   },
+   "lights": {
+    "style": "launchpad_rgb"
+   }
+  },
+  {
+   "label": "Pan: the pads become 8 pan faders; again for the clips",
+   "midi": "cc",
+   "channel": 1,
+   "number": 5,
+   "kind": "button",
+   "action": {
+    "do": "set_mode",
+    "group": "layout",
+    "value": "pan"
+   },
+   "lights": {
+    "style": "launchpad_rgb"
+   }
+  },
+  {
+   "label": "Sends (Tap with Shift): faders set a send; again for the next return",
    "midi": "cc",
    "channel": 1,
    "number": 6,
    "kind": "button",
-   "action": "none",
-   "shift": "tap_tempo"
+   "action": {
+    "do": "set_mode",
+    "group": "layout",
+    "value": "send"
+   },
+   "shift": "tap_tempo",
+   "lights": {
+    "style": "launchpad_rgb"
+   }
+  },
+  {
+   "label": "Device: faders turn the selected track's device's first 8 knobs; again for the next device",
+   "midi": "cc",
+   "channel": 1,
+   "number": 7,
+   "kind": "button",
+   "action": {
+    "do": "set_mode",
+    "group": "layout",
+    "value": "device"
+   },
+   "lights": {
+    "style": "launchpad_rgb"
+   }
   },
   {
    "label": "Stop Clip (Stop All Clips with Shift)",
@@ -1070,6 +1166,57 @@ namespace
    }
   },
   {
+   "label": "Clear: hold and press a pad to delete its clip",
+   "midi": "cc",
+   "channel": 1,
+   "number": 60,
+   "kind": "button",
+   "action": {
+    "do": "hold_mode",
+    "group": "pad",
+    "value": "delete"
+   },
+   "lights": {
+    "style": "launchpad_rgb"
+   }
+  },
+  {
+   "label": "Duplicate: hold and press a pad to copy its clip below (Shift: double it)",
+   "midi": "cc",
+   "channel": 1,
+   "number": 50,
+   "kind": "button",
+   "action": {
+    "do": "hold_mode",
+    "group": "pad",
+    "value": "duplicate"
+   },
+   "shift": {
+    "do": "hold_mode",
+    "group": "pad",
+    "value": "double"
+   },
+   "lights": {
+    "style": "launchpad_rgb"
+   }
+  },
+  {
+   "label": "Quantise: hold and press a pad to quantise its clip",
+   "midi": "cc",
+   "channel": 1,
+   "number": 40,
+   "kind": "button",
+   "action": {
+    "do": "hold_mode",
+    "group": "pad",
+    "value": "quantize"
+   },
+   "shift": "none",
+   "lights": {
+    "style": "launchpad_rgb"
+   }
+  },
+  {
    "label": "Play",
    "midi": "cc",
    "channel": 1,
@@ -1101,6 +1248,518 @@ namespace
    "number": 90,
    "kind": "button",
    "action": "shift"
+  },
+  {
+   "label": "Volume fader 1",
+   "midi": "cc",
+   "channel": 5,
+   "number": 16,
+   "kind": "fader",
+   "action": {
+    "do": "volume",
+    "track": 1
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Volume fader 2",
+   "midi": "cc",
+   "channel": 5,
+   "number": 17,
+   "kind": "fader",
+   "action": {
+    "do": "volume",
+    "track": 2
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Volume fader 3",
+   "midi": "cc",
+   "channel": 5,
+   "number": 18,
+   "kind": "fader",
+   "action": {
+    "do": "volume",
+    "track": 3
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Volume fader 4",
+   "midi": "cc",
+   "channel": 5,
+   "number": 19,
+   "kind": "fader",
+   "action": {
+    "do": "volume",
+    "track": 4
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Volume fader 5",
+   "midi": "cc",
+   "channel": 5,
+   "number": 20,
+   "kind": "fader",
+   "action": {
+    "do": "volume",
+    "track": 5
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Volume fader 6",
+   "midi": "cc",
+   "channel": 5,
+   "number": 21,
+   "kind": "fader",
+   "action": {
+    "do": "volume",
+    "track": 6
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Volume fader 7",
+   "midi": "cc",
+   "channel": 5,
+   "number": 22,
+   "kind": "fader",
+   "action": {
+    "do": "volume",
+    "track": 7
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Volume fader 8",
+   "midi": "cc",
+   "channel": 5,
+   "number": 23,
+   "kind": "fader",
+   "action": {
+    "do": "volume",
+    "track": 8
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Pan fader 1",
+   "midi": "cc",
+   "channel": 5,
+   "number": 24,
+   "kind": "fader",
+   "action": {
+    "do": "pan",
+    "track": 1
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Pan fader 2",
+   "midi": "cc",
+   "channel": 5,
+   "number": 25,
+   "kind": "fader",
+   "action": {
+    "do": "pan",
+    "track": 2
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Pan fader 3",
+   "midi": "cc",
+   "channel": 5,
+   "number": 26,
+   "kind": "fader",
+   "action": {
+    "do": "pan",
+    "track": 3
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Pan fader 4",
+   "midi": "cc",
+   "channel": 5,
+   "number": 27,
+   "kind": "fader",
+   "action": {
+    "do": "pan",
+    "track": 4
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Pan fader 5",
+   "midi": "cc",
+   "channel": 5,
+   "number": 28,
+   "kind": "fader",
+   "action": {
+    "do": "pan",
+    "track": 5
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Pan fader 6",
+   "midi": "cc",
+   "channel": 5,
+   "number": 29,
+   "kind": "fader",
+   "action": {
+    "do": "pan",
+    "track": 6
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Pan fader 7",
+   "midi": "cc",
+   "channel": 5,
+   "number": 30,
+   "kind": "fader",
+   "action": {
+    "do": "pan",
+    "track": 7
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Pan fader 8",
+   "midi": "cc",
+   "channel": 5,
+   "number": 31,
+   "kind": "fader",
+   "action": {
+    "do": "pan",
+    "track": 8
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Send fader 1",
+   "midi": "cc",
+   "channel": 5,
+   "number": 32,
+   "kind": "fader",
+   "action": {
+    "do": "send",
+    "track": 1
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Send fader 2",
+   "midi": "cc",
+   "channel": 5,
+   "number": 33,
+   "kind": "fader",
+   "action": {
+    "do": "send",
+    "track": 2
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Send fader 3",
+   "midi": "cc",
+   "channel": 5,
+   "number": 34,
+   "kind": "fader",
+   "action": {
+    "do": "send",
+    "track": 3
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Send fader 4",
+   "midi": "cc",
+   "channel": 5,
+   "number": 35,
+   "kind": "fader",
+   "action": {
+    "do": "send",
+    "track": 4
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Send fader 5",
+   "midi": "cc",
+   "channel": 5,
+   "number": 36,
+   "kind": "fader",
+   "action": {
+    "do": "send",
+    "track": 5
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Send fader 6",
+   "midi": "cc",
+   "channel": 5,
+   "number": 37,
+   "kind": "fader",
+   "action": {
+    "do": "send",
+    "track": 6
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Send fader 7",
+   "midi": "cc",
+   "channel": 5,
+   "number": 38,
+   "kind": "fader",
+   "action": {
+    "do": "send",
+    "track": 7
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Send fader 8",
+   "midi": "cc",
+   "channel": 5,
+   "number": 39,
+   "kind": "fader",
+   "action": {
+    "do": "send",
+    "track": 8
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Device fader 1",
+   "midi": "cc",
+   "channel": 5,
+   "number": 40,
+   "kind": "fader",
+   "action": {
+    "do": "device_knob",
+    "knob": 1
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Device fader 2",
+   "midi": "cc",
+   "channel": 5,
+   "number": 41,
+   "kind": "fader",
+   "action": {
+    "do": "device_knob",
+    "knob": 2
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Device fader 3",
+   "midi": "cc",
+   "channel": 5,
+   "number": 42,
+   "kind": "fader",
+   "action": {
+    "do": "device_knob",
+    "knob": 3
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Device fader 4",
+   "midi": "cc",
+   "channel": 5,
+   "number": 43,
+   "kind": "fader",
+   "action": {
+    "do": "device_knob",
+    "knob": 4
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Device fader 5",
+   "midi": "cc",
+   "channel": 5,
+   "number": 44,
+   "kind": "fader",
+   "action": {
+    "do": "device_knob",
+    "knob": 5
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Device fader 6",
+   "midi": "cc",
+   "channel": 5,
+   "number": 45,
+   "kind": "fader",
+   "action": {
+    "do": "device_knob",
+    "knob": 6
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Device fader 7",
+   "midi": "cc",
+   "channel": 5,
+   "number": 46,
+   "kind": "fader",
+   "action": {
+    "do": "device_knob",
+    "knob": 7
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
+  },
+  {
+   "label": "Device fader 8",
+   "midi": "cc",
+   "channel": 5,
+   "number": 47,
+   "kind": "fader",
+   "action": {
+    "do": "device_knob",
+    "knob": 8
+   },
+   "lights": {
+    "style": "level",
+    "channel": 5,
+    "colour_channel": 6
+   }
   }
  ]
 })LATHEMAP";
@@ -1904,6 +2563,7 @@ const std::vector<Map>& builtinMaps()
             Map m;
             const auto r = parseMap (String (text), m);
             jassert (r.wasOk());   // the tests read both
+            m.builtin = true;
             if (r.wasOk())
                 out.push_back (std::move (m));
         }

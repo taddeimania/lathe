@@ -188,6 +188,9 @@ target_sources(Lathe PRIVATE
     Source/Control/ControlMap.cpp
     Source/Control/ControlSurfaces.cpp
     Source/Control/BuiltinMaps.cpp
+    Source/Control/UserMaps.cpp
+    Source/Control/Learn.cpp
+    Source/Model/SongMappings.cpp
     Source/Model/Keys.cpp
     Source/Model/Chords.cpp
     Source/Model/NoteEdit.cpp
@@ -220,6 +223,7 @@ target_sources(Lathe PRIVATE
     Source/UI/TransportBar.cpp
     Source/UI/Arrangement.cpp
     Source/UI/LaunchView.cpp
+    Source/UI/ControllerMaps.cpp
     Source/UI/ClipTempoPitch.cpp
     Source/UI/AutomationLane.cpp
     Source/UI/Mixer.cpp
@@ -247,6 +251,7 @@ target_sources(Lathe PRIVATE
     Source/Assistant/AssistantServer.cpp
     Source/Assistant/AssistantTools.cpp
     Source/Assistant/SessionTool.cpp
+    Source/Assistant/ControllerTool.cpp
     Source/Assistant/Notation.cpp
     Source/Assistant/MixAnalysis.cpp
     Source/Compare/Compare.cpp
@@ -421,6 +426,7 @@ if(LATHE_BUILD_TESTS)
         Source/Assistant/AssistantServer.cpp
         Source/Assistant/AssistantTools.cpp
         Source/Assistant/SessionTool.cpp
+        Source/Assistant/ControllerTool.cpp
     Source/Assistant/Notation.cpp
         Source/Assistant/AssistantService.cpp
         Source/Assistant/MixAnalysis.cpp
@@ -432,6 +438,9 @@ if(LATHE_BUILD_TESTS)
         Source/Control/ControlMap.cpp
         Source/Control/ControlSurfaces.cpp
         Source/Control/BuiltinMaps.cpp
+        Source/Control/UserMaps.cpp
+        Source/Control/Learn.cpp
+        Source/Model/SongMappings.cpp
         Source/Model/Keys.cpp
         Source/Model/Chords.cpp
         Source/Model/NoteEdit.cpp
@@ -468,6 +477,7 @@ if(LATHE_BUILD_TESTS)
         Source/UI/Widgets.cpp
         Source/UI/GlobalKeys.cpp
         Source/UI/Dialogs.cpp
+        Source/UI/ControllerMaps.cpp   # Settings > Control surfaces
         Source/UI/CloudLinks.cpp
         Source/UI/UndoHistory.cpp
         Source/UI/PlayAlong.cpp

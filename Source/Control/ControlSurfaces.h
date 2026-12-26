@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ControlMap.h"
+#include "Learn.h"
+#include "UserMaps.h"
 #include "../Engine/Engine.h"
 
 namespace lathe::control
@@ -46,14 +48,55 @@ public:
     /** Opens a surface's light output by port name. Default: a MIDI output. */
     std::function<std::unique_ptr<SurfaceOutput> (const String& portName)> openOutput;
 
-    /** Matches the plugged-in ports against the maps (at startup and when devices come or go). */
+    /** Your own maps (Documents/Lathe/Controllers). Null: only the built-in ones. Call refresh() after. */
+    void setUserMaps (UserMaps*);
+    UserMaps* getUserMaps() const noexcept   { return userMaps; }
+
+    /** Matches the plugged-in ports against the maps (at startup and when devices come or go):
+        each port uses the map picked for it in Settings, or else a built-in map that matches it,
+        or else one of yours that matches it, or none. */
     void refresh (const StringArray& inputPorts, const StringArray& outputPorts);
     /** The same with the engine's inputs and the system's outputs. */
     void refresh();
 
+    // --- controllers and their maps (Settings > Control surfaces)
+    /** Every MIDI input port plugged in: each one is a controller that can have a map. */
+    StringArray controllerPorts() const   { return lastInputs; }
+    /** The map a port uses now (its id), or empty for none. */
+    String mapIdForPort (const String& port) const;
+    /** Picks a port's map (empty: none). Saved per computer. Message thread. */
+    void assignMap (const String& port, const String& mapId);
+    /** A map by id: built in or yours. */
+    std::shared_ptr<const Map> findMap (const String& id) const;
+    /** Every map a port can use: the built-in ones, then yours. */
+    std::vector<std::shared_ptr<const Map>> allMaps() const;
+    /** Saves a map of yours and puts it to work on the ports using it. Refused for a built-in map. */
+    Result updateUserMap (const Map&);
+    /** Starts a map of your own for a port, empty or a copy of another map (a built-in one, say),
+        and picks it for the port. Gives its id. */
+    Result newUserMap (const String& port, const String& copyOfMapId, const String& name, String& idOut);
+    /** Deletes a map of yours (ports using it go back to none). */
+    Result removeUserMap (const String& id);
+
+    // --- learn (docs/controllers.md): click Map, click something in Lathe, move a control
+    /** Starts learning on a port: into its map if it's one of yours, into a copy of a built-in one
+        ("APC mini mk2 (mine)"), or into a new map. While learning, the port reaches no track. */
+    Result beginLearn (const String& port);
+    /** What was clicked: the next control moved on the controller is mapped to it. */
+    void setLearnTarget (const LearnTarget&);
+    void endLearn();
+    bool isLearning() const noexcept               { return learning.device >= 0; }
+    int learningDevice() const noexcept            { return learning.device; }
+    const std::optional<LearnTarget>& getLearnTarget() const noexcept   { return learning.target; }
+    /** What learn did ("Note 36 now launches..."), for the app's banner. */
+    std::function<void (const String&)> onLearned;
+    /** Asks before a control that's already mapped is replaced: shows the question and calls back
+        with the answer. Unset: nothing is replaced. */
+    std::function<void (const String& question, std::function<void (bool replace)>)> askReplace;
+
     struct Device
     {
-        const Map* map = nullptr;
+        std::shared_ptr<const Map> map;
         String inputPort, outputPort;   // outputPort empty: no lights
         bool enabled = true;
         int trackOffset = 0, rowOffset = 0;   // the session box's top left (0-based)
@@ -64,7 +107,7 @@ public:
         std::unique_ptr<SurfaceOutput> out;
         std::map<std::pair<int, int>, int> sent;   // lights: (status byte, number) -> value sent last
         struct Pickup { int controllerValue = -1; String target; bool picked = false; float sentValue = -1.0f; };
-        std::map<int, Pickup> pickups;         // by control index (faders and knobs aren't grids)
+        std::map<int, Pickup> pickups;         // by control index (faders and knobs aren't grids); song mappings: -1 - index
         std::vector<double> taps;              // tap tempo: when (ms)
     };
     int numDevices() const noexcept                 { return (int) devices.size(); }
@@ -100,8 +143,14 @@ public:
     /** "Tracks 1-8 (Keys to Pads), scenes 1-8" for the assistant and Settings. */
     String describeBox (int device) const;
 
+    /** The open song's mappings changed (learned, set by the assistant, undone, another song): their
+        controls stop reaching tracks now. The timer also notices within 30 ms. */
+    void songMappingsChanged()   { applyClaims(); }
+    /** A song mapping's controller is connected (and has a map): the device, or -1. */
+    int deviceForMapping (const SongMapping&) const;
+
 private:
-    void timerCallback() override        { updateLights(); }
+    void timerCallback() override;
     void handleAsyncUpdate() override    { processPending(); }
 
     struct Resolved { const Control* control = nullptr; int index = -1, column = 0, row = 0; };
@@ -111,6 +160,19 @@ private:
     int rowFor (const Device&, const ActionSpec&, int row) const;
     void press (Device&, const ActionSpec&, const Resolved&);
     void move (Device&, const ActionSpec&, const Resolved&, int value);
+    /** A level a fader or knob sets: a key (for pickup), how to read it and how to set it (0..1). */
+    struct Level { String key; std::function<float()> get; std::function<void (float)> set; };
+    std::optional<Level> levelFor (Device&, const ActionSpec&, int column);
+    std::optional<Level> levelFor (const SongMapping&);
+    void setLevel (Device&, int pickupKey, Control::Kind, const Level&, int value, bool pickUp);
+    bool applySongMapping (Device&, const MidiMessage&);
+    void learnFrom (int device, const MidiMessage&);
+    void learnInto (const String& mapId, Heard, LearnTarget, bool replace);
+    void sendModeMessages (Device&, const String& group);
+    /** Clear, Duplicate, Shift + Duplicate, Quantise + a pad: changes the slot's clip, one undo step. */
+    bool editSlot (Device&, Action, Track&, int row);
+    void loadAssignments();
+    void saveAssignments();
     LightState lightState (const Device&, const ActionSpec&, int column, int row) const;
     void prepareLaunch();
     void clampBox (Device&);
@@ -123,6 +185,20 @@ private:
     Edit& edit;
     Engine& engine;
     PropertiesFile* settings;
+    UserMaps* userMaps = nullptr;
+    std::map<String, String> assignments;   // port -> map id, or "none"; from Settings
+    std::vector<SongMapping> appliedMappings;   // the song's, as last told to the engine
+    struct Learning
+    {
+        int device = -1;
+        String mapId;
+        std::optional<LearnTarget> target;
+        int lastControl = -1;                  // the control learned last, for grid fill
+        std::optional<Heard> lastHeard;        // ...the message it was learned from,
+        std::vector<int> values;               // and the values heard from it since (an endless knob?)
+        bool songMapping = false;              // it was a song mapping
+        bool toldToClick = false;
+    } learning;
     std::vector<std::unique_ptr<Device>> devices;
     StringArray lastInputs, lastOutputs;
 
@@ -135,6 +211,7 @@ private:
     SpinLock portsLock;                // guards `ports` (message thread writes, MIDI thread reads)
     StringArray ports;                 // input port per device index
 
+    JUCE_DECLARE_WEAK_REFERENCEABLE (ControlSurfaces)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControlSurfaces)
 };
 } // namespace lathe::control

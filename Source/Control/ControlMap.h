@@ -24,12 +24,18 @@ enum class Action
     play, stop, record, loop, metronome, tapTempo, undo, redo,
     // the Launch view
     launchSlot, launchScene, stopTrack, stopAll, backToArrangement, moveBox,
+    // a slot's clip (as Clear, Duplicate and Quantise + a pad do on a Launchpad)
+    deleteClip, duplicateClip, doubleClip, quantizeClip,
     // tracks
     volume, pan, send, mute, solo, arm, select,
     // the selected track's chosen device: knob 1 to 8
     deviceKnob,
+    // which return Send mode works on
+    selectSend,
     // the map's own: Shift (held), and picking what a group of controls does (modes)
     shift, setMode,
+    // a mode while the button is held (back when it's let go): Clear, Duplicate, Quantise
+    holdMode,
 };
 
 /** "launch_slot", "volume"...: the permanent name. */
@@ -57,10 +63,11 @@ struct ActionSpec
     Action action = Action::none;
     TrackTarget track;          // launchSlot, stopTrack, volume, pan, send, mute, solo, arm, select
     int row = 0;                // launchSlot, launchScene: 1-based row in the box; 0 = the control's own row
-    int send = 0;               // send: 1-based return; 0 = the one the surface has picked (Send mode)
+    int send = 0;               // send: 1-based return; 0 = the one the surface has picked (Send mode).
+                                // selectSend: the return to pick (in a grid, where its pads start)
     int knob = 1;               // deviceKnob: 1 to 8
     int columns = 0, rows = 0;  // moveBox: how far
-    String group, value;        // setMode: the mode group and the value it picks
+    String group, value;        // setMode, holdMode: the mode group and the value it picks
 
     bool isNone() const noexcept   { return action == Action::none; }
     bool operator== (const ActionSpec&) const;
@@ -78,16 +85,21 @@ struct Lights
         brightness, pulse or blink on the MIDI channel (ControlSurfaces.cpp).
         "launchpad_rgb": a Novation Launchpad (Pro MK3, DAW mode) RGB pad or button: the same
         palette, with static, flashing or pulsing on the channel.
-        For other controls (scene buttons, modes) "on" is white on an APC, green on a Launchpad. */
-    enum class Style { none, values, apcRgb, launchpadRgb };
+        For other controls (scene buttons, modes) "on" is white on an APC, green on a Launchpad.
+        "level": a fader or knob shows where its level is (0-127, on `channel`), for controllers
+        whose faders are LEDs (the Launchpad Pro MK3's DAW faders); such a fader doesn't pick up. */
+    enum class Style { none, values, apcRgb, launchpadRgb, level };
     Style style = Style::none;
     std::map<LightState, int> values;
     int channel = 0;            // 1-16; 0 = the control's own channel
+    /** "level" only: also send the track's colour (palette index) on this channel, 0 = don't
+        (the Launchpad Pro MK3's DAW faders take their colour on channel 6). */
+    int colourChannel = 0;
 
     /** The value for a state, falling back: armed -> off, clip -> on, playing -> on,
         queued -> blink -> on, recording -> on, on -> 127. off -> 0. */
     int lightValue (LightState) const;
-    bool operator== (const Lights& o) const noexcept   { return style == o.style && values == o.values && channel == o.channel; }
+    bool operator== (const Lights& o) const noexcept   { return style == o.style && values == o.values && channel == o.channel && colourChannel == o.colourChannel; }
 };
 
 /** One physical control, or (with columns and rows) a grid of them. */
@@ -113,6 +125,9 @@ struct Control
     Lights lights;
 
     bool isGrid() const noexcept   { return columns > 1 || rows > 1; }
+    int numberAt (int column, int row) const noexcept   { return number + column * columnStep + row * rowStep; }
+    /** Does this control (or a pad of its grid) send this message? Sets column and row. */
+    bool sends (Message, int channel, int number, int& column, int& row) const noexcept;
 };
 
 /** A whole map. */
@@ -128,6 +143,11 @@ struct Map
     std::vector<Control> controls;
     /** Sent when the surface starts and stops (SysEx or anything else), as bytes. */
     std::vector<MemoryBlock> hello, goodbye;
+    /** Sent when a mode group changes to a value ("mode_messages": {"layout": {"volume": [...]}}),
+        for controllers that switch their own layout (the Launchpad Pro MK3's faders). */
+    std::map<String, std::map<String, std::vector<MemoryBlock>>> modeMessages;
+    /** Shipped inside Lathe (not saved, not editable: Map makes a copy of your own). */
+    bool builtin = false;
     /** Not this Lathe's: kept so a map saves back as it was read. */
     NamedValueSet extras;
 
@@ -138,15 +158,37 @@ struct Map
     bool matchesOutput (const String& portName) const;
 };
 
+/** Does the action work on a track (launch_slot, volume, mute...)? On a row (launch_slot, launch_scene)? */
+bool usesTrack (Action) noexcept;
+bool usesRow (Action) noexcept;
+/** For people: "Launches the clip at track 3, row 2 of the session box". `grid`: the action of a
+    grid, where a track or row is where the grid starts. */
+String describeSpec (const ActionSpec&, bool grid = false);
+/** For people: "note 36, channel 1", "notes 56-63 ... (8 x 8 pads)", "CC 48, channel 1". */
+String describeMessage (const Control&);
+/** For people: "button", "fader", "knob", "endless knob". */
+String describeKind (Control::Kind);
+/** Its name in a map file ("button"...). */
+const char* kindName (Control::Kind) noexcept;
+std::optional<Control::Kind> parseKind (const String&);
+
 /** Does a port name match a pattern? Case doesn't matter; * matches anything (also nothing). */
 bool portMatches (const String& pattern, const String& portName);
 
 /** Reads a map. Refuses (with a reason, and nothing half-read) a map that isn't one, one from a
-    newer Lathe, unknown actions, numbers out of range and two controls on the same message. */
+    newer Lathe, unknown actions, numbers out of range and two controls on the same message. A map
+    may have no controls yet (one just started in Settings). Maps are only ever read as data. */
 Result parseMap (const var& json, Map& out);
 Result parseMap (const String& jsonText, Map& out);
 /** Writes it back: parseMap (toVar (m)) gives the same map. */
 var toVar (const Map&);
 var toVar (const ActionSpec&);
 Result parseActionSpec (const var&, ActionSpec& out, String& why);
+/** One control as a map file writes it, and back (checked as parseMap checks it, against the map's
+    modes; `why` says what's wrong). */
+var toVar (const Control&);
+bool parseControl (const var&, const Map&, Control& out, String& why);
+/** Is the control's grid inside MIDI's 0-127, and is none of its messages another control's
+    (`except`: that one's index, -1 for none)? False with why. */
+bool fitsInMap (const Control&, const Map&, int except, String& why);
 } // namespace lathe::control

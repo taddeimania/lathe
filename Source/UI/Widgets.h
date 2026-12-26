@@ -53,6 +53,10 @@ struct AppContext
     NotesController* notes = nullptr;    // notes on the open song (set once the cloud is up)
     Compare* compare = nullptr;          // the Compare window's versions (set by MainComponent)
     control::ControlSurfaces* surfaces = nullptr;   // the APCs, the Launchpad and other control surfaces (set by MainComponent)
+    /** Learn (docs/controllers.md): starts mapping a controller (by its port) over the main window,
+        and opens a map's list of controls. Set by MainComponent. */
+    std::function<void (const String& port)> startLearning;
+    std::function<void (const String& mapId)> showControllerMap;
 
     /** Which mix the mixer's faders, pans and mutes edit: -1 = the main mix, else a cue mix id. */
     int mixLayer = -1;

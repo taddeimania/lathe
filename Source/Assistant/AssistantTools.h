@@ -137,6 +137,11 @@ private:
     /** The connected control surfaces: map, on or off, ports and the session box. */
     var surfacesSummary() const;
     var surfacesAction (const var& args, String& status);
+    /** Controller maps and song mappings (ControllerTool.cpp, docs/controllers.md). */
+    var controllerMap (const var& args, String& status);
+    var songMappingsAction (const var& args, String& status);
+    /** The open song's song mappings, for controller_map and describe_session. */
+    var songMappingsSummary() const;
 
     /** The installed plug-in a name means: exact name first, then a unique partial match.
         Sets `error` (naming the candidates when it's ambiguous) and returns nothing otherwise. */

@@ -874,6 +874,52 @@ var toolDefinitions()
                                    { "launch", prop ("string", "launch: slot (track and scene; the default with a track), scene (the default without), stop (a track), stop_all or back_to_arrangement") } },
                                  {}),
                          false));
+        tools.add (tool ("controller_map", "Controller maps and song mappings",
+                         "MIDI controllers in Lathe (docs/controllers.md), as Settings > Control surfaces does them. Each MIDI input port is a "
+                         "controller that can use a map: a built-in one (APC mini mk2, APC Key 25 mk2, Launchpad Pro MK3), one of the "
+                         "person's own (files in Documents/Lathe/Controllers, kept on this computer, not in songs) or none. A map lists "
+                         "controls: the MIDI message each sends (note or CC, channel, number; a grid of pads is one control with columns, "
+                         "rows, column_step and row_step), its kind (button, fader, knob, or endless for a knob that sends steps) and the "
+                         "action it runs (list gives every action; tracks and rows go by position in the session box, e.g. {\"do\": "
+                         "\"volume\", \"track\": 3} is whatever track is third in the box, so one map works in every song), with optional "
+                         "lights ({\"off\": 0, \"clip\": 1, \"playing\": 2, \"queued\": 3, \"recording\": 4}: the value sent back "
+                         "for each state). While a map of their own is on, only its controls are kept from tracks. Actions: list "
+                         "(controllers plugged in and their maps, every map, files that couldn't be read, the actions), get (a map's "
+                         "controls in words and as its file), set_control (map + control as in a map file; index replaces that control; "
+                         "a control already on those messages is refused unless replace is true: ask the person first), clear_control "
+                         "(index, or midi/channel/number), new_map (for a port, empty or copy_of another map, e.g. a built-in one, which "
+                         "can't be changed itself), delete_map, assign (port + map, or \"none\"). song_mappings: a control tied to one "
+                         "exact setting in the open song (a track's volume, pan, mute, solo, arm, send, or a plug-in parameter), saved in "
+                         "the song and winning over the map's action for that control while the song is open: op get, set (controller, "
+                         "midi, channel, number, kind, track, target, return for a send, plugin and param for a parameter) or clear (that "
+                         "control, or all). Song mappings are undo steps; maps aren't (they're not in the song). Learning (move a control "
+                         "to map it) needs hands on the controller, so only the person does it: Settings > Control surfaces > Map.",
+                         schema ({ { "action", prop ("string", "list (default), get, set_control, clear_control, new_map, delete_map, assign or song_mappings") },
+                                   { "map", prop ("string", "The map: its id or name, or a port that uses it. Default: the one controller with a map") },
+                                   { "port", prop ("string", "new_map, assign: the controller's MIDI input port (list shows them)") },
+                                   { "name", prop ("string", "new_map: the map's name") },
+                                   { "copy_of", prop ("string", "new_map: a map to copy (a built-in one, say)") },
+                                   { "control", object ({ { "type", "object" }, { "description",
+                                       "set_control: a control as in a map file, e.g. {\"label\": \"Knob 1\", \"midi\": \"cc\", \"channel\": 1, "
+                                       "\"number\": 21, \"kind\": \"knob\", \"action\": {\"do\": \"pan\", \"track\": 1}} or a grid of pads "
+                                       "{\"midi\": \"note\", \"number\": 36, \"columns\": 4, \"rows\": 4, \"column_step\": 1, \"row_step\": -4, "
+                                       "\"action\": \"launch_slot\", \"lights\": {\"off\": 0, \"clip\": 1, \"playing\": 2, \"queued\": 3, \"recording\": 4}}" } }) },
+                                   { "index", prop ("integer", "set_control: replace this control (1-based, as get numbers them). clear_control: the control to clear") },
+                                   { "replace", prop ("boolean", "set_control: replace controls already on those messages (ask the person first)") },
+                                   { "op", prop ("string", "song_mappings: get (default), set or clear") },
+                                   { "controller", prop ("string", "song_mappings: the controller (its map's id or name, or its port). Default: the only one with a map") },
+                                   { "midi", prop ("string", "song_mappings, clear_control: cc (default) or note") },
+                                   { "channel", prop ("integer", "song_mappings, clear_control: 1-16 (default 1)") },
+                                   { "number", prop ("integer", "song_mappings, clear_control: the note or CC number, 0-127") },
+                                   { "kind", prop ("string", "song_mappings set: button, fader, knob (default for a CC) or endless") },
+                                   { "track", prop ("string", "song_mappings set: the track (name or id; master for the master)") },
+                                   { "target", prop ("string", "song_mappings set: volume, pan, mute, solo, arm, send or param") },
+                                   { "return", prop ("string", "song_mappings set with target send: the return track") },
+                                   { "plugin", prop ("string", "song_mappings set with target param: the plug-in on the track (default: its only one)") },
+                                   { "param", prop ("string", "song_mappings set with target param: the parameter's name (get_plugin_params lists them)") },
+                                   { "all", prop ("boolean", "song_mappings clear: every song mapping") } },
+                                 {}),
+                         false));
     }
 
     tools.add (tool ("measure_performance", "Measure CPU use",

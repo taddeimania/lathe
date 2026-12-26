@@ -13,6 +13,7 @@
 #include "TransportBar.h"
 #include "UpdateNotice.h"
 #include "GettingStartedCard.h"
+#include "../Control/UserMaps.h"
 
 namespace lathe
 {
@@ -163,8 +164,10 @@ private:
     void showAssistantBar();
     std::unique_ptr<NotesController> notes;
     std::unique_ptr<Compare> compare;                  // View > Compare's versions
+    std::unique_ptr<control::UserMaps> userMaps;          // your own controller maps (Documents/Lathe/Controllers)
     std::unique_ptr<control::ControlSurfaces> surfaces;   // APC mini mk2, APC Key 25 mk2, Launchpad Pro MK3 (docs/controllers.md)
     std::shared_ptr<assistant::Service> aiAssistant;   // AI assistant (MCP) connection
+    std::unique_ptr<LearnOverlay> learnOverlay;        // over everything while a controller is being mapped
     std::unique_ptr<Divider> divider;
     Label statusLeft, statusRight;
     TooltipWindow tooltips { this, 600 };

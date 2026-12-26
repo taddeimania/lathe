@@ -444,6 +444,32 @@ LaunchView::Hit LaunchView::hitTestAt (Point<int> p) const
     return h;
 }
 
+std::optional<control::LearnTarget> LaunchView::learnTargetAt (Point<int> p, Rectangle<int>& area)
+{
+    using control::Action;
+    const auto h = hitTestAt (p);
+    switch (h.zone)
+    {
+        case Hit::launch: case Hit::slot:
+            area = cellBounds (h.track, h.row);
+            return learn::slotTarget (ctx, h.track, h.row);
+        case Hit::sceneLaunch: case Hit::scene:
+            area = Rectangle<int> (gridArea().getRight() + 6, rowY (h.row), kScenes - 8, kRow);
+            return learn::sceneTarget (ctx, h.row);
+        case Hit::stop: case Hit::arm: case Hit::solo: case Hit::mute:
+        {
+            area = footerButton (h.track, h.zone);
+            const auto a = h.zone == Hit::stop ? Action::stopTrack : h.zone == Hit::arm ? Action::arm : h.zone == Hit::solo ? Action::solo : Action::mute;
+            return learn::trackTarget (ctx, *ctx.edit.tracks[(size_t) h.track], a);
+        }
+        case Hit::stopAll:
+            area = Rectangle<int> (gridArea().getRight() + 6, getHeight() - kScroll - kFooter, kScenes - 8, kFooter - 8);
+            return learn::simple (Action::stopAll, "stop every clip");
+        default:
+            return std::nullopt;
+    }
+}
+
 //==============================================================================
 void LaunchView::paintCell (Graphics& g, int track, int row, const Engine::SessionStatus& st)
 {

@@ -147,6 +147,11 @@ bool SessionWatch::changesSong (const String& tool, const var& args)
         const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
         return action != "get" && action != "launch";
     }
+    if (tool == "controller_map")   // only song mappings are in the song; maps are kept on the computer
+    {
+        const auto op = args.getProperty ("op", "get").toString().trim().toLowerCase();
+        return args.getProperty ("action", {}).toString().trim().equalsIgnoreCase ("song_mappings") && (op == "set" || op == "clear");
+    }
     return tool == "edit_session" || tool == "write_notes" || tool == "set_plugin_params" || tool == "import_midi" || tool == "convert_to_midi"
         || tool == "drum_sampler" || tool == "keys_sampler" || tool == "drum_pattern" || tool == "clip_tempo_pitch";
 }

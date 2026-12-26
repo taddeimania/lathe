@@ -659,7 +659,7 @@ var Tools::surfacesSummary() const
         set (o, "surface", d.map->name);
         set (o, "id", d.map->id);
         set (o, "on", d.enabled);
-        set (o, "map", d.map->name + " (built in)");
+        set (o, "map", d.map->name + (d.map->builtin ? " (built in)" : " (yours)"));
         set (o, "port", d.inputPort);
         set (o, "lights", d.outputPort.isNotEmpty() ? d.outputPort : String ("no output port found, so no lights"));
         if (d.enabled)

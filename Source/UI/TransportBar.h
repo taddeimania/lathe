@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Widgets.h"
+#include "ControllerMaps.h"
 
 namespace lathe
 {
@@ -51,7 +52,8 @@ private:
 enum class MainView { arrange, session, mixer };
 
 class TransportBar : public Component,
-                     public DragAndDropTarget
+                     public DragAndDropTarget,
+                     public LearnSource
 {
 public:
     explicit TransportBar (AppContext&);
@@ -61,6 +63,21 @@ public:
     void record();
     void resized() override;
     void paint (Graphics&) override;
+    /** Learn mode: Play, Stop, Record, Loop, the metronome, Back to Arrangement. */
+    std::optional<control::LearnTarget> learnTargetAt (Point<int> p, Rectangle<int>& area) override
+    {
+        using control::Action;
+        for (auto [c, a, label] : { std::tuple<Component*, Action, const char*> { &playButton, Action::play, "play" }, { &stopButton, Action::stop, "stop" },
+                                    { &recordButton, Action::record, "record" }, { &loopButton, Action::loop, "turn the loop on or off" },
+                                    { &clickButton, Action::metronome, "turn the metronome on or off" },
+                                    { &backToArrangement, Action::backToArrangement, "go back to the arrangement" } })
+            if (c->isVisible() && c->getBounds().contains (p))
+            {
+                area = c->getBounds();
+                return learn::simple (a, label);
+            }
+        return std::nullopt;
+    }
 
     std::function<void (MainView)> onViewChange;
     std::function<void()> onOpenSettings;
