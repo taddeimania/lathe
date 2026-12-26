@@ -3,6 +3,28 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.28.0
+
+- **Make your own controller map.** Any MIDI controller can play Lathe now. In **Settings > Control surfaces**,
+  press **Map** beside it, click something in Lathe (a slot, a scene button, a mixer fader, Play...), then move
+  a control. Repeat, and press Done.
+- **Every controller in Settings.** Each one plugged in is listed, with a menu: a built-in map, one of yours,
+  or none.
+- **Grids in two presses.** Map the first pad and the last, and Lathe fills in the pads between them.
+- **The map's list.** See every control and what it does, change it from a menu, set its lights (a value for
+  off, has a clip, playing, queued and recording), or delete it. Lathe asks before replacing a mapped control.
+- **Song mappings.** Map a control to one exact thing in one song, such as a synth's cutoff on the Bass track.
+  It's saved in the song, wins over the map while the song is open, travels with Lathe Cloud and can be undone.
+- **Map files.** Your maps live in Documents/Lathe/Controllers, with Import and Export to share them. Broken
+  files, and files from a newer Lathe, are refused with a reason.
+- **Your keys still play.** With a map of your own, only its mapped controls are kept from tracks; the rest
+  still plays notes.
+- **The Launchpad Pro MK3 feels like it does in Live.** Volume, Pan, Sends and Device turn the pads into 8
+  faders in the tracks' colours, and in Sends the > buttons pick the return. Hold Clear, Duplicate or Quantise and
+  press a pad to delete, copy or quantise its clip (Shift + Duplicate doubles it). Shift + Track Select selects.
+- **The assistant** can list, read and change maps and the song's mappings (`controller_map`). Learning stays
+  yours.
+
 ## New in 0.27.1
 
 - **Inputs in the Launch view.** The new **I/O** button shows a row under each column with the track's input,
