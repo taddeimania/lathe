@@ -2972,6 +2972,12 @@ std::vector<File> Edit::audioFilesUsed() const
 
 void Edit::relinkAudioFiles (const std::map<String, File>& moved)
 {
+    if (moved.empty())
+        return;
+    const bool hadHistory = committed != nullptr;
+    if (hadHistory)
+        commitUndoStep();   // an edit still settling is a step of its own; the move isn't one
+
     auto relink = [&moved] (Clip& c)
     {
         if (c.kind == ClipKind::audio)
@@ -2988,6 +2994,47 @@ void Edit::relinkAudioFiles (const std::map<String, File>& moved)
             if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
                 u->relinkAudioFiles (moved);
     }
+
+    // The history: clips and samplers' settings as they were at each step.
+    auto relinked = [&] (const std::shared_ptr<const EditSnapshot>& snapshot) -> std::shared_ptr<const EditSnapshot>
+    {
+        auto s = std::make_shared<EditSnapshot> (*snapshot);
+        auto fix = [&] (TrackState& t)
+        {
+            for (auto& c : t.clips)
+                relink (c);
+            for (auto& [uid, c] : t.slots)
+                relink (c);
+            for (auto& settings : t.settings)
+            {
+                if (settings.isEmpty())
+                    continue;
+                auto state = settings;
+                auto files = takeStateFiles (state);
+                bool any = false;
+                for (auto& f : files)
+                    if (auto it = moved.find (f.path); it != moved.end())
+                    {
+                        f.path = it->second.getFullPathName();
+                        any = true;
+                    }
+                if (any)
+                {
+                    putStateFiles (state, files);
+                    settings = state;
+                }
+            }
+        };
+        for (auto& t : s->tracks) fix (t);
+        for (auto& t : s->buses)  fix (t);
+        fix (s->master);
+        return s;
+    };
+    for (auto* stack : { &undoStack, &redoStack })
+        for (auto& s : *stack)
+            s = relinked (s);
+    if (hadHistory)
+        committed = capture();
 }
 
 } // namespace lathe

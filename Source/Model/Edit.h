@@ -779,7 +779,8 @@ public:
     /** Every audio file the song uses, once per use: arrangement clips, launch clips and the
         samples plug-ins play (Model/PluginFiles.h). Save As copies these. */
     std::vector<File> audioFilesUsed() const;
-    /** The song's audio moved (Save As copied it): full path before -> where it is now. */
+    /** The song's audio moved (Save As copied it): full path before -> where it is now. Undo and
+        redo steps follow it too, so going back doesn't point the song at its old files. */
     void relinkAudioFiles (const std::map<String, File>& moved);
     /** After editing lanes: an undo step (once it settles), and the engine plays the new lanes
         without a full rebuild. */

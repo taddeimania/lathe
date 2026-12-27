@@ -2835,6 +2835,8 @@ void drumSamplerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props,
         check (samples.size() == 5 && samples[0]["pad"].toString() == "1" && samples[0]["file"].toString() == "Audio/Kick.wav"
                    && ! json.contains (songDir.getFullPathName()) && ! json.contains (sdir.getFullPathName()),
                "the project keeps the pads' samples relative to its folder (no full paths)");
+        check (e.toVar (true)["tracks"][0]["plugins"][0]["samples"][0]["file"].toString() == d.fileOn (0).getFullPathName(),
+               "a template keeps full paths to them: a song made from it has no folder yet");
         d.setControl (4, "choke", 3.0f);
         auto factory = [&eng] (const PluginDescription& desc, const MemoryBlock& state, bool separate)
         {
@@ -2887,6 +2889,28 @@ void drumSamplerTests (PluginHost& host, AudioPool& pool, PropertiesFile& props,
             const auto files = takeStateFiles (st);
             check (s2.fileOn (0) == copy && s2.sampleOn (0) != nullptr && files.size() == 1 && File (files[0].path) == copy,
                    "and plays (and saves) the copies after Save As");
+
+            // Its undo steps follow the copies too.
+            Edit u;
+            auto ut = u.addTrack (TrackKind::midi, "Drums");
+            auto dev = std::make_unique<DrumSampler>();
+            auto* pads = dev.get();
+            ut->plugins.push_back (makeTestSlot (std::move (dev), "Drum Sampler"));
+            pads->loadPad (0, d.fileOn (0));
+            pads->edited ("Load a sample");
+            u.clearUndo();
+            pads->loadPad (1, d.fileOn (0));
+            pads->edited ("Load a sample");
+            u.changed();
+            u.commitUndoStep();
+            const int depth = u.getUndoDepth();
+            u.relinkAudioFiles ({ { d.fileOn (0).getFullPathName(), copy } });
+            u.commitUndoStep();
+            check (depth == 1 && u.getUndoDepth() == 1, "Save As isn't an undo step for a Drum Sampler");
+            u.undo();
+            check (pads->fileOn (0) == copy && pads->fileOn (1) == File() && pads->sampleOn (0) != nullptr, "undo after Save As keeps its pads on the copies");
+            u.redo();
+            check (pads->fileOn (0) == copy && pads->fileOn (1) == copy, "and so does redo");
         }
 
         // Lathe Cloud: the samples go in the push with the clips' audio.
@@ -4554,6 +4578,16 @@ void sessionTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, con
         e.setSlotClip (*t, 2, audioClip (slotFile, 4.0));
         auto keys = e.addTrack (TrackKind::midi, "Keys");
         e.setSlotClip (*keys, 0, midiClip (4.0, {}));
+        e.commitUndoStep();
+        t->clips[0].start = 20.0;                      // an undo step...
+        e.slotClip (*t, 2)->name = "Renamed";
+        e.changed();
+        e.commitUndoStep();
+        t->clips[0].start = 24.0;                      // ...one to redo...
+        e.changed();
+        e.commitUndoStep();
+        e.undo();
+        const int depth = e.getUndoDepth();
         check (e.audioFilesUsed() == std::vector<File> { arrFile, slotFile }, "the audio a song uses includes its launch clips' files (and no MIDI clips)");
 
         // A template has no folder of its own, so a song made from it finds the audio by its full path.
@@ -4576,6 +4610,15 @@ void sessionTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, con
         e.workDir = newDir;
         check (t->clips[0].file == newDir.getChildFile ("Audio/arrangement.wav") && e.slotClip (*t, 2)->file == newDir.getChildFile ("Audio/launch only.wav"),
                "after Save As, arrangement and launch clips use the copies");
+        e.commitUndoStep();
+        check (e.getUndoDepth() == depth && e.canRedo(), "Save As isn't an undo step, and redo is still there");
+        const std::vector<File> copies { newDir.getChildFile ("Audio/arrangement.wav"), newDir.getChildFile ("Audio/launch only.wav") };
+        e.undo();
+        check (t->clips[0].start == 16.0 && e.slotClip (*t, 2)->name != "Renamed" && e.audioFilesUsed() == copies,
+               "undo after Save As keeps arrangement and launch clips on the copies");
+        e.redo();
+        e.redo();
+        check (t->clips[0].start == 24.0 && e.audioFilesUsed() == copies, "and so does redo");
         const auto saved = e.toVar (false);
         check (saved["tracks"][0]["slots"][0]["clip"]["file"].toString() == "Audio/launch only.wav", "and the launch clip's path is saved relative to the new folder");
 
