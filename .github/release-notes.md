@@ -3,6 +3,23 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.30.0
+
+- **The tempo can change over the song.** The new Tempo lane sits under the bar numbers (View > Tempo Lane). Click
+  where the tempo should change: the song plays at the new tempo from there on. Right-click between two points and
+  choose Straight or Curve for a gradual change. There's one lane for the whole song.
+- **Everything follows it:** MIDI, the metronome, recording, automation, tempo-tied LFOs, plug-ins, exports and the
+  Launch view. Audio that follows the song's tempo is stretched along the changes. Other audio is never stretched:
+  it plays as recorded and covers more or fewer bars.
+- **The tempo box shows the tempo at the playhead,** and changing it changes the part of the song you're in.
+- **MIDI files have the changes too.** Export MIDI File writes them, and Import Folder as New Project takes them from
+  the folder's MIDI file.
+- **The assistant** can write tempo changes and take them away (`set_tempo_changes`, `clear_tempo_changes`).
+- **Changing the tempo while the song plays** keeps the playhead on its bar. It used to jump to another.
+- **Fixed: the metronome could skip a click** when a beat landed right at the edge of an audio block.
+- **Songs with tempo changes need 0.30.0.** Older versions refuse to open them. Other songs open in the versions
+  they did.
+
 ## New in 0.29.2
 
 - **Fixed: undo did nothing with a device's window in front.** Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z now undo and redo from
