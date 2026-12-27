@@ -3,6 +3,11 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.29.1
+
+- **Fixed: undo after Save As went back to the old project's audio.** Undo and redo now keep clips and sampler
+  samples on the new project's copies.
+
 ## New in 0.29.0
 
 - **Select a range of bars.** Drag across empty lane space, or across a clip below its title bar, to select bars
