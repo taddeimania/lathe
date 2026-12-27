@@ -68,7 +68,8 @@ public:
     void menuItemSelected (int itemId, int topLevelMenuIndex) override;
 
     bool keyPressed (const KeyPress&) override;
-    /** Cmd/Ctrl+S, Shift+S, O, N and Shift+E pressed in another of Lathe's windows (a plug-in's). */
+    /** Cmd/Ctrl+S, Shift+S, O, N and Shift+E pressed in another of Lathe's windows (a plug-in's);
+        undo and redo too in the window of one of Lathe's own devices. */
     bool fileShortcutFromAnotherWindow (const KeyPress&);
     void resized() override;
     void paint (Graphics&) override;

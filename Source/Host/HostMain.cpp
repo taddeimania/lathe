@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #if ! JUCE_WINDOWS
  #include <unistd.h>
  #include <fcntl.h>
@@ -184,8 +185,7 @@ public:
     void handleConnectionLost() override
     {
         hostLog ("Lathe went away");
-        stopAudio();
-        MessageManager::getInstance()->stopDispatchLoop();
+        quit();
     }
 
 private:
@@ -197,6 +197,7 @@ private:
     std::unique_ptr<EditorWindow> window;
     double rate = 48000.0;
     int block = 512;
+    bool quitting = false;   // message thread
     std::atomic<bool> fromLathe { false };   // a setting Lathe is changing: don't echo it back
     int lastLatency = 0;
 
@@ -246,6 +247,17 @@ private:
         return list;
     }
 
+    /** Ends the message loop, once. Lathe says "quit" and then closes the connection, so both
+        paths usually come here. On the Mac a second stopDispatchLoop() throws (AppKit allows one
+        set of periodic events at a time), which ended this process with a crash report. */
+    void quit()
+    {
+        if (std::exchange (quitting, true))
+            return;
+        stopAudio();
+        MessageManager::getInstance()->stopDispatchLoop();
+    }
+
     void handle (const var& msg)
     {
         const auto type = msg["type"].toString();
@@ -253,8 +265,7 @@ private:
         if (type == "quit")
         {
             reply (msg, {});
-            stopAudio();
-            MessageManager::getInstance()->stopDispatchLoop();
+            quit();
             return;
         }
         if (plugin == nullptr)

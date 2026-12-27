@@ -2397,8 +2397,22 @@ bool MainComponent::fileShortcutFromAnotherWindow (const KeyPress& k)
     else if (ch == 'o' && ! shift) item = menu::open;
     else if (ch == 'n' && ! shift) item = menu::newProject;
     else if (ch == 'e' && shift)   item = menu::exportAudio;
+    else if ((ch == 'z' || (ch == 'y' && ! shift)) && latheDeviceWindowInFront())
+    {
+        // Lathe's own devices have no undo of their own: it's the song's. A name or value being
+        // typed keeps the key. Later, not now: undo can take away the device whose window this is.
+        if (dynamic_cast<TextInputTarget*> (Component::getCurrentlyFocusedComponent()) != nullptr)
+            return false;
+        const int undoItem = ch == 'y' || shift ? menu::redo : menu::undo;
+        MessageManager::callAsync ([safe = SafePointer<MainComponent> (this), undoItem]
+        {
+            if (safe != nullptr)
+                safe->menuItemSelected (undoItem, 0);
+        });
+        return true;
+    }
     if (item == 0)
-        return false;   // Cmd+Z, Cmd+C and the rest stay with the plug-in
+        return false;   // Cmd+C and the rest stay with the window, and Cmd+Z with other makers' plug-ins
     menuItemSelected (item, 0);
     return true;
 }

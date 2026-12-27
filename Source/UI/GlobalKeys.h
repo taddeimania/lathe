@@ -36,8 +36,9 @@ bool spaceIsForPlayback();
 // window keeps the keys it's given, so with EZdrummer or an amp sim in front, Cmd+S used to go
 // to the plug-in and nothing saved. The same hook as Space (Mac, Windows) hands these to Lathe
 // first, when the key is pressed in one of Lathe's own windows (not the Save panel or another
-// app's); plug-in windows pass them on elsewhere. Everything else (Cmd+Z, Cmd+C...) stays with
-// the plug-in, which may have its own undo and copy.
+// app's); plug-in windows pass them on elsewhere. Undo and redo
+// go to Lathe from its own devices' windows only: another maker's plug-in may have its own undo.
+// Everything else (Cmd+C...) stays with the window.
 //==============================================================================
 
 /** What to do with a shortcut from one of Lathe's windows: true if it was used. nullptr removes it. */

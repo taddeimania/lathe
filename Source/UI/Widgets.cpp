@@ -468,10 +468,26 @@ public:
         });
     }
 
+    /** One of Lathe's own devices, not another maker's plug-in. */
+    bool isLatheDevice() const
+    {
+        auto s = slot.lock();
+        return s != nullptr && devices::isBuiltIn (s->description);
+    }
+
 private:
     std::weak_ptr<PluginSlot> slot;
 };
 } // namespace
+
+bool latheDeviceWindowInFront()
+{
+    for (int i = TopLevelWindow::getNumTopLevelWindows(); --i >= 0;)
+        if (auto* w = dynamic_cast<PluginWindow*> (TopLevelWindow::getTopLevelWindow (i)))
+            if (auto* peer = w->getPeer(); peer != nullptr && peer->isFocused())
+                return w->isLatheDevice();
+    return false;
+}
 
 void openPluginEditor (AppContext& ctx, const std::shared_ptr<PluginSlot>& slot, const String& trackName)
 {

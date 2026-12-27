@@ -25,7 +25,7 @@ Under the versions, each one is measured: loudness, true peak, crest, width, cor
 
 ## Undo and redo
 
-**Cmd/Ctrl+Z** undoes, **Cmd/Ctrl+Shift+Z** redoes. Undo covers clips and notes, tracks, returns, groups, plug-ins, routing, sends, names, tempo, key changes, automation lanes, Launch view clips, scenes and launch settings, and fader, pan, send level and channel EQ moves. Plug-in knobs aren't undone, except a [Drum Sampler](devices.md#drum-sampler)'s and a [Keys Sampler](devices.md#keys-sampler)'s: their samples, kits, presets and knobs are. Everything the AI assistant changes in one go is a single step.
+**Cmd/Ctrl+Z** undoes, **Cmd/Ctrl+Shift+Z** redoes. They work from the windows of Lathe's own devices too. In another maker's plug-in window the keys go to the plug-in, which may have its own undo. Undo covers clips and notes, tracks, returns, groups, plug-ins, routing, sends, names, tempo, key changes, automation lanes, Launch view clips, scenes and launch settings, and fader, pan, send level and channel EQ moves. Plug-in knobs aren't undone, except a [Drum Sampler](devices.md#drum-sampler)'s and a [Keys Sampler](devices.md#keys-sampler)'s: their samples, kits, presets and knobs are. Everything the AI assistant changes in one go is a single step.
 
 ## Undo History
 

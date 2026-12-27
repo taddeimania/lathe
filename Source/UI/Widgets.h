@@ -302,6 +302,9 @@ String describeInput (const Track&, const Edit* = nullptr);
 //==============================================================================
 // Plug-in actions shared by the mixer and the device chain.
 void openPluginEditor (AppContext&, const std::shared_ptr<PluginSlot>&, const String& trackName);
+/** True while the window with the keyboard is one of Lathe's own devices' (the Drum Sampler, the EQ...),
+    not another maker's plug-in, which may have its own undo. */
+bool latheDeviceWindowInFront();
 /** Loads a plug-in into a track's chain at `index` (-1 = end) and opens its window. */
 std::shared_ptr<PluginSlot> insertPlugin (AppContext&, std::shared_ptr<Track>, const PluginDescription&, int index);
 /** Adds a plug-in where it makes sense: effects go on the selected track; instruments
