@@ -3,6 +3,13 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.29.2
+
+- **Fixed: undo did nothing with a device's window in front.** Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z now undo and redo from
+  the Drum Sampler, the Keys Sampler and Lathe's other devices. Other makers' plug-ins still get the keys themselves.
+- **Fixed: on the Mac, a plug-in set to Run Separately could leave a crash report when it closed.** Its helper was
+  told to quit twice.
+
 ## New in 0.29.1
 
 - **Fixed: undo after Save As went back to the old project's audio.** Undo and redo now keep clips and sampler
