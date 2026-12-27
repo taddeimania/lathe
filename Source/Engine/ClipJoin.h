@@ -12,7 +12,8 @@ namespace lathe
     Audio clips: what you hear is rendered into a new WAV in the project's Audio folder
     (clip gain, tempo and pitch changes, and the engine's short edge fades included), so the
     new clip plays back exactly as the pieces did. If any piece followed the song's tempo, the
-    new clip does too (its tempo is the song's).
+    new clip does too (its tempo is the song's), unless the tempo changes under it
+    (JoinPlan::stopsFollowing): a clip has one tempo.
 
     The originals are removed. Call Edit::beginClipEdit() first so it can be undone.
     Returns the new clip's id in newClipId. Needs at least two clips of the same kind.
@@ -29,12 +30,22 @@ struct JoinPlan
     std::vector<Clip> parts;   // timeline order, then track order (later ones sit on top)
     ClipKind kind = ClipKind::audio;
     double start = 0.0, end = 0.0;   // beats
-    double sampleRate = 48000.0, samplesPerBeat = 24000.0, tempo = 120.0;
+    double sampleRate = 48000.0;
+    TempoMap tempo;                  // the song's, at sampleRate
     File audioDir;
     String problem;   // set when they can't be joined
 
     bool isAudio() const noexcept   { return kind == ClipKind::audio; }
-    double seconds() const noexcept { return (end - start) * samplesPerBeat / sampleRate; }
+    double seconds() const noexcept { return tempo.secondsBetween (start, end); }
+    /** A piece followed the song's tempo, and the tempo changes under them: the joined clip has
+        the changes in it but can't follow the song any more, since a clip has one tempo. */
+    bool stopsFollowing() const noexcept
+    {
+        bool any = false;
+        for (auto& c : parts)
+            any = any || c.isWarped();
+        return any && ! tempo.isSteady (start, end);
+    }
 };
 
 /** Message thread. Makes the project's Audio folder for an audio join. */

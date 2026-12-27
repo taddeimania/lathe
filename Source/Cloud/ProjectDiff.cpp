@@ -1,4 +1,5 @@
 #include "ProjectDiff.h"
+#include "../Model/Edit.h"
 #include "../Model/ChannelEq.h"
 
 namespace lathe::cloud
@@ -504,6 +505,15 @@ StringArray describeChanges (const var& before, const var& after)
     // --- song settings
     if (! near ((double) before["tempo"], (double) after["tempo"]))
         lines.add ("Tempo " + String ((double) before["tempo"], 1) + " -> " + String ((double) after["tempo"], 1) + " BPM");
+    if (const auto a = automation::tempoLaneFromVar (before["tempoLane"]), b = automation::tempoLaneFromVar (after["tempoLane"]);
+        a.points != b.points || (b.hasContent() && a.on != b.on))
+    {
+        double beatsPerBar = 4.0;
+        for (auto* v : { &before, &after })
+            if (const auto& sig = arrayOf ((*v)["timeSignature"]); sig.size() >= 2 && (int) sig[1] > 0)
+                beatsPerBar = (int) sig[0] * 4.0 / (int) sig[1];
+        lines.add (describeTempoStep (a, b, beatsPerBar));
+    }
     if (! same (before["timeSignature"], after["timeSignature"]))
     {
         const auto& sig = arrayOf (after["timeSignature"]);

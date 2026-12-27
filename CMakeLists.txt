@@ -198,6 +198,7 @@ target_sources(Lathe PRIVATE
     Source/Model/GettingStarted.cpp
     Source/Model/DrumGrid.cpp
     Source/Model/Automation.cpp
+    Source/Model/TempoMap.cpp
     Source/Model/MidiImport.cpp
     Source/Model/MidiExport.cpp
     Source/Model/AudioToMidi.cpp
@@ -209,6 +210,7 @@ target_sources(Lathe PRIVATE
     Source/Cloud/Merge.cpp
     Source/Cloud/Revisions.cpp
     Source/Engine/AudioPool.cpp
+    Source/Engine/LiveStretch.cpp
     Source/Engine/Stretch.cpp
     Source/Engine/PluginHost.cpp
     Source/Engine/Engine.cpp
@@ -227,6 +229,7 @@ target_sources(Lathe PRIVATE
     Source/UI/ControllerMaps.cpp
     Source/UI/ClipTempoPitch.cpp
     Source/UI/AutomationLane.cpp
+    Source/UI/TempoLane.cpp
     Source/UI/Mixer.cpp
     Source/UI/DeviceChain.cpp
     Source/UI/EqEditor.cpp
@@ -451,6 +454,7 @@ if(LATHE_BUILD_TESTS)
         Source/Model/GettingStarted.cpp
         Source/Model/DrumGrid.cpp
         Source/Model/Automation.cpp
+        Source/Model/TempoMap.cpp
         Source/Model/MidiImport.cpp
         Source/Model/MidiExport.cpp
         Source/Model/AudioToMidi.cpp
@@ -462,6 +466,7 @@ if(LATHE_BUILD_TESTS)
         Source/Cloud/Merge.cpp
         Source/Cloud/Revisions.cpp
         Source/Engine/AudioPool.cpp
+        Source/Engine/LiveStretch.cpp
         Source/Engine/Stretch.cpp
         Source/Engine/PluginHost.cpp
         ${LATHE_DEVICE_SOURCES}

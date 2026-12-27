@@ -96,8 +96,7 @@ JoinPlan planJoin (Edit& edit, const Track& track, const std::vector<int>& clipI
     }
 
     plan.sampleRate = edit.sampleRate;
-    plan.samplesPerBeat = edit.samplesPerBeat (edit.sampleRate);
-    plan.tempo = edit.tempo;
+    plan.tempo = edit.tempoMap (edit.sampleRate);
     if (plan.isAudio())
     {
         edit.ensureWorkDir();
@@ -114,8 +113,8 @@ Result renderJoin (const JoinPlan& plan, AudioFormatManager& formats, File& wav,
     if (! plan.isAudio())
         return Result::ok();
 
-    const double spb = plan.samplesPerBeat;
-    const auto total = (int64) std::llround ((plan.end - plan.start) * spb);
+    const auto& tempo = plan.tempo;
+    const auto total = tempo.wholeSamplesBetween (plan.start, plan.end);
     if (total <= 0)
         return Result::fail ("The clips have no length.");
     if (total > (int64) std::numeric_limits<int>::max())
@@ -129,14 +128,13 @@ Result renderJoin (const JoinPlan& plan, AudioFormatManager& formats, File& wav,
     {
         File file = c.file;
         int64 offset = c.sourceOffset;
-        if (c.needsStretch (plan.tempo))
+        if (const auto r = stretch::renderFor (c, tempo); r.needed())
         {
             String error;
-            const double ratio = c.stretchRatio (plan.tempo);
-            file = stretch::ensureRendered (c.file, ratio, c.pitchShift(), formats, error);
+            file = stretch::ensureRendered (r, formats, error);
             if (file == File())
                 return Result::fail (error);
-            offset = (int64) std::llround ((double) c.sourceOffset * ratio);
+            offset = r.offset;
         }
         readers.emplace_back (formats.createReaderFor (file));
         offsets.push_back (offset);
@@ -151,7 +149,7 @@ Result renderJoin (const JoinPlan& plan, AudioFormatManager& formats, File& wav,
     // Reading is about two thirds of the time, writing the rest.
     int64 toRead = 0;
     for (auto& c : plan.parts)
-        toRead += jmax ((int64) 1, (int64) std::llround (c.length * spb));
+        toRead += jmax ((int64) 1, tempo.isConstant() ? (int64) std::llround (c.length * tempo.startSamplesPerBeat()) : tempo.wholeSamplesBetween (c.start, c.end()));
     int64 read = 0;
     auto reading = [&] (int64 done) { return ! progress || progress (0.65 * (double) (read + done) / (double) toRead); };
 
@@ -159,8 +157,8 @@ Result renderJoin (const JoinPlan& plan, AudioFormatManager& formats, File& wav,
     {
         auto& c = plan.parts[k];
         auto& reader = *readers[k];
-        const auto from = (int64) std::llround ((c.start - plan.start) * spb);
-        const auto clipLen = (int64) std::llround (c.length * spb);
+        const auto from = tempo.wholeSamplesBetween (plan.start, c.start);
+        const auto clipLen = tempo.isConstant() ? (int64) std::llround (c.length * tempo.startSamplesPerBeat()) : tempo.wholeSamplesBetween (c.start, c.end());
         const int64 offset = offsets[k];
         auto n = jmin (clipLen, (int64) reader.lengthInSamples - offset, total - from);
         if (n > 0 && from >= 0)
@@ -235,11 +233,11 @@ Result applyJoin (Edit& edit, Track& track, const JoinPlan& plan, const File& wa
         joined.start = plan.start;
         joined.length = plan.end - plan.start;
         // The tempo and pitch changes are in the audio now. If a piece followed the song's
-        // tempo, the joined clip does too, from the song's tempo as it is.
+        // tempo, the joined clip does too, from the song's tempo as it is there.
         for (auto& c : plan.parts)
-            if (c.isWarped())
+            if (c.isWarped() && ! plan.stopsFollowing())
             {
-                joined.sourceBpm = plan.tempo;
+                joined.sourceBpm = plan.tempo.bpmAt (plan.start);
                 joined.warp = true;
             }
         // A key all the pieces share (after their shifts) carries over.

@@ -7601,6 +7601,1445 @@ void rangeTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const
     }
 }
 
+/** The tempo lane (0.30.0): the song's tempo over time, and everything that follows it. */
+void tempoTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    std::cout << "Tempo changes" << std::endl;
+    const auto noPlugins = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+    const double sr = 48000.0;
+    const auto tdir = dir.getChildFile ("tempo");
+    tdir.createDirectory();
+    auto near = [] (double a, double b, double tol = 1.0e-6) { return std::abs (a - b) <= tol; };
+
+    auto newEdit = [&] (Edit& e, double tempo = 120.0)
+    {
+        e.sampleRate = sr;
+        e.tempo = tempo;
+        e.workDir = tdir;
+        e.ensureScenes();
+    };
+    auto setLane = [] (Edit& e, std::vector<AutoPoint> points)
+    {
+        e.retime ([&] { e.tempoLane.points = std::move (points); });
+    };
+    // 100 to bar 3, a line up to 150 at bar 5, a step to 80 at bar 6, a bend to 200 at bar 7.
+    const std::vector<AutoPoint> everything { { 0.0, 100.0f, AutoShape::step, 0.0f }, { 8.0, 100.0f, AutoShape::linear, 0.0f }, { 16.0, 150.0f, AutoShape::step, 0.0f },
+                                              { 20.0, 80.0f, AutoShape::curve, 0.6f }, { 24.0, 200.0f, AutoShape::step, 0.0f } };
+    auto addLog = [] (Track& t) -> NoteLog*
+    {
+        auto p = std::make_unique<NoteLog>();
+        auto* raw = p.get();
+        auto slot = makeTestSlot (std::move (p), "Log");
+        slot->description.isInstrument = true;
+        t.plugins.push_back (slot);
+        return raw;
+    };
+    auto audioClip = [] (Edit& e, const File& f, double start, double length, int64 offset = 0)
+    {
+        Clip c;
+        c.id = e.newId();
+        c.kind = ClipKind::audio;
+        c.file = f;
+        c.name = f.getFileNameWithoutExtension();
+        c.start = start;
+        c.length = length;
+        c.sourceOffset = offset;
+        return c;
+    };
+
+    // --- the map: there and back, against adding up tiny pieces of time
+    {
+        AutoLane lane = Edit::emptyTempoLane();
+        double worstBack = 0.0, worstSum = 0.0, worstShape = 0.0;
+        bool rising = true;
+        const std::vector<std::vector<AutoPoint>> lanes {
+            everything,
+            { { 0.0, 20.0f, AutoShape::linear, 0.0f }, { 400.0, 400.0f, AutoShape::linear, 0.0f }, { 401.0, 20.0f, AutoShape::step, 0.0f } },
+            { { 5.0, 400.0f, AutoShape::curve, -0.9f }, { 5.5, 20.0f, AutoShape::curve, 0.9f }, { 64.0, 300.0f, AutoShape::linear, 0.0f }, { 64.0625, 60.0f, AutoShape::step, 0.0f } },
+            { { 4.0, 120.0f, AutoShape::linear, 0.0f }, { 4000.0, 120.001f, AutoShape::linear, 0.0f }, { 4001.0, 121.0f, AutoShape::step, 0.0f } } };
+        for (auto& points : lanes)
+        {
+            lane.points = points;
+            const auto map = automation::tempoMap (lane, 120.0, sr);
+            const double end = points.back().beat + 20.0;
+            double sum = 0.0, lastPos = -1.0;
+            const int n = 200000;
+            for (int i = 0; i <= n; ++i)
+            {
+                const double beat = end * i / n, step = end / n;
+                const double pos = map.positionAt (beat);
+                rising = rising && pos > lastPos;
+                lastPos = pos;
+                worstBack = jmax (worstBack, std::abs (map.beatAt (pos) - beat));
+                if (i % 1000 == 0)
+                    worstSum = jmax (worstSum, std::abs (sum - pos) / jmax (sr, pos));
+                sum += step * sr * 60.0 / map.bpmAt (beat + step * 0.5);
+                worstShape = jmax (worstShape, std::abs (map.bpmAt (beat) - (double) lane.valueAt (beat)) / map.bpmAt (beat));
+            }
+            check (map.bpmAt (0.0) == (double) points.front().value || near (map.bpmAt (0.0), points.front().value, 1.0e-4), "before the first point its tempo applies");
+        }
+        check (worstBack < 1.0e-6 && rising, "beats to samples and back, over steps, lines, bends and 20 to 400 BPM (worst " + String (worstBack, 12) + " beats)");
+        check (worstSum < 1.0e-4, "...and the samples are what the tempo adds up to (worst " + String (worstSum * 100.0, 5) + "%)");
+        check (worstShape < 0.01, "bends cut into lines stay on the lane (worst " + String (worstShape * 100.0, 3) + "%)");
+
+        const TempoMap plain (123.7, sr);
+        bool same = true;
+        const double spb = sr * 60.0 / 123.7;
+        for (int i = 0; i < 100000; ++i)
+            same = same && plain.samplesAt (i * 0.37) == (int64) std::llround (i * 0.37 * spb);
+        check (plain.isConstant() && same, "one tempo is the same sum as always");
+        lane.points = { { 7.0, 90.0f, AutoShape::linear, 0.0f } };
+        check (automation::tempoMap (lane, 120.0, sr).isConstant() && automation::tempoMap (lane, 120.0, sr).startBpm() == 90.0, "a lane with one point is one tempo");
+        lane.on = false;
+        check (automation::tempoMap (lane, 120.0, sr).startBpm() == 120.0, "a lane that's off isn't used");
+        lane.on = true;
+        lane.points = everything;
+        const auto map = automation::tempoMap (lane, 120.0, sr);
+        check (near (map.bpmAt (12.0), 125.0) && near (map.bpmAt (20.0), 80.0) && near (map.bpmAt (19.9999), 150.0) && near (map.bpmAt (500.0), 200.0),
+               "a line is halfway at its middle, a step changes on its beat, and the last point holds");
+        check (map.isSteady (0.0, 8.0) && ! map.isSteady (7.0, 9.0) && map.isSteady (16.0, 20.0) && ! map.isSteady (16.0, 20.5), "it knows where the tempo is steady");
+        const auto part = map.part (10.0, 22.0);
+        check (near (part.positionAt (12.0), map.samplesBetween (10.0, 22.0), 0.01) && near (part.bpmAt (0.0), map.bpmAt (10.0)), "a part of it runs the same");
+    }
+
+    // --- setting tempos, and what undo calls them
+    {
+        Edit e;
+        newEdit (e);
+        e.commitUndoStep();
+        e.setTempoAt (40.0, 130.0);
+        check (e.tempo == 130.0 && ! e.hasTempoLane(), "with no tempo changes, the tempo box sets the song's tempo");
+        setLane (e, { { 8.0, 100.0f, AutoShape::step, 0.0f }, { 32.0, 120.0f, AutoShape::linear, 0.0f }, { 48.0, 160.0f, AutoShape::step, 0.0f } });
+        e.changed();
+        e.commitUndoStep();
+        e.setTempoAt (40.0, 128.0);
+        check (e.tempoLane.points[1].value == 128.0f && e.tempoLane.points[0].value == 100.0f && e.tempoLane.points[2].value == 160.0f && e.tempo == 130.0,
+               "typing a tempo changes the section it's in: on a gradual change, the point it starts from");
+        e.changed();
+        e.commitUndoStep();
+        check (e.getDoneSteps().back().label.contains ("128") && e.getDoneSteps().back().label.contains ("bar 9"), "undo says so: " + e.getDoneSteps().back().label);
+        e.setTempoAt (2.0, 90.0);
+        check (e.tempoLane.points[0].value == 90.0f, "before the first change, it's the first one");
+        const auto s = e.tempoSectionAt (10.0), s2 = e.tempoSectionAt (40.0), s3 = e.tempoSectionAt (48.0);
+        check (s.from == 0.0 && s.to == 32.0 && s2.from == 32.0 && s2.to == 48.0 && s3.from == 48.0 && s3.to < 0.0,
+               "a section runs from its point to the next (the first from the start, the last to the end)");
+        e.undo();
+        e.undo();
+        check (e.tempoLane.points[1].value == 120.0f, "undo puts the lane back");
+        Clip own;
+        own.kind = ClipKind::audio;
+        own.length = 60.0;
+        const auto track = e.addTrack (TrackKind::audio);
+        track->clips.push_back (own);
+        e.commitUndoStep();
+        e.setTempoAt (40.0, 90.0);
+        e.changed();
+        e.commitUndoStep();
+        check (track->clips[0].length != 60.0 && ! e.getDoneSteps().back().label.contains ("clips"),
+               "audio covering other bars isn't called a clip edit: " + e.getDoneSteps().back().label);
+        e.undo();
+        e.retime ([&] { e.tempoLane.on = false; });
+        e.setTempoAt (40.0, 140.0);
+        check (e.tempo == 140.0 && e.tempoLane.points[1].value == 120.0f, "with the lane off it's the song's single tempo again");
+    }
+
+    // --- a lane with one tempo plays and exports what the plain tempo does
+    const auto noise = tdir.getChildFile ("noise.wav");
+    std::vector<float> noiseL ((size_t) (sr * 30)), noiseR ((size_t) (sr * 30));
+    {
+        Random rnd (5);
+        for (size_t i = 0; i < noiseL.size(); ++i)
+            noiseL[i] = rnd.nextFloat() * 0.5f - 0.25f, noiseR[i] = rnd.nextFloat() * 0.5f - 0.25f;
+        writeSampleWav (noise, noiseL, &noiseR);
+    }
+    auto makeSong = [&] (Edit& e)
+    {
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        addLog (*keys);
+        Clip m;
+        m.id = e.newId();
+        m.kind = ClipKind::midi;
+        m.start = 1.0;
+        m.length = 27.0;
+        for (int i = 0; i < 100; ++i)
+            m.notes.push_back ({ 40 + i % 40, i * 0.26, 0.21, 0.8f });
+        keys->clips.push_back (m);
+        auto vox = e.addTrack (TrackKind::audio, "Vox");
+        vox->input.channel = -1;
+        vox->clips.push_back (audioClip (e, noise, 3.3, 14.0, 777));
+        AutoLane vol;
+        vol.target = AutoTarget::volume();
+        vol.points = { { 2.0, -20.0f, AutoShape::linear, 0.0f }, { 18.0, 0.0f, AutoShape::curve, 0.5f }, { 26.0, -30.0f, AutoShape::step, 0.0f } };
+        vox->automation.push_back (vol);
+        AutoLane pan;
+        pan.target = AutoTarget::pan();
+        pan.points = { { 0.0, 0.0f, AutoShape::linear, 0.0f } };
+        LfoRegion a, b;
+        a.start = 1.0; a.end = 13.0; a.rate = "1/8t"; a.shape = LfoShape::triangle;
+        b.start = 14.0; b.end = 25.0; b.synced = false; b.hz = 3.3f; b.shape = LfoShape::sine;
+        pan.lfos = { a, b };
+        keys->automation.push_back (pan);
+        return keys;
+    };
+    {
+        Edit plain, lane;
+        newEdit (plain, 123.7);
+        newEdit (lane, 123.7);
+        makeSong (plain);
+        makeSong (lane);
+        lane.tempoLane.points = { { 4.0, 123.7f, AutoShape::step, 0.0f }, { 12.0, 123.7f, AutoShape::linear, 0.0f }, { 20.0, 123.7f, AutoShape::linear, 0.0f } };
+        for (auto* e : { &plain, &lane })
+        {
+            e->loopEnabled = true;
+            e->loopStart = 4.0;
+            e->loopEnd = 9.5;
+        }
+        const auto a = renderLive (host, pool, props, plain, 256, 48000 * 9), b = renderLive (host, pool, props, lane, 256, 48000 * 9);
+        check (sameSamples (a.l, b.l) && sameSamples (a.r, b.r), "a lane at one tempo plays the same samples as the plain tempo (with a loop)");
+        const auto x = renderMix (host, pool, props, plain, 512, 0.7, 24.0), y = renderMix (host, pool, props, lane, 512, 0.7, 24.0);
+        check (x.l.size() == y.l.size() && sameSamples (x.l, y.l) && sameSamples (x.r, y.r), "...and exports them");
+    }
+
+    // --- notes, clips and clicks land on their samples at any block size, on any number of threads
+    {
+        std::vector<float> firstL;
+        std::vector<NoteLog::Event> firstEvents;
+        std::vector<int64> firstClicks;
+        String wrong;
+        for (auto [block, threads] : { std::pair (64, 1), std::pair (512, 1), std::pair (2048, 1), std::pair (997, 1), std::pair (512, 4) })
+        {
+            Edit e;
+            newEdit (e);
+            auto keys = makeSong (e);
+            setLane (e, everything);
+            const auto map = e.tempoMap (sr);
+            auto* log = dynamic_cast<NoteLog*> (keys->plugins[0]->instance.get());
+            const int total = (int) map.samplesAt (32.0);
+            const auto out = renderLive (host, pool, props, e, block, total, threads);
+            // The notes: on the sample their beat says.
+            const auto ons = log->list (true);
+            const auto& clip = keys->clips[0];
+            size_t k = 0;
+            for (auto& n : clip.notes)
+                if (k < ons.size() && ons[k++].first != map.samplesAt (clip.start + n.start) && wrong.isEmpty())
+                    wrong = "note " + String ((int) k) + " at " + String (ons[k - 1].first) + ", want " + String (map.samplesAt (clip.start + n.start));
+            if (k != clip.notes.size() || ons.size() != clip.notes.size())
+                wrong = String ((int) ons.size()) + " notes";
+            // The clicks: what the metronome adds.
+            Edit silent;
+            newEdit (silent);
+            silent.addTrack (TrackKind::audio, "A");
+            setLane (silent, everything);
+            const auto clicks = renderLive (host, pool, props, silent, block, total, threads, [] (Engine& eng, int64) { eng.metronomeOn = true; });
+            std::vector<int64> found;
+            for (int beat = 0; beat < 32; ++beat)
+            {
+                const int64 want = map.samplesAt (beat);
+                int64 first = -1;
+                for (int64 i = jmax ((int64) 0, want - 200); i < want + 200 && i < total && first < 0; ++i)
+                    if (std::abs (clicks.l[(size_t) i]) > 1.0e-7f)
+                        first = i;
+                found.push_back (first - want);
+            }
+            for (auto d : found)
+                if (d < 0 || d > 1)   // the click starts from zero: its first sample can be silent
+                    wrong = "a click " + String (d) + " samples off";
+            if (firstL.empty())
+                firstL = out.l, firstEvents = log->events, firstClicks = found;
+            else
+            {
+                if (! sameSamples (out.l, firstL))
+                    wrong = "different samples at " + String (block) + " on " + String (threads);
+                if (found != firstClicks)
+                    wrong = "different clicks at " + String (block);
+            }
+        }
+        check (wrong.isEmpty(), "notes, clips and clicks land on the same samples at 64, 512, 997 and 2048, and on 4 threads " + wrong);
+    }
+
+    // --- automation follows the beats under a changing tempo
+    {
+        Edit e;
+        newEdit (e);
+        auto t = e.addTrack (TrackKind::audio, "DC");
+        t->input.channel = -1;
+        t->plugins.push_back (makeTestSlot (std::make_unique<DcPlugin>(), "DC"));
+        AutoLane vol;
+        vol.target = AutoTarget::volume();
+        vol.points = { { 2.0, -20.0f, AutoShape::linear, 0.0f }, { 18.0, 0.0f, AutoShape::curve, 0.5f }, { 26.0, -30.0f, AutoShape::linear, 0.0f }, { 28.0, -3.0f, AutoShape::linear, 0.0f } };
+        t->automation.push_back (vol);
+        setLane (e, everything);
+        const auto map = e.tempoMap (sr);
+        const auto out = renderLive (host, pool, props, e, 512, (int) map.samplesAt (30.0));
+        const auto compiled = AutoCurve::compile (vol, map, 0.0, 4.0);
+        float worstDb = 0.0f;
+        for (int64 n = 2000; n < (int64) out.l.size() - 2000; n += 37)
+        {
+            const float want = vol.valueAt (map.beatAt ((double) n));
+            const float got = Decibels::gainToDecibels (out.l[(size_t) n]) - Decibels::gainToDecibels (out.l[100]) + vol.valueAt (0.0);
+            worstDb = jmax (worstDb, std::abs (got - want));
+        }
+        check (worstDb < 0.15f, "a volume line stays on its beats through a gradual change (worst " + String (worstDb, 3) + " dB)");
+
+        // LFOs: the tempo-tied one goes round once a beat wherever it is; the free one 2 times a second.
+        AutoLane pan;
+        pan.target = AutoTarget::pan();
+        pan.points = { { 0.0, 0.0f, AutoShape::linear, 0.0f } };
+        LfoRegion a;
+        a.start = 0.0; a.end = 30.0; a.rate = "1/4"; a.shape = LfoShape::sine; a.depth = 1.0f;
+        auto h = a;
+        h.synced = false;
+        h.hz = 2.0f;
+        double offBeat = 0.0, offClock = 0.0;
+        for (double beat = 0.0; beat < 29.0; beat += 0.37)
+        {
+            offBeat = jmax (offBeat, std::abs (automation::lfoCyclesAt (a, beat, 4.0, map) - beat));
+            offClock = jmax (offClock, std::abs (automation::lfoCyclesAt (h, beat, 4.0, map) - 2.0 * map.secondsAt (beat)));
+        }
+        check (offBeat < 1.0e-9 && offClock < 1.0e-6, "an LFO tied to the tempo goes by the beat, one in Hz by the clock");
+        for (auto& r : { a, h })
+        {
+            auto lane = pan;
+            lane.lfos = { r };
+            const auto curve = AutoCurve::compile (lane, map, 0.0, 4.0);
+            float worst = 0.0f;
+            for (double beat = 0.1; beat < 29.0; beat += 0.013)
+                worst = jmax (worst, std::abs (curve.valueAt (map.positionAt (beat)) - lane.playedAt (beat, 4.0, map)));
+            check (worst < 0.01f, String (r.synced ? "the tempo-tied" : "the Hz") + " LFO plays what the lane shows (worst " + String (worst, 4) + ")");
+        }
+    }
+
+    // --- audio at its own speed keeps its audio, whatever happens to the tempo or the clip
+    {
+        // The seconds of its file a clip plays, and that it plays them untouched.
+        auto played = [&] (Edit& e, int trackIndex, int clipId)
+        {
+            auto t = e.tracks[(size_t) trackIndex];
+            const auto* c = t->findClip (clipId);
+            const auto map = e.tempoMap (sr);
+            return std::pair (c->sourceOffset, (int64) std::llround (map.samplesBetween (c->start, c->end())));
+        };
+        auto heard = [&] (Edit& e, const Clip& c)
+        {
+            const auto map = e.tempoMap (sr);
+            const auto out = renderLive (host, pool, props, e, 512, (int) map.samplesAt (c.end() + 1.0));
+            const int64 at = map.samplesAt (c.start), length = map.samplesAt (c.end()) - at;
+            for (int64 i = 600; i < length - 600; ++i)
+                if (std::abs (out.l[(size_t) (at + i)] - noiseL[(size_t) (c.sourceOffset + i)]) > 1.0e-5f)
+                    return false;
+            return length > 2000;
+        };
+        Edit e;
+        newEdit (e);
+        auto t = e.addTrack (TrackKind::audio, "Vox");
+        t->input.channel = -1;
+        t->clips.push_back (audioClip (e, noise, 6.0, 12.0, 4800));   // six seconds at 120
+        const int id = t->clips[0].id;
+        const auto before = played (e, 0, id);
+        e.commitUndoStep();
+        setLane (e, everything);
+        e.changed();
+        e.commitUndoStep();
+        check (played (e, 0, id) == before && ! near (t->clips[0].length, 12.0, 0.1) && t->clips[0].start == 6.0,
+               "a tempo change under own-speed audio: the same six seconds, over " + String (t->clips[0].length, 3) + " beats");
+        check (heard (e, t->clips[0]), "...which play as recorded");
+        const double lengthThere = t->clips[0].length;
+        const auto asItWas = t->clips[0];
+        e.moveClip (t->clips[0], 21.0);
+        check (played (e, 0, id) == before && ! near (t->clips[0].length, lengthThere, 0.1) && heard (e, t->clips[0]), "moved to a faster part: the same audio");
+        e.moveClip (t->clips[0], 6.0);
+        check (near (t->clips[0].length, lengthThere), "...and back again: the same length");
+        t->clips[0] = asItWas;
+
+        const auto saved = e.toVar (false);
+        Edit back;
+        check (back.loadFrom (JSON::parse (JSON::toString (saved)), File(), noPlugins).wasOk() && played (back, 0, id) == before
+                   && back.tempoMap() == e.tempoMap(),
+               "saved and reopened: the same audio, the same tempos");
+
+        e.splitClip (*t, id, 11.0);
+        check (t->clips.size() == 2, "split under the change");
+        if (t->clips.size() == 2)
+        {
+            const auto a = played (e, 0, t->clips[0].id), b = played (e, 0, t->clips[1].id);
+            check (std::abs (a.first + a.second - b.first) <= 1 && std::abs (a.second + b.second - before.second) <= 1,
+                   "...the second half carries on where the first stops, to the end");
+            check (heard (e, t->clips[1]), "...and plays as recorded");
+        }
+        Clip cut = t->clips[0];
+        const int64 end = cut.sourceOffset + (int64) std::llround (e.tempoMap (sr).samplesBetween (cut.start, cut.end()));
+        e.trimClipStart (cut, 9.0);
+        check (std::abs (cut.sourceOffset + (int64) std::llround (e.tempoMap (sr).samplesBetween (cut.start, cut.end())) - end) <= 1, "trimmed at its start: it still ends on the same sample");
+        e.changed();
+        e.commitUndoStep();
+        e.undo();
+        e.undo();
+        check (t->clips.size() == 1 && near (t->clips[0].length, 12.0) && ! e.hasTempoLane(), "one undo takes back the tempo change and the lengths together");
+        e.redo();
+        check (near (t->clips[0].length, lengthThere) && e.hasTempoLane(), "...and redo brings both back");
+        for (int i = 0; i < 40; ++i)
+        {
+            setLane (e, everything);
+            e.retime ([&] { e.tempoLane.points[1].value = 90.0f + (float) i; });
+            e.retime ([&] { e.tempoLane.on = ! e.tempoLane.on; });
+        }
+        e.retime ([&] { e.tempoLane.on = false; });
+        check (near (t->clips[0].length, 12.0, 1.0e-6), "120 tempo edits later it still covers the same audio");
+    }
+
+    // --- audio that follows the tempo stays on its beats
+    {
+        const auto bursts = tdir.getChildFile ("bursts.wav");
+        std::vector<float> v ((size_t) (sr * 40.0), 0.0f);
+        Random rnd (9);
+        for (int k = 0; k < 80; ++k)
+            for (int i = 0; i < 960; ++i)
+                v[(size_t) (k * 24000 + i)] = (rnd.nextFloat() * 1.6f - 0.8f) * std::exp (-(float) i / 200.0f);
+        writeSampleWav (bursts, v);
+        auto worstOf = [&] (std::vector<AutoPoint> points, double offsetBeats, double start)
+        {
+            Edit e;
+            newEdit (e);
+            auto t = e.addTrack (TrackKind::audio, "Drums");
+            t->input.channel = -1;
+            auto c = audioClip (e, bursts, start, 28.0, (int64) (offsetBeats * 24000));
+            c.sourceBpm = 120.0;
+            c.warp = true;
+            t->clips.push_back (c);
+            setLane (e, std::move (points));
+            const auto map = e.tempoMap (sr);
+            String error;
+            const auto want = stretch::renderFor (t->clips[0], map);
+            const auto r = pool.getStretches().get (want);
+            pool.getStretches().waitFor ({ r }, {}, error);
+            const auto out = renderLive (host, pool, props, e, 512, (int) map.samplesAt (start + 28.0));
+            double worst = 0.0;
+            for (int k = 1; k < 27; ++k)
+            {
+                const int at = (int) map.samplesAt (start + k);
+                float peak = 0.0f;
+                for (int i = at - 2400; i < at + 2400; ++i)
+                    peak = jmax (peak, std::abs (out.l[(size_t) i]));
+                int onset = at - 2400;
+                while (onset < at + 2400 && std::abs (out.l[(size_t) onset]) < 0.3f * peak)
+                    ++onset;
+                worst = jmax (worst, peak < 0.05f ? 1000.0 : std::abs (onset - at) * 1000.0 / sr);
+            }
+            return worst;
+        };
+        const double steady = worstOf ({ { 0.0, 150.0f, AutoShape::step, 0.0f } }, 0.0, 2.0);
+        check (steady < 2.0, "stretched to one tempo: beats within 2 ms (" + String (steady, 2) + ")");
+        const double line = worstOf ({ { 0.0, 100.0f, AutoShape::linear, 0.0f }, { 32.0, 150.0f, AutoShape::step, 0.0f } }, 0.0, 2.0);
+        check (line < 2.0, "...through a gradual change (" + String (line, 2) + ")");
+        const double step = worstOf ({ { 0.0, 100.0f, AutoShape::step, 0.0f }, { 16.0, 150.0f, AutoShape::step, 0.0f } }, 0.0, 2.0);
+        check (step < 2.0, "...through a jump (" + String (step, 2) + ")");
+        const double trimmed = worstOf (everything, 5.0, 1.0);
+        check (trimmed < 2.0, "...and for a clip that starts part-way into its file, through steps, a line and a bend (" + String (trimmed, 2) + ")");
+    }
+
+    // --- recording: what's played on the beats comes back on the beats
+    {
+        const auto offsetWas = props.getValue ("recordOffsetMs");
+        props.setValue ("recordOffsetMs", 0.0);
+        Edit e;
+        newEdit (e);
+        e.workDir = tdir.getChildFile ("Recording");
+        setLane (e, everything);
+        const auto map = e.tempoMap (sr);
+        auto gen = e.addTrack (TrackKind::midi, "Arp");
+        const int64 on = map.samplesAt (13.0), off = map.samplesAt (15.5);
+        gen->plugins.push_back (makeTestSlot (std::make_unique<NoteGenerator> (on, off), "Gen"));
+        gen->plugins.push_back (makeTestSlot (std::make_unique<NoteEater>(), "Synth"));
+        gen->plugins.back()->description.isInstrument = true;
+        gen->arm = true;
+        auto vox = e.addTrack (TrackKind::audio, "Vox");
+        vox->input = { 0, false };
+        vox->monitor = (int) Monitor::off;
+        vox->arm = true;
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 256);
+        eng.audioDeviceAboutToStart (&dev);
+        for (auto& p : gen->plugins)
+            eng.prepareSlot (*p);
+        eng.rebuild();
+        const double from = 6.0;
+        e.insertMarker = from;
+        const int64 first = map.samplesAt (from), hit = map.samplesAt (18.0) - first;
+        AudioBuffer<float> input (2, 256 * ((int) (map.samplesAt (21.0) - first) / 256));
+        input.clear();
+        input.setSample (0, (int) hit, 0.9f);
+        eng.toggleRecord();
+        for (int at = 0; at < input.getNumSamples(); at += 256 * 100)   // a little at a time, so writing the file keeps up
+        {
+            AudioBuffer<float> part (input.getArrayOfWritePointers(), 2, at, jmin (256 * 100, input.getNumSamples() - at));
+            runCallbacks (eng, part.getNumSamples() / 256, &part);
+            Thread::sleep (10);
+        }
+        eng.stop();
+        check (gen->clips.size() == 1 && gen->clips[0].notes.size() == 1, "a note played through a gradual change is recorded");
+        if (gen->clips.size() == 1 && ! gen->clips[0].notes.empty())
+        {
+            const auto& c = gen->clips[0];
+            check (near (c.start + c.notes[0].start, 13.0, 0.001) && near (c.notes[0].length, 2.5, 0.001),
+                   "...on the beat it was played on (" + String (c.start + c.notes[0].start, 4) + ", for " + String (c.notes[0].length, 4) + ")");
+        }
+        check (vox->clips.size() == 1 && vox->clips[0].isOwnSpeed() && near (vox->clips[0].start, from, 0.001), "an audio take starts where it was played, at its own speed");
+        if (vox->clips.size() == 1)
+        {
+            vox->arm = false;
+            gen->arm = false;
+            const auto out = renderLive (host, pool, props, e, 512, (int) map.samplesAt (21.0) - 512);
+            check (std::abs (peakIndex (out.l) - (int) map.samplesAt (18.0)) <= 1, "...and what was on beat 19 plays on beat 19 (" + String (peakIndex (out.l) - (int) map.samplesAt (18.0)) + " samples off)");
+        }
+        eng.audioDeviceStopped();
+        eng.setEdit (nullptr);
+        props.setValue ("recordOffsetMs", offsetWas);
+    }
+
+    // --- changing the tempo while it plays keeps the bar; the clock, and what plug-ins hear
+    {
+        Edit e;
+        newEdit (e);
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        addLog (*keys);
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 256);
+        eng.audioDeviceAboutToStart (&dev);
+        eng.rebuild();
+        e.insertMarker = 0.0;
+        eng.play();
+        runCallbacks (eng, 1000);
+        const double was = eng.getPlayheadBeats();
+        setLane (e, everything);
+        e.changed();
+        eng.rebuild();
+        const double now = eng.getPlayheadBeats();
+        runCallbacks (eng, 1);
+        const double next = eng.getPlayheadBeats();
+        check (near (was, now, 0.001) && next > now && next < now + 0.03, "tempo changes made while it plays keep the playhead's bar (" + String (was, 4) + " > " + String (now, 4) + ")");
+        e.setTempoAt (now, 60.0);
+        eng.rebuild();
+        check (near (eng.getPlayheadBeats(), next, 0.001), "...and so does typing a tempo");
+        eng.stop();
+
+        HostPlayHead head;
+        head.map = e.tempoMap (sr);
+        head.playing = true;
+        head.position = head.map.samplesAt (12.0);
+        const auto pos = head.getPosition();
+        check (pos->getBpm().hasValue() && near (*pos->getBpm(), head.map.bpmAt (12.0), 0.01), "plug-ins hear the tempo at the playhead");
+        const int64 ahead = head.map.samplesAt (13.0) - head.position;
+        check (near (head.beatAhead ((int) ahead), 13.0, 0.0001), "...and one that runs separately, further into its block, the beat there");
+        eng.audioDeviceStopped();
+        eng.setEdit (nullptr);
+    }
+
+    // --- exports are as long as the lane makes them
+    {
+        Edit e;
+        newEdit (e);
+        makeSong (e);
+        setLane (e, everything);
+        const auto map = e.tempoMap (sr);
+        const auto whole = renderMix (host, pool, props, e, 512, 0.0, 28.0), part = renderMix (host, pool, props, e, 333, 10.0, 12.0);
+        check ((int64) whole.l.size() == map.samplesAt (28.0) && (int64) part.l.size() == map.samplesAt (22.0) - map.samplesAt (10.0),
+               "exports last as long as the tempo changes make them (" + String ((double) whole.l.size() / sr, 3) + " s)");
+        const auto live = renderLive (host, pool, props, e, 256, (int) map.samplesAt (22.0));
+        check (sameSamples (live.l, whole.l, 0, (size_t) map.samplesAt (3.0)), "...and sound like the song playing");
+    }
+
+    // --- files: only a song with tempo changes needs 0.30.0
+    {
+        Edit e;
+        newEdit (e);
+        makeSong (e);
+        const auto plain = e.toVar (false);
+        check ((int) plain["version"] < Edit::kTempoFormat && ! plain.hasProperty ("tempoLane"), "a song without tempo changes is saved as before (format " + plain["version"].toString() + ")");
+        setLane (e, everything);
+        const auto saved = e.toVar (false);
+        check ((int) saved["version"] == Edit::kTempoFormat && saved.hasProperty ("tempoLane") && (double) saved["tempo"] == 120.0,
+               "one with them is format 4, with its single tempo kept");
+        check (! e.toVar (true).hasProperty ("tempoLane"), "a template doesn't carry them");
+        Edit back;
+        check (back.loadFrom (JSON::parse (JSON::toString (saved)), File(), noPlugins).wasOk() && back.tempoMap() == e.tempoMap()
+                   && back.tempoLane.points.size() == 5 && back.tempoLane.points[3].shape == AutoShape::curve,
+               "they come back");
+        check (JSON::toString (back.toVar (false)["tempoLane"]) == JSON::toString (saved["tempoLane"]), "...exactly");
+        auto odd = JSON::parse (JSON::toString (saved));
+        odd["tracks"][0].getDynamicObject()->setProperty ("automation", Array<var> { odd["tempoLane"].clone() });
+        Edit loaded;
+        check (loaded.loadFrom (odd, File(), noPlugins).wasOk() && loaded.tracks[0]->automation.size() == 1 && loaded.tracks[0]->automation[0].target.kind == AutoKind::unknown,
+               "a track lane that says tempo is kept but never plays");
+        auto newer = JSON::parse (JSON::toString (saved));
+        newer.getDynamicObject()->setProperty ("version", Edit::kFormatVersion + 1);
+        newer.getDynamicObject()->setProperty ("needs", Edit::kFormatVersion + 1);
+        Edit refused;
+        check (refused.loadFrom (newer, File(), noPlugins).failed(), "a format this Lathe doesn't know is refused, which is how older ones refuse this");
+    }
+}
+
+/** Launch clips when the song's tempo changes. */
+void tempoLaunchTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    std::cout << "Launch clips with tempo changes" << std::endl;
+    const double sr = 48000.0;
+    const auto tdir = dir.getChildFile ("tempo launch");
+    tdir.createDirectory();
+    const std::vector<AutoPoint> everything { { 0.0, 100.0f, AutoShape::step, 0.0f }, { 8.0, 100.0f, AutoShape::linear, 0.0f }, { 16.0, 150.0f, AutoShape::step, 0.0f },
+                                              { 20.0, 80.0f, AutoShape::curve, 0.6f }, { 24.0, 200.0f, AutoShape::step, 0.0f } };
+    auto newEdit = [&] (Edit& e, const std::vector<AutoPoint>& points)
+    {
+        e.sampleRate = sr;
+        e.tempo = 120.0;
+        e.workDir = tdir;
+        e.ensureScenes();
+        e.launchQuantize = LaunchQuantize::bar;
+        e.tempoLane.points = points;
+    };
+    auto addLog = [] (Track& t) -> NoteLog*
+    {
+        auto p = std::make_unique<NoteLog>();
+        auto* raw = p.get();
+        auto slot = makeTestSlot (std::move (p), "Log");
+        slot->description.isInstrument = true;
+        t.plugins.push_back (slot);
+        return raw;
+    };
+    auto notes = [] (double beats, int first)
+    {
+        Clip c;
+        c.kind = ClipKind::midi;
+        c.length = beats;
+        for (double b = 0.0; b < beats - 1.0e-9; b += 0.5)
+            c.notes.push_back ({ first + (int) std::llround (b * 2.0), b, 0.3, 0.8f });
+        return c;
+    };
+    std::vector<float> noiseL ((size_t) (sr * 12));
+    Random rnd (5);
+    for (auto& x : noiseL)
+        x = rnd.nextFloat() * 0.5f - 0.25f;
+    const auto noise = writeSampleWav (tdir.getChildFile ("noise.wav"), noiseL);
+    std::vector<float> bursts ((size_t) (sr * 8.0), 0.0f);   // one every beat at 120, louder on the first of four
+    for (int k = 0; k < 16; ++k)
+        for (int i = 0; i < 960; ++i)
+            bursts[(size_t) (k * 24000 + i)] = (rnd.nextFloat() * 1.6f - 0.8f) * std::exp (-(float) i / 200.0f);
+    const auto drums = writeSampleWav (tdir.getChildFile ("bursts.wav"), bursts);
+    auto audio = [] (const File& f, double beats, double bpm = 0.0)
+    {
+        Clip c;
+        c.kind = ClipKind::audio;
+        c.file = f;
+        c.length = beats;
+        c.sourceBpm = bpm;
+        c.warp = bpm > 0.0;
+        return c;
+    };
+    // The worst a burst is off its beat, in ms, over beats [from, to).
+    auto worstBurst = [&] (const std::vector<float>& out, const TempoMap& map, int from, int to)
+    {
+        double worst = 0.0;
+        for (int k = from; k < to; ++k)
+        {
+            const int at = (int) map.samplesAt (k), a = jmax (0, at - 2400);
+            float peak = 0.0f;
+            for (int i = a; i < at + 2400 && i < (int) out.size(); ++i)
+                peak = jmax (peak, std::abs (out[(size_t) i]));
+            int onset = a;
+            while (onset < at + 2400 && std::abs (out[(size_t) onset]) < 0.3f * peak)
+                ++onset;
+            worst = jmax (worst, peak < 0.05f ? 1000.0 : std::abs (onset - at) * 1000.0 / sr);
+        }
+        return worst;
+    };
+
+    // --- launched during a count-in (from a bar inside the song): it plays and is recorded from the downbeat
+    for (double from : { 0.0, 4.0, 12.0 })
+    {
+        Edit e;
+        newEdit (e, everything);
+        const int midi = e.addTrack (TrackKind::midi)->id, drum = e.addTrack (TrackKind::audio)->id;
+        addLog (*e.findTrack (midi));
+        e.setSlotClip (*e.findTrack (midi), 0, notes (4.0, 40));
+        e.setSlotClip (*e.findTrack (drum), 0, audio (drums, 16.0, 120.0));
+        e.insertMarker = from;
+        Engine eng (host, pool, props);
+        eng.setProcessingThreads (1);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 512);
+        eng.audioDeviceAboutToStart (&dev);
+        for (auto& t : e.allTracks())
+            for (auto& p : t->plugins)
+                eng.prepareSlot (*p);
+        eng.rebuild();
+        eng.countInBars = 1;
+        eng.toggleRecord();
+        runCallbacks (eng, 90);
+        eng.launchScene (0);
+        runCallbacks (eng, 2);
+        const String at = " (from beat " + String (from) + ")";
+        check (eng.isCountingIn() && eng.getSessionStatus (midi).queued == 0 && eng.getSessionStatus (drum).queued == 0,
+               "a scene launched during the count-in waits, with tempo changes" + at);
+        for (int i = 0; i < 1000 && eng.isCountingIn(); ++i)
+            runCallbacks (eng, 1);
+        runCallbacks (eng, 2);
+        check (eng.isRecording() && eng.getSessionStatus (midi).playing == 0 && eng.getSessionStatus (drum).playing == 0, "...and starts with the recording" + at);
+        runCallbacks (eng, 400);
+        eng.stop();
+        runCallbacks (eng, 2);
+        const auto& m = e.findTrack (midi)->clips;
+        const auto& d = e.findTrack (drum)->clips;
+        check (! m.empty() && std::abs (m[0].start - from) < 1.0e-6 && ! d.empty() && std::abs (d[0].start - from) < 1.0e-6, "...on the arrangement from the downbeat" + at);
+        eng.audioDeviceStopped();
+    }
+
+    // --- everything on the beat, the same at any block size and on any number of threads
+    {
+        std::vector<float> first;
+        String wrong;
+        double worst = 0.0;
+        for (auto [block, threads] : { std::pair (64, 1), std::pair (512, 1), std::pair (2048, 1), std::pair (997, 1), std::pair (512, 4) })
+        {
+            Edit e;
+            newEdit (e, everything);
+            const auto map = e.tempoMap (sr);
+            auto keys = e.addTrack (TrackKind::midi, "Keys");
+            auto* log = addLog (*keys);
+            auto bass = e.addTrack (TrackKind::midi, "Bass");
+            auto* bassLog = addLog (*bass);
+            auto vox = e.addTrack (TrackKind::audio, "Vox");
+            auto beat = e.addTrack (TrackKind::audio, "Drums");
+            vox->input.channel = beat->input.channel = -1;
+            keys->pan = -1.0f;
+            bass->pan = -1.0f;
+            vox->pan = -1.0f;
+            beat->pan = 1.0f;
+            e.setSlotClip (*keys, 0, notes (3.0, 40));   // three beats: it goes round out of step with the bars
+            auto a = notes (4.0, 60), b = notes (4.0, 80);
+            a.launch.actionA = b.launch.actionA = FollowAction::next;
+            e.setSlotClip (*bass, 0, a);
+            e.setSlotClip (*bass, 1, b);
+            e.setSlotClip (*vox, 0, audio (noise, 5.0));   // two and a half seconds
+            e.setSlotClip (*beat, 0, audio (drums, 8.0, 120.0));
+            const int total = (int) map.samplesAt (30.0);
+            const auto out = renderLive (host, pool, props, e, block, total, threads, [] (Engine& eng, int64 at) { if (at == 0) eng.launchScene (0); });
+            const auto which = " at " + String (block) + " on " + String (threads);
+
+            // (The last block runs past the end.)
+            auto listed = [&] (NoteLog& l)
+            {
+                auto list = l.list (true);
+                while (! list.empty() && list.back().first >= total) list.pop_back();
+                return list;
+            };
+            const auto ons = listed (*log);
+            for (size_t i = 0; i < ons.size(); ++i)
+                if (ons[i].first != map.samplesAt ((double) i * 0.5) || ons[i].second != 40 + (int) i % 6)
+                    if (wrong.isEmpty())
+                        wrong = "note " + String ((int) i) + " at " + String (ons[i].first) + ", want " + String (map.samplesAt ((double) i * 0.5)) + which;
+            if (ons.size() != 60)
+                wrong = String ((int) ons.size()) + " notes" + which;
+            const auto turns = listed (*bassLog);
+            for (size_t i = 0; i < turns.size(); ++i)
+                if (turns[i].first != map.samplesAt ((double) i * 0.5) || turns[i].second != ((i / 8) % 2 == 0 ? 60 : 80) + (int) i % 8)
+                    wrong = "follow action: note " + String ((int) i) + which;
+            if (turns.size() != 60)
+                wrong = String ((int) turns.size()) + " follow notes" + which;
+            worst = jmax (worst, worstBurst (out.r, map, 0, 29));
+            if (first.empty())
+            {
+                first = out.r;
+                // The own-speed audio: every pass 120000 samples (the notes are quiet: take them off).
+                Edit solo;
+                newEdit (solo, everything);
+                auto t = solo.addTrack (TrackKind::audio, "Vox");
+                t->input.channel = -1;
+                solo.setSlotClip (*t, 0, audio (noise, 5.0));
+                const auto alone = renderLive (host, pool, props, solo, block, total, threads, [] (Engine& eng, int64 at) { if (at == 0) eng.launchScene (0); });
+                bool same = true;
+                for (int i = 100; i < total; ++i)
+                    same = same && std::abs (alone.l[(size_t) i] - noiseL[(size_t) (i % 120000)]) < 1.0e-5f;
+                check (same, "audio at its own speed plays as recorded, going round after the same two and a half seconds");
+            }
+            else if (! sameSamples (out.r, first))
+            {
+                size_t at = 0;
+                while (at < first.size() && exactlyEqual (out.r[at], first[at])) ++at;
+                wrong = "different stretched audio from sample " + String ((int64) at) + which;
+            }
+        }
+        check (wrong.isEmpty(), "notes, passes and follow actions land on their beats, the same at 64, 512, 997 and 2048 and on 4 threads " + wrong);
+        check (worst < 2.0, "audio that follows the tempo is on the beat through steps, a line and a bend, from its first (" + String (worst, 2) + " ms)");
+    }
+
+    // --- launch quantize, and a launch without one
+    {
+        Edit e;
+        newEdit (e, everything);
+        const auto map = e.tempoMap (sr);
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto* log = addLog (*keys);
+        auto beat = e.addTrack (TrackKind::audio, "Drums");
+        beat->input.channel = -1;
+        e.setSlotClip (*keys, 0, notes (4.0, 40));
+        e.setSlotClip (*beat, 0, audio (drums, 8.0, 120.0));
+        auto now = audio (drums, 4.0, 120.0);
+        now.launch.quantize = LaunchQuantize::none;
+        e.setSlotClip (*beat, 1, now);
+        const int64 press = map.samplesAt (9.3) / 512 * 512, again = map.samplesAt (21.0) / 512 * 512 + 512;
+        const auto out = renderLive (host, pool, props, e, 512, (int) map.samplesAt (30.0), 1, [&] (Engine& eng, int64 at)
+        {
+            if (at == press) eng.launchScene (0);
+            if (at == again) eng.launchSlot (beat->id, 1);
+        });
+        const auto ons = log->list (true);
+        check (! ons.empty() && ons[0].first == map.samplesAt (12.0), "a launch in the middle of a gradual change waits for the next bar");
+        check (worstBurst (out.l, map, 12, 21) < 2.0, "...audio too (" + String (worstBurst (out.l, map, 12, 21), 2) + " ms)");
+        float peak = 0.0f;
+        int onset = -1;
+        for (int i = (int) again; i < (int) again + 960; ++i)
+            peak = jmax (peak, std::abs (out.l[(size_t) i]));
+        for (int i = (int) again; i < (int) again + 960 && onset < 0; ++i)
+            if (std::abs (out.l[(size_t) i]) > 0.3f * peak)
+                onset = i - (int) again;
+        check (peak > 0.2f && onset < 100, "with no quantize it starts at once (" + String (onset) + " samples in, at " + String (peak, 2) + ")");
+    }
+
+    // --- round the song's loop
+    {
+        Edit e;
+        newEdit (e, everything);
+        e.loopEnabled = true;
+        e.loopStart = 7.0;
+        e.loopEnd = 18.0;
+        const auto map = e.tempoMap (sr);
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto* log = addLog (*keys);
+        auto beat = e.addTrack (TrackKind::audio, "Drums");
+        beat->input.channel = -1;
+        e.setSlotClip (*keys, 0, notes (4.0, 40));
+        e.setSlotClip (*beat, 0, audio (drums, 8.0, 120.0));
+        const int64 turn = map.samplesAt (18.0), round = turn - map.samplesAt (7.0);
+        std::vector<int64> times;
+        for (int block : { 512, 333 })
+        {
+            const auto out = renderLive (host, pool, props, e, block, (int) (turn + 3 * round), 1, [] (Engine& eng, int64 at) { if (at == 0) eng.launchScene (0); });
+            const auto ons = log->list (true);
+            String wrong;
+            // The log is in song time: beat i/2 of the session is that far round the loop.
+            for (size_t i = 0; i < ons.size(); ++i)
+            {
+                double songBeat = (double) i * 0.5;
+                while (songBeat >= 18.0 - 1.0e-9)
+                    songBeat -= 11.0;
+                if (ons[i].first != map.samplesAt (songBeat) && wrong.isEmpty())
+                    wrong = "note " + String ((int) i) + " at " + String (ons[i].first) + ", want " + String (map.samplesAt (songBeat));
+            }
+            check ((ons.size() == 102 || ons.size() == 103) && wrong.isEmpty(), "launch clips run on through the song's loop, on the beat (" + String ((int) ons.size()) + " notes) " + wrong);
+            double worst = 0.0;
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                std::vector<float> part (out.l.begin() + (long) (turn + pass * round) - (long) map.samplesAt (7.0), out.l.begin() + (long) (turn + (pass + 1) * round));
+                worst = jmax (worst, worstBurst (part, map, 7, 17));
+            }
+            check (worst < 2.0, "...stretched audio too (" + String (worst, 2) + " ms)");
+            log->events.clear();
+        }
+        ignoreUnused (times);
+    }
+
+    // --- a performance goes onto the arrangement, and plays back the same
+    {
+        const auto offsetWas = props.getValue ("recordOffsetMs");
+        props.setValue ("recordOffsetMs", 0.0);
+        Edit e;
+        newEdit (e, everything);
+        const auto map = e.tempoMap (sr);
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto* log = addLog (*keys);
+        auto vox = e.addTrack (TrackKind::audio, "Vox");
+        auto beat = e.addTrack (TrackKind::audio, "Drums");
+        vox->input.channel = beat->input.channel = -1;
+        vox->pan = -1.0f;
+        beat->pan = 1.0f;
+        e.setSlotClip (*keys, 0, notes (3.0, 40));
+        e.setSlotClip (*keys, 1, notes (4.0, 60));
+        e.setSlotClip (*vox, 0, audio (noise, 5.0));
+        e.setSlotClip (*beat, 0, audio (drums, 8.0, 120.0));
+        e.commitUndoStep();
+        Played live;
+        std::vector<std::pair<int64, int>> played, offs;
+        const int total = (int) map.samplesAt (28.0) / 512 * 512;
+        {
+            Engine eng (host, pool, props);
+            eng.setEdit (&e);
+            FakeDevice dev (2, 2, 0, 0, 512);
+            eng.audioDeviceAboutToStart (&dev);
+            for (auto& p : keys->plugins)
+                eng.prepareSlot (*p);
+            eng.rebuild();
+            e.insertMarker = 0.0;
+            eng.toggleRecord();
+            AudioBuffer<float> outs (2, 512), ins (2, 512);
+            ins.clear();
+            for (int64 at = 0; at < total; at += 512)
+            {
+                if (at == 0) eng.launchScene (0);
+                if (at == map.samplesAt (10.5) / 512 * 512) eng.launchSlot (keys->id, 1);
+                if (at == map.samplesAt (21.5) / 512 * 512) eng.stopTrackClips (keys->id);
+                eng.audioDeviceIOCallbackWithContext (ins.getArrayOfReadPointers(), 2, outs.getArrayOfWritePointers(), 2, 512, {});
+                live.l.insert (live.l.end(), outs.getReadPointer (0), outs.getReadPointer (0) + 512);
+                live.r.insert (live.r.end(), outs.getReadPointer (1), outs.getReadPointer (1) + 512);
+            }
+            played = log->list (true);
+            offs = log->list (false);
+            eng.toggleRecord();
+            eng.stop();
+            eng.audioDeviceStopped();
+            eng.setEdit (nullptr);
+        }
+        check (! keys->clips.empty() && ! vox->clips.empty() && ! beat->clips.empty(),
+               "a performance is written (" + String ((int) keys->clips.size()) + ", " + String ((int) vox->clips.size()) + " and " + String ((int) beat->clips.size()) + " clips)");
+        log->events.clear();
+        String error;
+        std::vector<std::shared_ptr<StretchedAudio>> waiting;
+        for (auto& c : beat->clips)
+            waiting.push_back (pool.getStretches().get (stretch::renderFor (c, map)));
+        pool.getStretches().waitFor (waiting, {}, error);
+        const auto back = renderLive (host, pool, props, e, 512, total);
+        const auto again = log->list (true);
+        String diff;
+        for (size_t i = 0; i < jmax (again.size(), played.size()); ++i)
+            if (i >= again.size() || i >= played.size() || again[i] != played[i])
+            {
+                diff = "note " + String ((int) i) + ": " + (i < again.size() ? String (again[i].first) : "none") + " vs " + (i < played.size() ? String (played[i].first) : "none");
+                break;
+            }
+        check (played.size() > 40 && diff.isEmpty(), "its notes play back on the same samples (" + String ((int) played.size()) + ") " + diff);
+        float worst = 0.0f;
+        int worstAt = 0;
+        for (int i = 200; i < total - 600; ++i)
+            if (const float d = std::abs (back.l[(size_t) i] - live.l[(size_t) i]); d > worst)
+                worst = d, worstAt = i;
+        check (worst < 1.0e-4f, "...and its own-speed audio (worst " + String (worst, 6) + " at " + String (worstAt) + ")");
+        const double off = worstBurst (back.r, map, 0, 27);
+        check (off < 2.0, "...and its stretched audio on the beat (" + String (off, 2) + " ms)");
+        props.setValue ("recordOffsetMs", offsetWas);
+    }
+
+    // --- recording into a slot, through a gradual change
+    {
+        Edit e;
+        newEdit (e, everything);
+        const auto map = e.tempoMap (sr);
+        auto gen = e.addTrack (TrackKind::midi, "Arp");
+        gen->plugins.push_back (makeTestSlot (std::make_unique<NoteGenerator> (map.samplesAt (13.0), map.samplesAt (14.5)), "Gen"));
+        gen->plugins.push_back (makeTestSlot (std::make_unique<NoteEater>(), "Synth"));
+        gen->plugins.back()->description.isInstrument = true;
+        auto rec = e.addTrack (TrackKind::midi, "Synth track");
+        rec->input.track = gen->id;
+        rec->arm = true;
+        auto* log = addLog (*rec);
+        int recorded = 0;
+        renderLive (host, pool, props, e, 512, (int) map.samplesAt (30.0) / 512 * 512, 1, [&] (Engine& eng, int64 at)
+        {
+            if (at == map.samplesAt (9.0) / 512 * 512) eng.launchSlot (rec->id, 0);
+            if (at == map.samplesAt (17.0) / 512 * 512) eng.launchSlot (rec->id, 0);
+            if (at == map.samplesAt (20.5) / 512 * 512) { recorded = eng.finishSlotRecordings(); eng.rebuild(); }
+        });
+        const auto* c = e.slotClip (*rec, 0);
+        check (recorded == 1 && c != nullptr && std::abs (c->length - 8.0) < 1.0e-6 && c->notes.size() == 1
+                   && std::abs (c->notes[0].start - 1.0) < 0.001 && std::abs (c->notes[0].length - 1.5) < 0.001,
+               "a launch clip recorded through a gradual change is two bars, its note on the beat it was played on"
+                   + (c != nullptr && ! c->notes.empty() ? " (" + String (c->length, 3) + ", " + String (c->notes[0].start, 4) + ")" : String()));
+        const auto ons = log->list (true, 64);
+        check (ons.size() == 3 && ons[1].first == map.samplesAt (21.0) && ons[2].first == map.samplesAt (29.0), "...and goes round on the beat from there");
+    }
+
+    // --- the tempo changed while clips play: they stay on the beat
+    {
+        Edit e;
+        newEdit (e, {});
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto* log = addLog (*keys);
+        auto beat = e.addTrack (TrackKind::audio, "Drums");
+        beat->input.channel = -1;
+        e.setSlotClip (*keys, 0, notes (4.0, 40));
+        e.setSlotClip (*beat, 0, audio (drums, 8.0, 120.0));
+        int changes = 0;
+        std::vector<float> after;
+        const auto out = renderLive (host, pool, props, e, 256, 48000 * 16, 1, [&] (Engine& eng, int64 at)
+        {
+            if (at == 0) eng.launchScene (0);
+            auto edit = [&] (std::vector<AutoPoint> points)
+            {
+                e.retime ([&] { e.tempoLane.points = std::move (points); });
+                eng.rebuild();
+                ++changes;
+            };
+            if (at == 256 * 500)  edit (everything);
+            if (at == 256 * 900)  edit ({ { 0.0, 90.0f, AutoShape::linear, 0.0f }, { 24.0, 140.0f, AutoShape::step, 0.0f } });
+            if (at == 256 * 1300) edit ({ { 0.0, 90.0f, AutoShape::linear, 0.0f }, { 24.0, 180.0f, AutoShape::step, 0.0f } });
+            if (at == 256 * 1700) edit ({});
+        });
+        const auto ons = log->list (true);
+        // Every note once, in order.
+        bool inOrder = ons.size() > 40;
+        for (size_t i = 0; i < ons.size(); ++i)
+            inOrder = inOrder && ons[i].second == 40 + (int) i % 8;
+        check (changes == 4 && inOrder, "tempo changes made while clips play: no note is lost or played twice (" + String ((int) ons.size()) + ")");
+        // At the end it's 120 again: the clips are where the bars are.
+        const auto last = ons.back().first;
+        check (std::abs ((double) last / 12000.0 - std::round ((double) last / 12000.0)) * 12000.0 <= 2.0, "...and they're still on the song's beats at the end");
+        ignoreUnused (after);
+    }
+
+    // --- how long the audio thread takes, with eight clips stretched as they play
+    {
+        Edit e;
+        newEdit (e, everything);
+        const auto map = e.tempoMap (sr);
+        for (int i = 0; i < 8; ++i)
+        {
+            auto t = e.addTrack (TrackKind::audio, "Loop " + String (i + 1));
+            t->input.channel = -1;
+            for (int row = 0; row < 3; ++row)
+                e.setSlotClip (*t, row, audio (drums, 4.0 + i, 118.0 + i));
+        }
+        const int block = 64;
+        std::vector<double> us;
+        double launchWorst = 0.0;
+        {
+            Engine eng (host, pool, props);
+            eng.setProcessingThreads (1);
+            eng.setEdit (&e);
+            FakeDevice dev (2, 2, 0, 0, block);
+            eng.audioDeviceAboutToStart (&dev);
+            eng.rebuild();
+            e.insertMarker = 0.0;
+            AudioBuffer<float> outs (2, block);
+            const int64 total = map.samplesAt (30.0);
+            us.reserve ((size_t) (total / block + 1));
+            StringArray slow;
+            eng.launchScene (0);
+            for (int64 at = 0; at < total; at += block)
+            {
+                if (at % (64 * 40) == 0)
+                    eng.keepLiveSparesForTests();   // (the app's timer does this)
+                if (at == map.samplesAt (9.0) / block * block) eng.launchScene (1);
+                if (at == map.samplesAt (17.0) / block * block) eng.launchScene (2);
+                const auto from = Time::getHighResolutionTicks();
+                eng.audioDeviceIOCallbackWithContext (nullptr, 0, outs.getArrayOfWritePointers(), 2, block, {});
+                us.push_back (Time::highResolutionTicksToSeconds (Time::getHighResolutionTicks() - from) * 1.0e6);
+                if (us.back() > 700.0)
+                    slow.add (String (map.beatAt ((double) at), 2) + ": " + String (us.back(), 0));
+            }
+            if (! slow.isEmpty())
+                std::cout << "        slow blocks (beat: us): " << slow.joinIntoString (", ") << std::endl;
+            eng.stop();
+            eng.audioDeviceStopped();
+            eng.setEdit (nullptr);
+        }
+        std::sort (us.begin(), us.end());
+        double sum = 0.0;
+        for (double u : us) sum += u;
+        const double limit = block / sr * 1.0e6;
+        const double p999 = us[(size_t) ((double) us.size() * 0.999)];
+        launchWorst = us.back();
+        check (sum / (double) us.size() < limit, "eight clips stretched at once, launched three times, at 64 samples (" + String (limit, 0) + " us a block): average " + String (sum / (double) us.size(), 0)
+                                 + ", 99.9% under " + String (p999, 0) + ", worst " + String (launchWorst, 0) + " us");
+    }
+}
+
+/** Tempo changes in MIDI files, Lathe Cloud and the assistant. */
+void tempoFileTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    std::cout << "Tempo changes in MIDI files, Lathe Cloud and the assistant" << std::endl;
+    const std::vector<AutoPoint> everything { { 0.0, 100.0f, AutoShape::step, 0.0f }, { 8.0, 100.0f, AutoShape::linear, 0.0f }, { 16.0, 150.0f, AutoShape::step, 0.0f },
+                                              { 20.0, 80.0f, AutoShape::curve, 0.6f }, { 24.0, 200.0f, AutoShape::step, 0.0f } };
+    auto near = [] (double a, double b, double by) { return std::abs (a - b) <= by; };
+
+    // --- MIDI files
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        e.tempoLane.points = everything;
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        Clip c;
+        c.kind = ClipKind::midi;
+        c.length = 40.0;
+        for (int b = 0; b < 40; ++b)
+            c.notes.push_back ({ 60, (double) b, 0.5, 0.8f });
+        t->clips.push_back (c);
+        const auto map = e.tempoMap();
+        for (double from : { 0.0, 10.0 })
+        {
+            const auto file = midiexport::build (e, midiexport::songItems (e), from, "Song");
+            MemoryOutputStream out;
+            file.writeTo (out, 1);
+            MemoryInputStream in (out.getData(), out.getDataSize(), false);
+            const auto back = midiimport::read (in, "x");
+            Edit other;
+            other.sampleRate = 48000.0;
+            other.tempoLane.points = back.tempoChanges;
+            const auto their = other.tempoMap();
+            double worst = 0.0;
+            for (double b = 0.0; from + b < 40.0; b += 1.0)
+                worst = jmax (worst, std::abs (their.secondsAt (b) - map.secondsBetween (from, from + b)));
+            check (back.error.isEmpty() && worst < 0.0005, "a MIDI file has every tempo change, gradual ones in small steps, from bar " + String (from / 4.0 + 1.0, 1)
+                                                               + ": every beat within " + String (worst * 1000.0, 3) + " ms");
+        }
+        Edit plain;
+        plain.tempo = 87.31;
+        plain.tracks = e.tracks;
+        check (e.tempoLane.shown, "a song that gets tempo changes shows their lane");
+        const auto file = midiexport::build (plain, midiexport::songItems (plain), 0.0, "Song");
+        MidiMessageSequence tempos;
+        file.findAllTempoEvents (tempos);
+        MemoryOutputStream out;
+        file.writeTo (out, 1);
+        MemoryInputStream in (out.getData(), out.getDataSize(), false);
+        const auto back = midiimport::read (in, "x");
+        check (tempos.getNumEvents() == 1 && back.tempoChanges.empty() && near (back.tempo, 87.31, 0.001), "a song at one tempo still has the one");
+    }
+
+    // --- Lathe Cloud
+    {
+        auto maker = [] (const PluginDescription&, const MemoryBlock&, bool) { return std::make_shared<PluginSlot>(); };
+        const auto wav = writeSampleWav (dir.getChildFile ("cloud tempo.wav"), std::vector<float> (48000 * 4, 0.1f));
+        auto clip = [&] (double start, double length)
+        {
+            Clip c;
+            c.kind = ClipKind::audio;
+            c.name = "take";
+            c.file = wav;
+            c.start = start;
+            c.length = length;
+            return c;
+        };
+        Edit a;
+        a.sampleRate = 48000.0;
+        auto t = a.addTrack (TrackKind::audio, "Vox");
+        t->clips = { clip (0.0, 8.0), clip (16.0, 8.0) };   // four seconds each
+        for (auto& c : t->clips)
+            c.id = a.newId();
+        const auto base = a.toVar (false);
+        auto change = [&] (const var& from, std::function<void (Edit&)> f)
+        {
+            Edit e;
+            e.loadFrom (from, File(), maker);
+            f (e);
+            return e.toVar (false);
+        };
+        auto secondsOf = [&] (const var& project)
+        {
+            Edit e;
+            e.loadFrom (project, File(), maker);
+            const auto map = e.tempoMap();
+            std::vector<double> out;
+            for (auto& c : e.tracks[0]->clips)
+                out.push_back (map.secondsBetween (c.start, c.end()));
+            return out;
+        };
+        auto allFour = [&] (const var& project, size_t count)
+        {
+            const auto s = secondsOf (project);
+            return s.size() == count && std::all_of (s.begin(), s.end(), [&] (double x) { return near (x, 4.0, 1.0e-6); });
+        };
+        const auto faster = change (base, [] (Edit& e)
+        {
+            e.retime ([&] { e.tempoLane.points = { { 0.0, 120.0f, AutoShape::step, 0.0f }, { 16.0, 160.0f, AutoShape::step, 0.0f } }; });
+        });
+        const auto slower = change (base, [] (Edit& e)
+        {
+            e.retime ([&] { e.tempoLane.points = { { 0.0, 90.0f, AutoShape::linear, 0.0f }, { 24.0, 110.0f, AutoShape::step, 0.0f } }; });
+        });
+        const auto addsOne = change (base, [&] (Edit& e)
+        {
+            auto c = clip (24.0, 8.0);
+            c.id = e.newId();
+            e.tracks[0]->clips.push_back (c);
+            e.moveClip (e.tracks[0]->clips[0], 32.0);
+        });
+        check (cloud::requiredAppVersion (faster) == "0.30.0" && cloud::requiredAppVersion (base) != "0.30.0", "a song with tempo changes needs 0.30.0 to open from the cloud");
+        check (cloud::describeChanges (base, faster).joinIntoString ("; ").contains ("Tempo 120 to 160 at bar 5"),
+               "the changes say so in words (" + cloud::describeChanges (base, faster).joinIntoString ("; ") + ")");
+        for (bool yoursHasTempo : { true, false })
+        {
+            const auto m = yoursHasTempo ? cloud::mergeProjects (base, faster, addsOne) : cloud::mergeProjects (base, addsOne, faster);
+            check (m.conflicts.empty() && allFour (m.project, 3) && m.project["tempoLane"]["points"].size() == 2 && (int) m.project["version"] == Edit::kTempoFormat,
+                   String (yoursHasTempo ? "your" : "their") + " tempo changes and the other's new and moved audio combine: every clip plays the same four seconds");
+        }
+        auto both = cloud::mergeProjects (base, faster, slower);
+        check (both.conflicts.size() == 1 && both.conflicts[0].what == "Tempo changes" && allFour (both.project, 2),
+               "both changing the tempo is one thing to choose (" + (both.conflicts.empty() ? String ("none") : both.conflicts[0].what + ": " + both.conflicts[0].yours + " / " + both.conflicts[0].theirs)
+                   + (both.conflicts.size() > 1 ? ", and " + both.conflicts[1].what : String()) + ")");
+        if (! both.conflicts.empty())
+        {
+            both.conflicts[0].takeYours (both.project);
+            check (allFour (both.project, 2) && (double) both.project["tempoLane"]["points"][1][1] == 160.0, "...and taking yours works the audio's lengths out again");
+        }
+        const auto plainFaster = change (base, [] (Edit& e) { e.setTempo (150.0); });
+        const auto m = cloud::mergeProjects (base, plainFaster, addsOne);
+        check (m.conflicts.empty() && allFour (m.project, 3) && (int) m.project["version"] < Edit::kTempoFormat, "a plain tempo change combines the same way");
+        auto hidden = change (faster, [] (Edit& e) { e.tempoLane.shown = false; });
+        check (cloud::describeChanges (faster, hidden).isEmpty() && cloud::mergeProjects (faster, hidden, faster).conflicts.empty(), "hiding the lane is no change");
+    }
+
+    // --- the assistant
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        auto t = e.addTrack (TrackKind::midi, "Keys");
+        e.commitUndoStep();
+        Engine engine (host, pool, props);
+        engine.setEdit (&e);
+        engine.rebuild();
+        FakeDevice dev (2, 2, 0, 0, 256);
+        engine.audioDeviceAboutToStart (&dev);
+        assistant::Tools tools (e, engine);
+        String status;
+        auto change = [&] (const String& json)
+        {
+            const auto r = tools.call ("edit_session", JSON::parse ("{\"changes\":[" + json + "]}"), status);
+            e.sendSynchronousChangeMessage();
+            return r;
+        };
+        auto textOf = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        auto failed = [] (const var& r) { return (bool) r.getProperty ("isError", false); };
+
+        auto r = change (R"({"action":"set_tempo_changes","points":[{"bar":9,"value":128},{"bar":17,"bpm":90,"shape":"straight"},{"bar":21,"value":"140 BPM"}]})");
+        check (! failed (r) && e.tempoLane.points.size() == 4 && e.tempoAt (0.0) == 120.0 && e.tempoAt (32.0) == 128.0 && e.tempoAt (31.9) == 120.0
+                   && near (e.tempoAt (72.0), 115.0, 1.0e-6) && e.tempoAt (200.0) == 140.0,
+               "set_tempo_changes: the song's tempo is kept up to the first one (" + textOf (r).fromFirstOccurrenceOf ("- ", false, false) + ")");
+        r = change (R"({"action":"set_tempo_changes","from_bar":3,"to_bar":5,"start":120,"end":100})");
+        check (! failed (r) && near (e.tempoAt (12.0), 110.0, 1.0e-6) && e.tempoAt (20.0) == 100.0 && e.tempoAt (30.0) == 100.0 && e.tempoAt (32.0) == 128.0,
+               "a gradual change, holding its last tempo until the next one");
+        e.undo();
+        check (e.tempoAt (20.0) == 120.0 && e.tempoAt (32.0) == 128.0, "one undo step");
+        e.insertMarker = 40.0;
+        r = change (R"({"action":"set_tempo","bpm":130})");
+        check (! failed (r) && e.tempoAt (32.0) == 130.0 && e.tempoAt (0.0) == 120.0 && textOf (r).contains ("from bar 9 to 17"),
+               "set_tempo changes the part the playhead is in, and says so (" + textOf (r).fromFirstOccurrenceOf ("- ", false, false) + ")");
+        auto d = JSON::parse (textOf (tools.call ("describe_session", JSON::parse ("{}"), status)));
+        check ((double) d["tempo_bpm"] == 130.0 && d["tempo_changes"].size() == 4 && d["tempo_changes"][2]["shape"].toString() == "straight",
+               "describe_session has the tempo at the playhead and the changes");
+        r = change (R"({"action":"set_automation","track":"Keys","lane":"tempo","points":[{"bar":1,"value":90}]})");
+        check (failed (r) && textOf (r).contains ("set_tempo_changes") && t->automation.empty(), "a track can't have a tempo lane: it points to the right action");
+        check (failed (change (R"({"action":"set_tempo_changes","track":"Keys","points":[{"bar":1,"value":90}]})"))
+                   && failed (change (R"({"action":"set_tempo_changes","points":[{"bar":1,"value":900}]})"))
+                   && failed (change (R"({"action":"set_tempo_changes","points":[{"bar":1,"value":"fast"}]})"))
+                   && failed (change (R"({"action":"set_tempo_changes"})")) && e.tempoLane.points.size() == 4,
+               "a track, a tempo out of range, or nothing given is refused and changes nothing");
+        r = tools.call ("write_notes", JSON::parse (R"({"track":"Keys","from_bar":19,"to_bar":20,"pattern":"c4+20ms c4 c4 c4"})"), status);
+        check (! failed (r) && ! t->clips.empty() && ! t->clips[0].notes.empty(), "write_notes takes a pattern there");
+        if (! t->clips.empty() && ! t->clips[0].notes.empty())
+        {
+            const double at = t->clips[0].start + t->clips[0].notes[0].start;
+            check (near (e.tempoMap().secondsBetween (72.0, at), 0.020, 0.0002), "...its milliseconds at the tempo there (" + String (e.tempoMap().secondsBetween (72.0, at) * 1000.0, 2) + " ms)");
+        }
+        r = tools.call ("get_notes", JSON::parse (R"({"track":"Keys","from_bar":19,"to_bar":20,"format":"pattern"})"), status);
+        check (textOf (r).contains ("115 to 127.5 BPM"), "get_notes says the tempo there (" + textOf (r).upToFirstOccurrenceOf ("\n", false, false) + ")");
+        r = change (R"({"action":"clear_tempo_changes","from_bar":17})");
+        check (! failed (r) && e.tempoAt (200.0) == 130.0 && e.tempoAt (0.0) == 120.0, "clear_tempo_changes from a bar on");
+        r = change (R"({"action":"clear_tempo_changes"})");
+        check (! failed (r) && ! e.tempoLane.hasContent() && e.tempo == 120.0, "...and all of them");
+        check (failed (change (R"({"action":"clear_tempo_changes"})")), "...and says when there are none");
+        engine.audioDeviceStopped();
+        engine.setEdit (nullptr);
+    }
+
+    // --- analyze_mix's bars where the tempo changes
+    {
+        assistant::MixAnalysis a ({ { "Mix", true, false } }, 48000.0, 96000.0, 1.0, 96000 + 48000 + 48000, 1, { 0.0, 96000.0, 144000.0, 192000.0 });
+        AudioBuffer<float> b (2, 192000);
+        b.clear();
+        for (int i = 96000; i < 144000; ++i)
+            b.setSample (0, i, 0.5f * std::sin ((float) i * 0.05f)), b.setSample (1, i, 0.5f * std::sin ((float) i * 0.05f));
+        for (int at = 0; at < 192000; at += 512)
+            a.add (0, b, at, jmin (512, 192000 - at), at);
+        const auto report = a.report();
+        int loud = 0, loudAt = -1;
+        if (auto* s = report["sections"].getArray())
+            for (int i = 0; i < s->size(); ++i)
+                if (const auto v = (*s)[i]["loudness_lufs"]; v.isDouble() && (double) v > -40.0)
+                    ++loud, loudAt = i;
+        check (report["sections"].size() == 3 && loud == 1 && loudAt == 1, "analyze_mix goes by the song's bars where they get shorter (" + JSON::toString (report["sections"], true).substring (0, 300) + ")");
+    }
+}
+
+/** LatheTests --reference <folder>: renders songs with one tempo (MIDI, audio, a stretched clip,
+    automation, LFOs, a tempo-synced Echo, a loop, launch clips, the metronome) as raw floats, live
+    and offline. Not a test: run it on two builds and compare the files, to show that a song with
+    no tempo changes still plays the same samples. */
+int writeReference (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir, const File& out)
+{
+    out.createDirectory();
+    Random rnd (77);
+    AudioBuffer<float> noise (2, 48000 * 9);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < noise.getNumSamples(); ++i)
+            noise.setSample (ch, i, 0.3f * (rnd.nextFloat() - 0.5f) * (float) std::exp (-(i % 12000) / 3000.0)
+                                        + 0.2f * (float) std::sin (i * 0.031 * (1 + ch)));
+    const auto wavFile = dir.getChildFile ("reference.wav");
+    {
+        std::unique_ptr<OutputStream> stream (wavFile.createOutputStream());
+        WavAudioFormat wav;
+        auto w = wav.createWriterFor (stream, AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (24));
+        w->writeFromAudioSampleBuffer (noise, 0, noise.getNumSamples());
+    }
+    auto write = [&] (const String& name, const Played& p)
+    {
+        FileOutputStream f (out.getChildFile (name + ".f32"));
+        f.setPosition (0);
+        f.truncate();
+        f.write (p.l.data(), p.l.size() * sizeof (float));
+        f.write (p.r.data(), p.r.size() * sizeof (float));
+        std::cout << name << ": " << p.l.size() << " samples" << std::endl;
+    };
+
+    struct Case { double tempo; int num, den; };
+    for (auto& cs : { Case { 120.0, 4, 4 }, Case { 123.7, 3, 4 }, Case { 87.31, 7, 8 }, Case { 211.0, 5, 4 }, Case { 112.0, 6, 8 } })
+    {
+        Edit e;
+        e.sampleRate = 48000.0;
+        e.tempo = cs.tempo;
+        e.timeSigNum = cs.num;
+        e.timeSigDen = cs.den;
+        e.ensureScenes();
+        const double bpb = e.beatsPerBar();
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        auto drums = e.addTrack (TrackKind::midi, "Drums");
+        auto vox = e.addTrack (TrackKind::audio, "Vox");
+        auto loop = e.addTrack (TrackKind::audio, "Loop");
+        auto bus = e.addTrack (TrackKind::bus, "Echo");
+        auto add = [&] (Track& t, const String& id)
+        {
+            PluginDescription d;
+            for (auto& x : devices::all())
+                if (x.id == id)
+                    d = devices::describe (x);
+            Engine eng (host, pool, props);
+            String error;
+            auto slot = eng.makeSlot (d, {}, error, false);
+            if (slot->instance == nullptr)
+                std::cout << "missing " << id << ": " << error << std::endl;
+            t.plugins.push_back (slot);
+            return slot;
+        };
+        auto synth = add (*keys, "poly");
+        add (*drums, "drums");
+        add (*bus, "delay");
+        for (auto* t : { keys.get(), vox.get() })
+            t->getSend (bus->id, true)->levelDb = -9.0f;
+
+        for (int k = 0; k < 2; ++k)
+        {
+            Clip m;
+            m.id = e.newId();
+            m.kind = ClipKind::midi;
+            m.start = k * 8.0 + 0.25;
+            m.length = 7.3;
+            for (int i = 0; i < 24; ++i)
+                m.notes.push_back ({ 48 + (i * 7) % 24, i / 3.0, 0.29, 0.5f + 0.02f * (float) i });
+            m.events.push_back ({ 1.7, { 0xb0, 74, 90 }, 3 });
+            keys->clips.push_back (m);
+            Clip d = m;
+            d.id = e.newId();
+            d.notes.clear();
+            for (int i = 0; i < 29; ++i)
+                d.notes.push_back ({ i % 3 == 0 ? 36 : 42, i * 0.25, 0.1, 0.8f });
+            drums->clips.push_back (d);
+        }
+        Clip a;
+        a.id = e.newId();
+        a.kind = ClipKind::audio;
+        a.file = wavFile;
+        a.start = 0.37;
+        a.length = 9.1;
+        a.sourceOffset = 1234;
+        vox->clips.push_back (a);
+        e.splitClip (*vox, a.id, 5.21);
+        Clip w = a;
+        w.id = e.newId();
+        w.start = 1.0;
+        w.length = 6.0;
+        loop->clips.push_back (w);
+        e.setClipTempo (loop->clips[0], 101.0, true);
+        loop->clips[0].pitchSemitones = 2;
+
+        AutoLane vol;
+        vol.target = AutoTarget::volume();
+        vol.points = { { 0.0, -12.0f, AutoShape::linear, 0.0f }, { 3.3, 0.0f, AutoShape::curve, 0.6f }, { 9.1, -20.0f, AutoShape::step, 0.0f }, { 11.0, -3.0f, AutoShape::linear, 0.0f } };
+        vox->automation.push_back (vol);
+        AutoLane pan;
+        pan.target = AutoTarget::pan();
+        pan.points = { { 0.0, 0.0f, AutoShape::linear, 0.0f } };
+        LfoRegion r1;
+        r1.start = 1.0; r1.end = 6.5; r1.rate = "1/8t"; r1.shape = LfoShape::triangle;
+        LfoRegion r2;
+        r2.start = 7.0; r2.end = 12.0; r2.synced = false; r2.hz = 3.3f; r2.shape = LfoShape::smoothRandom;
+        pan.lfos = { r1, r2 };
+        drums->automation.push_back (pan);
+        if (synth->instance != nullptr)
+            if (auto params = Edit::automatableParameters (*synth); ! params.empty())
+            {
+                AutoLane p;
+                p.target = Edit::parameterTarget (*synth, *params[jmin ((size_t) 3, params.size() - 1)]);
+                p.points = { { 0.0, 0.2f, AutoShape::linear, 0.0f }, { 10.0, 0.8f, AutoShape::linear, 0.0f } };
+                keys->automation.push_back (p);
+            }
+
+        Clip s = keys->clips[0];
+        s.length = 3.0;
+        e.setSlotClip (*keys, 0, s);
+        s.launch.actionA = FollowAction::next;
+        s.length = 2.3;
+        e.setSlotClip (*keys, 1, s);
+        Clip sa = a;
+        sa.length = 2.7;
+        e.setSlotClip (*vox, 0, sa);
+        Clip sw = loop->clips[0];
+        sw.length = 4.0;
+        e.setSlotClip (*loop, 0, sw);
+
+        std::vector<std::shared_ptr<StretchedAudio>> waiting;
+        for (auto& c : loop->clips)
+            waiting.push_back (pool.getStretches().get (c.file, c.stretchRatio (e.tempo), c.pitchShift()));
+        String error;
+        pool.getStretches().waitFor (waiting, {}, error);
+
+        // Each part starts from devices as they were made: an instrument's state would carry over.
+        auto fresh = [&]
+        {
+            for (auto& t : e.allTracks())
+                for (auto& p : t->plugins)
+                    if (p->instance != nullptr)
+                        p->instance->reset(), p->preparedRate = 0.0;
+        };
+        const auto name = String (cs.tempo) + "-" + String (cs.num) + "-" + String (cs.den);
+        fresh();
+        write (name + " offline", renderMix (host, pool, props, e, 256, 0.6, 14.0));
+        e.loopEnabled = true;
+        e.loopStart = bpb;
+        e.loopEnd = bpb * 2.5;
+        fresh();
+        write (name + " loop", renderLive (host, pool, props, e, 256, 48000 * 9, 1, [] (Engine& eng, int64) { eng.metronomeOn = true; }));
+        e.loopEnabled = false;
+        fresh();
+        write (name + " launch", renderLive (host, pool, props, e, 256, 48000 * 9, 1, [&] (Engine& eng, int64 at)
+        {
+            eng.followSeed = 5;
+            if (at == 256 * 100) eng.launchScene (0);
+            if (at == 256 * 700) eng.launchSlot (keys->id, 1);
+            if (at == 256 * 1100) eng.stopTrackClips (vox->id);
+            if (at == 256 * 1300) eng.backToArrangement();
+        }));
+    }
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI juce;
@@ -7702,6 +9141,21 @@ int main (int argc, char** argv)
 
     FakeDevice device (2, 2, 100, 200);
     engine.audioDeviceAboutToStart (&device);
+
+    if (argc >= 3 && String (argv[1]) == "--reference")   // LatheTests --reference <folder>: see writeReference
+    {
+        engine.setEdit (nullptr);
+        return writeReference (host, pool, props, dir, File::getCurrentWorkingDirectory().getChildFile (argv[2]));
+    }
+
+    if (argc >= 2 && String (argv[1]) == "--tempo")   // LatheTests --tempo: just the tempo lane's tests
+    {
+        engine.setEdit (nullptr);
+        tempoTests (host, pool, props, dir);
+        tempoLaunchTests (host, pool, props, dir);
+        tempoFileTests (host, pool, props, dir);
+        return failures == 0 ? 0 : 1;
+    }
 
     std::cout << "Playback" << std::endl;
     {
@@ -7986,7 +9440,7 @@ int main (int argc, char** argv)
         engine.toggleRecord();
         runCallbacks (engine, 100);
         engine.stop();
-        const double spb = edit.samplesPerBeat (48000.0);
+        const double spb = edit.tempoMap (48000.0).startSamplesPerBeat();
         check (gen->clips.size() == 1 && gen->clips[0].notes.size() == 1, "armed on its own track: the generated note is recorded");
         if (! gen->clips.empty() && ! gen->clips[0].notes.empty())
         {
@@ -8088,7 +9542,7 @@ int main (int argc, char** argv)
             gen->arm = true;
             engine.rebuild();
 
-            const int bars4 = (int) (edit.samplesPerBeat (48000.0) * 16 / 256);
+            const int bars4 = (int) (edit.tempoMap (48000.0).startSamplesPerBeat() * 16 / 256);
             auto attempt = [&] (const String& how, int countIn, bool playFirst, double from)
             {
                 gen->clips.clear();
@@ -9657,6 +11111,10 @@ int main (int argc, char** argv)
                         return t.getDynamicObject();
                 return nullptr;
             };
+            auto firstClipLength = [&] (var& p, double beats)
+            {
+                (*track (p, 1)->getProperty ("clips").getArray())[0].getDynamicObject()->setProperty ("length", beats);
+            };
             auto newClip = [] (int id, const String& name, const String& hash)
             {
                 return JSON::parse ("{\"id\":" + String (id) + ",\"kind\":\"audio\",\"name\":\"" + name
@@ -9679,6 +11137,7 @@ int main (int argc, char** argv)
             const auto theirs = edit ([&] (var& p)
             {
                 p.getDynamicObject()->setProperty ("tempo", 104.0);
+                firstClipLength (p, 16.0 * 1.04);   // the same audio, as Lathe's own tempo change keeps it
                 track (p, 1)->setProperty ("volume", -9.0);
                 track (p, 1)->getProperty ("clips").getArray()->add (newClip (11, "Fill", "hf"));
                 p["tracks"].getArray()->add (newTrack (5, "Keys"));
@@ -9759,7 +11218,7 @@ int main (int argc, char** argv)
                    "putting changes back: nothing of yours to put back is said so");
 
             // Their tempo, your tempo: one plain conflict.
-            m = cloud::mergeProjects (base, edit ([] (var& p) { p.getDynamicObject()->setProperty ("tempo", 90.0); }), theirs);
+            m = cloud::mergeProjects (base, edit ([&] (var& p) { p.getDynamicObject()->setProperty ("tempo", 90.0); firstClipLength (p, 16.0 * 0.9); }), theirs);
             check (m.conflicts.size() == 1 && m.conflicts[0].what == "Tempo" && m.conflicts[0].yours.contains ("90.0"),
                    "putting changes back: tempo changed both ways is asked about");
         }
@@ -12254,8 +13713,8 @@ int main (int argc, char** argv)
             engine.play();
             const auto out = runCallbacks (engine, 400);
             engine.stop();
-            const int64 clipStart = (int64) std::llround (4.0 * tp.samplesPerBeat (sr));
-            const int64 startInMarker = clipStart - (int64) std::llround (tp.insertMarker * tp.samplesPerBeat (sr));
+            const int64 clipStart = (int64) std::llround (4.0 * tp.tempoMap (sr).startSamplesPerBeat());
+            const int64 startInMarker = clipStart - (int64) std::llround (tp.insertMarker * tp.tempoMap (sr).startSamplesPerBeat());
             ignoreUnused (startInMarker);
             // Compare a stretch away from the edges against the render, after the track's gain.
             double scale = 0.0;
@@ -15200,6 +16659,9 @@ int main (int argc, char** argv)
     launchInputTests (host, pool, props);
     controllerMapTests (host, pool, props);
     rangeTests (host, pool, props, dir);
+    tempoTests (host, pool, props, dir);
+    tempoLaunchTests (host, pool, props, dir);
+    tempoFileTests (host, pool, props, dir);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

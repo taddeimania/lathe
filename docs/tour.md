@@ -10,7 +10,7 @@ Lathe has one window. The transport is along the top, the song in the middle, an
 
 From left to right:
 
-- **Tempo** and **time signature.** Drag a number up or down to change it (hold Shift for fine steps), or double-click it and type. Lathe has one tempo per song.
+- **Tempo** and **time signature.** Drag a number up or down to change it (hold Shift for fine steps), or double-click it and type. The tempo can change over the song, on the [Tempo lane](automation.md#the-tempo-lane): the box shows the tempo at the playhead, and changing it changes that part of the song.
 - **Click** turns the metronome on and off (**C**). The arrow next to it sets the count-in: see [Recording](recording.md#count-in).
 - **Play**, **Stop** and **Record** (**Space** and **R**). Play starts from the start marker. Stop twice goes back to the start.
 - **Loop** (**L**) plays the loop region over and over. Drag in the top strip of the ruler to set it.

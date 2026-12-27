@@ -143,7 +143,7 @@ Drag a MIDI file (.mid) onto the arrangement, or choose **File > Import MIDI Fil
 - **Onto a MIDI track:** the whole file becomes one clip on that track, where you dropped it (or, from the menu, at the start marker on the selected track). Anything already there in those bars is replaced. This suits a drum groove from a library, even one spread over several tracks of the file. Several files dropped together play one after another.
 - **Anywhere else:** each part of the file (a track of it, or a channel of a one-track file) gets its own new MIDI track, named after it. New tracks have no instrument yet: add one to hear them.
 
-Clips run to the end of the bar their last note ends in. Notes keep their place in beats, so the file plays at the song's tempo; if the file was written at another tempo, the status bar says so. Notes, velocities, controllers, pitch bend and aftertouch come in. An import is one undo step.
+Clips run to the end of the bar their last note ends in. Notes keep their place in beats, so the file plays at the song's tempo; if the file was written at another tempo, the status bar says so. Tempo changes in the file are left out (importing [a folder of stems](arranging.md#a-folder-of-stems-as-a-new-project) takes them). Notes, velocities, controllers, pitch bend and aftertouch come in. An import is one undo step.
 
 ### Exporting
 
@@ -153,7 +153,7 @@ To take MIDI the other way, out to another program or to someone else:
 - **Right-click a MIDI clip > Export as MIDI File...** saves that clip, or every selected MIDI clip, from the bar the first one starts in.
 - **Drag MIDI clips out of Lathe's window**, to the Finder or Explorer or into another program, to drop them there as a .mid file. The clips stay where they were.
 
-The file has the song's tempo and time signature, each track's name and MIDI channel, and the notes, controllers and pitch bend the clips play. A clip's hidden notes past its end are left out. A MIDI file holds notes, not sound: to send the sound, [export audio](exporting.md).
+The file has the song's tempo, its [tempo changes](automation.md#the-tempo-lane) (gradual ones in small steps, as MIDI files have them) and its time signature, each track's name and MIDI channel, and the notes, controllers and pitch bend the clips play. A clip's hidden notes past its end are left out. A MIDI file holds notes, not sound: to send the sound, [export audio](exporting.md).
 
 ## Converting audio to MIDI
 

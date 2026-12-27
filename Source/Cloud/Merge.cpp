@@ -276,11 +276,16 @@ String songWords (const var& base, const var& side, const String& key)
     DynamicObject::Ptr b = new DynamicObject(), a = new DynamicObject();
     b->setProperty (key, copyOf (base[Identifier (key)]));
     a->setProperty (key, copyOf (side[Identifier (key)]));
+    if (key == "tempoLane")   // its words count in bars
+        for (auto* o : { b.get(), a.get() })
+            o->setProperty ("timeSignature", copyOf (base["timeSignature"]));
     if (side[Identifier (key)].isVoid())
         return "removed it";
     // The row is already labelled "Tempo": just the numbers.
     const auto words = wordsFor (var (b.get()), var (a.get()));
-    return key == "tempo" && words.startsWith ("Tempo ") ? words.substring (6) : words;
+    if (key == "tempoLane" && words.startsWith ("Tempo changes: "))
+        return words.substring (15);
+    return (key == "tempo" || key == "tempoLane") && words.startsWith ("Tempo ") && ! words.startsWith ("Tempo change") ? words.substring (6) : words;
 }
 
 String channelLabel (const var& ch, const String& listKey)
@@ -349,12 +354,18 @@ private:
         {
             const Identifier k (key);
             const auto side = pick (base[k], yours[k], theirs[k]);
+            if (side == Side::conflict && (key == "version" || key == "needs"))
+            {
+                // Which file format each saved in isn't a choice: the newer one has it all.
+                setOrRemove (&out, k, jmax ((int) yours[k], (int) theirs[k]));
+                continue;
+            }
             if (side == Side::yours || (side == Side::conflict && key == "loop"))   // the loop region is yours to keep
                 setOrRemove (&out, k, yours[k]);
             else if (side == Side::conflict)
             {
                 const auto mine = copyOf (yours[k]);
-                conflict (key == "timeSignature" ? String ("Time signature") : key == "tempo" ? String ("Tempo") : key == "keys" ? String ("Key changes")
+                conflict (key == "timeSignature" ? String ("Time signature") : key == "tempo" ? String ("Tempo") : key == "tempoLane" ? String ("Tempo changes") : key == "keys" ? String ("Key changes")
                                                 : key == "launchQuantize" ? String ("Launch quantize") : key,
                           songWords (base, yours, key), songWords (base, theirs, key),
                           [k, mine] (var& p) { setOrRemove (p.getDynamicObject(), k, mine); });
@@ -851,7 +862,84 @@ private:
 };
 } // namespace
 
+namespace
+{
+/** A project's own-speed audio clips, from beats to seconds and back. Their seconds are what
+    matters (Edit::retime): merged in beats, a clip measured at one side's tempo would play the
+    wrong stretch of audio at the other's. While it's in seconds, "length" holds seconds. */
+void clipLengths (const var& project, bool toSeconds)
+{
+    const auto lane = automation::tempoLaneFromVar (project["tempoLane"]);
+    const auto map = automation::tempoMap (lane, (double) project.getProperty ("tempo", 120.0), 48000.0);
+    if (auto* tracks = project["tracks"].getArray())
+        for (auto& t : *tracks)
+            if (auto* clips = t["clips"].getArray())
+                for (auto& c : *clips)
+                {
+                    if (c["kind"].toString() != "audio" || ((bool) c["warp"] && (double) c["bpm"] > 0.0))
+                        continue;
+                    const double start = c["start"], length = c["length"];
+                    // (To a tenth of a microsecond, so the same length at two tempos is the same.)
+                    c.getDynamicObject()->setProperty ("length", toSeconds ? std::round (map.secondsBetween (start, start + length) * 1.0e7) / 1.0e7
+                                                                           : map.beatsForSeconds (start, length));
+                }
+}
+
+/** Which lanes show, and how tall, is each person's own: it's no change to the tempo. */
+void dropTempoLaneView (const var& project)
+{
+    if (auto* lane = project["tempoLane"].getDynamicObject())
+    {
+        lane->removeProperty ("shown");
+        lane->removeProperty ("height");
+    }
+}
+} // namespace
+
+static MergeResult mergeSameTempo (const var& base, const var& yours, const var& theirs);
+
 MergeResult mergeProjects (const var& base, const var& yours, const var& theirs)
+{
+    auto tempoOf = [] (const var& p) { return automation::tempoMap (automation::tempoLaneFromVar (p["tempoLane"]), (double) p.getProperty ("tempo", 120.0), 48000.0); };
+    const bool anyLane = base.hasProperty ("tempoLane") || yours.hasProperty ("tempoLane") || theirs.hasProperty ("tempoLane");
+    if (! base.isObject() || (! anyLane && tempoOf (base) == tempoOf (yours) && tempoOf (base) == tempoOf (theirs)))
+        return mergeSameTempo (base, yours, theirs);
+
+    var b = copyOf (base), y = copyOf (yours), t = copyOf (theirs);
+    for (auto* p : { &b, &y, &t })
+    {
+        clipLengths (*p, true);
+        dropTempoLaneView (*p);
+    }
+    auto result = mergeSameTempo (b, y, t);
+    auto finish = [view = copyOf (yours["tempoLane"])] (var& p)
+    {
+        clipLengths (p, false);
+        auto* o = p.getDynamicObject();
+        if (o == nullptr || p["tempoLane"]["points"].size() == 0)
+            return;
+        if (auto* lane = p["tempoLane"].getDynamicObject(); lane != nullptr && view.isObject())
+            for (auto* key : { "shown", "height" })
+                if (view.hasProperty (key))
+                    lane->setProperty (key, view[key]);
+        // The format that has them, whichever side they came from.
+        o->setProperty ("version", jmax ((int) p.getProperty ("version", 1), Edit::kTempoFormat));
+        o->setProperty ("needs", jmax ((int) p.getProperty ("needs", 0), Edit::kTempoFormat));
+    };
+    finish (result.project);
+    // Taking yours can change the tempo, or put in one of your clips: the lengths go by the
+    // tempo the song has after it.
+    for (auto& c : result.conflicts)
+        c.takeYours = [take = std::move (c.takeYours), finish] (var& p)
+        {
+            clipLengths (p, true);
+            take (p);
+            finish (p);
+        };
+    return result;
+}
+
+static MergeResult mergeSameTempo (const var& base, const var& yours, const var& theirs)
 {
     if (! base.isObject())
     {

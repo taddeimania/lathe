@@ -468,7 +468,7 @@ void CloudController::shareListeningLink()
         const auto temp = File::getSpecialLocation (File::tempDirectory).getNonexistentChildFile ("lathe-listen", "");
         s.folder = temp;
         s.baseName = "mix";
-        const double bpm = edit.tempo;
+        const double bpm = edit.tempoAt (s.startBeat);   // a link has one: where the mix starts
 
         auto c = client;
         Engine* engine = &ctx.engine;

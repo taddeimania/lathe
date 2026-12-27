@@ -184,6 +184,7 @@ Edit::Edit()
 void Edit::reset()
 {
     tempo = 120.0;
+    tempoLane = emptyTempoLane();
     timeSigNum = timeSigDen = 4;
     keys.clear();
     loopEnabled = false;
@@ -730,31 +731,151 @@ void Edit::replaceKeys (std::vector<KeyChange> list, double from, double to, Tra
     touched();
 }
 
-void Edit::setTempo (double newTempo)
+bool Edit::retime (const std::function<void()>& change)
 {
-    newTempo = jlimit (20.0, 400.0, newTempo);
-    if (exactlyEqual (newTempo, tempo))
-        return;
-
     // Audio that doesn't follow the song's tempo isn't stretched: keep each such clip covering
     // the same audio. Clips that follow it keep their beats, and the engine stretches them.
-    const double ratio = newTempo / tempo;
+    const auto before = tempoMap();
+    change();
+    const auto after = tempoMap();
+    if (before == after)
+        return false;
+    const bool plain = before.isConstant() && after.isConstant();
+    const double ratio = after.startBpm() / before.startBpm();
     for (auto& t : tracks)
         for (auto& c : t->clips)
-            if (c.kind == ClipKind::audio && ! c.isWarped())
+        {
+            if (! c.isOwnSpeed())
+                continue;
+            if (plain)
                 c.length *= ratio;
+            else if (const double length = after.beatsForSeconds (c.start, before.secondsBetween (c.start, c.end()));
+                     std::abs (length - c.length) > 1.0e-9)   // a clip the change doesn't reach stays as it is
+                c.length = length;
+        }
+    return true;
+}
 
-    tempo = newTempo;
+void Edit::setTempo (double newTempo)
+{
+    newTempo = jlimit (kMinTempo, kMaxTempo, newTempo);
+    if (exactlyEqual (newTempo, tempo))
+        return;
+    retime ([&] { tempo = newTempo; });
     changed();
 }
 
-double Edit::clipSamplesPerBeat (const Clip& c, double sr) const
+String Edit::tempoText (double from, double to) const
 {
-    if (! c.isWarped())
-        return samplesPerBeat (sr);
+    auto bpm = [] (double v) { return String (v, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+    if (! hasTempoLane())
+        return bpm (tempo);
+    const auto range = tempoMap().bpmRange (from, to < 0.0 ? jmax (from, tempoLane.points.back().beat) + 1.0 : to);
+    const auto lo = bpm (range.getStart()), hi = bpm (range.getEnd());
+    return lo == hi ? lo : lo + " to " + hi;
+}
+
+Edit::TempoSection Edit::tempoSectionAt (double beat) const
+{
+    if (! hasTempoLane())
+        return {};
+    const auto& pts = tempoLane.points;
+    auto it = std::upper_bound (pts.begin(), pts.end(), beat + 1.0e-9, [] (double b, const AutoPoint& p) { return b < p.beat; });
+    const int i = jmax (0, (int) (it - pts.begin()) - 1);
+    return { i == 0 ? 0.0 : pts[(size_t) i].beat, i + 1 < (int) pts.size() ? pts[(size_t) i + 1].beat : -1.0, i };
+}
+
+void Edit::setTempoAt (double beat, double newTempo)
+{
+    const auto section = tempoSectionAt (beat);
+    if (section.point < 0)
+    {
+        setTempo (newTempo);
+        return;
+    }
+    auto& value = tempoLane.points[(size_t) section.point].value;
+    const auto v = (float) jlimit (kMinTempo, kMaxTempo, newTempo);
+    if (exactlyEqual (v, value))
+        return;
+    retime ([&] { value = v; });
+    changed();
+}
+
+void Edit::moveClip (Clip& c, double newStart) const
+{
+    if (c.isOwnSpeed() && hasTempoLane())
+    {
+        const auto map = tempoMap();
+        const double length = map.beatsForSeconds (newStart, map.secondsBetween (c.start, c.end()));
+        if (std::abs (length - c.length) > 1.0e-9)
+            c.length = length;
+    }
+    c.start = newStart;
+}
+
+void Edit::liftClip (Clip& c) const
+{
+    c.seconds = c.isOwnSpeed() ? tempoMap().secondsBetween (c.start, c.end()) : 0.0;
+}
+
+void Edit::liftSlotClip (Clip& c) const
+{
+    c.seconds = c.isOwnSpeed() ? c.length * 60.0 / tempo : 0.0;
+}
+
+void Edit::placeClip (Clip& c, double start) const
+{
+    c.start = start;
+    if (c.isOwnSpeed() && c.seconds > 0.0)
+        if (const double length = tempoMap().beatsForSeconds (start, c.seconds); std::abs (length - c.length) > 1.0e-9)
+            c.length = length;
+    c.seconds = 0.0;
+}
+
+double Edit::slotSamplesPerBeat (const Clip& c, double sr) const
+{
     // The stretch is kept within its limits, so a clip far from the song's tempo follows it
     // only as far as they allow.
-    return samplesPerBeat (sr) / c.stretchRatio (tempo);
+    const double spb = sr * 60.0 / tempo;
+    return c.isWarped() ? spb / c.stretchRatio (tempo) : spb;
+}
+
+bool Edit::isSlotClip (const Clip& c) const
+{
+    for (auto& t : tracks)
+        for (auto& [uid, s] : t->slots)
+            if (s.id == c.id)
+                return true;
+    return false;
+}
+
+TempoMap Clip::fileMap (const TempoMap& map) const
+{
+    if (! isWarped())
+        return map;
+    const double sr = map.getSampleRate();
+    if (map.isConstant())
+        return TempoMap::withSamplesPerBeat (map.startSamplesPerBeat() / stretchRatio (map.startBpm()), sr);
+    // The file goes by at the clip's own tempo, except where the stretch's limits stop it
+    // following: past them it goes by at the limit's multiple of the song's.
+    const double low = sourceBpm / kMaxStretch, high = sourceBpm / kMinStretch;   // the song tempos it can follow
+    auto own = [&] (double song) { return jlimit (song * kMinStretch, song * kMaxStretch, sourceBpm); };
+    const auto lines = map.lines();
+    std::vector<TempoMap::Line> out;
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        const auto& l = lines[i];
+        const double end = i + 1 < lines.size() ? lines[i + 1].beat : l.beat;
+        // A line that crosses a limit bends there.
+        std::vector<double> cuts { 0.0, 1.0 };
+        for (double limit : { low, high })
+            if ((l.from < limit) != (l.to < limit) && ! exactlyEqual (l.from, l.to))
+                cuts.push_back (jlimit (0.0, 1.0, (limit - l.from) / (l.to - l.from)));
+        std::sort (cuts.begin(), cuts.end());
+        for (size_t k = 0; k + 1 < cuts.size(); ++k)
+            out.push_back ({ l.beat + (end - l.beat) * cuts[k], own (l.from + (l.to - l.from) * cuts[k]), own (l.from + (l.to - l.from) * cuts[k + 1]) });
+    }
+    return TempoMap::withLines (std::move (out), sr);
 }
 
 void Edit::setClipTempo (Clip& c, double sourceBpm, bool warp)
@@ -762,13 +883,17 @@ void Edit::setClipTempo (Clip& c, double sourceBpm, bool warp)
     if (c.kind != ClipKind::audio)
         return;
     sourceBpm = sourceBpm > 0.0 ? jlimit (Clip::kMinSourceBpm, Clip::kMaxSourceBpm, sourceBpm) : 0.0;
-    // Keep the same audio under the clip: its length in samples of the file stays put.
-    const double before = clipSamplesPerBeat (c, sampleRate);
+    // Keep the same audio under the clip: its length in samples of the file stays put. A launch
+    // clip isn't on the timeline, so its beats count at the song's single tempo.
+    const bool flat = ! hasTempoLane() || isSlotClip (c);
+    const auto before = flat ? TempoMap::withSamplesPerBeat (slotSamplesPerBeat (c, sampleRate), sampleRate) : clipMap (c, sampleRate);
     c.sourceBpm = sourceBpm;
     c.warp = warp && sourceBpm > 0.0;
-    const double after = clipSamplesPerBeat (c, sampleRate);
-    if (before > 0.0 && after > 0.0)
-        c.length = jmax (0.01, c.length * before / after);
+    const auto after = flat ? TempoMap::withSamplesPerBeat (slotSamplesPerBeat (c, sampleRate), sampleRate) : clipMap (c, sampleRate);
+    if (flat)
+        c.length = jmax (0.01, c.length * before.startSamplesPerBeat() / after.startSamplesPerBeat());
+    else
+        c.length = jmax (0.01, after.beatsFor (c.start, before.samplesBetween (c.start, c.end())));
 }
 
 int Edit::semitonesBetweenKeys (int fromRoot, Scale fromScale, int toRoot, Scale toScale)
@@ -817,10 +942,14 @@ void Edit::trimClipStart (Clip& c, double newStart)
 
     if (c.kind == ClipKind::audio)
     {
-        const double spb = clipSamplesPerBeat (c, sampleRate);
+        const auto map = clipMap (c, sampleRate);
         // Can't reveal audio from before the start of the file.
-        delta = jmax (delta, -(double) c.sourceOffset / spb);
-        c.sourceOffset = jmax ((int64) 0, c.sourceOffset + (int64) std::llround (delta * spb));
+        delta = jmax (delta, map.beatsFor (c.start, -(double) c.sourceOffset));
+        // Counted between the samples the two beats play on when the tempo changes, so what's
+        // left plays exactly the samples it did.
+        const int64 moved = map.isConstant() ? (int64) std::llround (delta * map.startSamplesPerBeat())
+                                             : map.samplesAt (c.start + delta) - map.samplesAt (c.start);
+        c.sourceOffset = jmax ((int64) 0, c.sourceOffset + moved);
     }
     else
     {
@@ -970,6 +1099,7 @@ struct CueState
 struct EditSnapshot
 {
     double tempo = 120.0;
+    AutoLane tempoLane;
     int timeSigNum = 4, timeSigDen = 4;
     std::vector<KeyChange> keys;
     std::vector<TrackState> tracks, buses;
@@ -1124,6 +1254,15 @@ static bool sameClips (const std::vector<Clip>& a, const std::vector<Clip>& b)
     return true;
 }
 
+/** The same clips, but audio at its own speed covers other bars: what a tempo change does to it. */
+static bool sameButForLengths (const std::vector<Clip>& a, std::vector<Clip> b)
+{
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i)
+        if (b[i].kind == ClipKind::audio && ! b[i].warp)
+            b[i].length = a[i].length;
+    return sameClips (a, b);
+}
+
 static bool sameSlots (const std::map<String, Clip>& a, const std::map<String, Clip>& b)
 {
     if (a.size() != b.size())
@@ -1206,9 +1345,14 @@ static bool sameTracks (const std::vector<TrackState>& a, const std::vector<Trac
     return true;
 }
 
+static bool sameTempoLane (const AutoLane& a, const AutoLane& b)
+{
+    return a.points == b.points && (a.on == b.on || a.points.empty());   // off with nothing on it is nothing
+}
+
 static bool sameSnapshot (const EditSnapshot& a, const EditSnapshot& b)
 {
-    if (! exactlyEqual (a.tempo, b.tempo) || a.timeSigNum != b.timeSigNum || a.timeSigDen != b.timeSigDen
+    if (! exactlyEqual (a.tempo, b.tempo) || ! sameTempoLane (a.tempoLane, b.tempoLane) || a.timeSigNum != b.timeSigNum || a.timeSigDen != b.timeSigDen
         || a.keys != b.keys || ! sameTracks (a.tracks, b.tracks) || ! sameTracks (a.buses, b.buses) || ! sameTrack (a.master, b.master)
         || a.groups.size() != b.groups.size() || a.cues.size() != b.cues.size()
         || ! sameScenes (a.scenes, b.scenes) || a.launchQuantize != b.launchQuantize || a.songMappings != b.songMappings)
@@ -1261,13 +1405,60 @@ static String describeKeyStep (const std::vector<KeyChange>& before, const std::
     return onTrack.isEmpty() ? String ("Key changes") : "Keys on " + onTrack;
 }
 
+// "Tempo 120 to 128 at bar 33", "Tempo 128 at bar 33", or "Tempo changes" for several at once.
+String describeTempoStep (const AutoLane& a, const AutoLane& b, double beatsPerBar)
+{
+    if (b.points.empty())
+        return "Removed the tempo changes";
+    if (a.points == b.points)
+        return b.on ? "Tempo changes on" : "Tempo changes off";
+    auto bar = [&] (double beat) { return String (beat / beatsPerBar + 1.0, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+    auto bpm = [] (float v) { return String ((double) v, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+    auto without = [] (const std::vector<AutoPoint>& list, const std::vector<AutoPoint>& other)
+    {
+        std::vector<AutoPoint> out;
+        for (auto& p : list)
+            if (std::find (other.begin(), other.end(), p) == other.end())
+                out.push_back (p);
+        return out;
+    };
+    const auto added = without (b.points, a.points), gone = without (a.points, b.points);
+    if (added.size() == 1 && gone.size() == 1)
+    {
+        const auto& p = added[0];
+        const auto& q = gone[0];
+        if (exactlyEqual (p.beat, q.beat) && ! exactlyEqual (p.value, q.value))
+            return "Tempo " + bpm (q.value) + " to " + bpm (p.value) + " at bar " + bar (p.beat);
+        if (! exactlyEqual (p.beat, q.beat))
+            return "Moved the tempo change at bar " + bar (q.beat) + " to bar " + bar (p.beat);
+        return "Tempo change at bar " + bar (p.beat);
+    }
+    if (added.size() == 1 && gone.empty())
+        return "Tempo " + bpm (added[0].value) + " at bar " + bar (added[0].beat);
+    if (a.points.empty() && added.size() == 2 && added[0].beat <= 0.0 && added[0].shape == AutoShape::step)
+        return "Tempo " + bpm (added[0].value) + " to " + bpm (added[1].value) + " at bar " + bar (added[1].beat);   // the first change
+    if (added.empty() && gone.size() == 1)
+        return "Removed the tempo change at bar " + bar (gone[0].beat);
+    if (b.points.size() <= 4)
+    {
+        StringArray all;
+        for (auto& p : b.points)
+            all.add (bpm (p.value) + " at bar " + bar (p.beat));
+        return "Tempo changes: " + all.joinIntoString (", ");
+    }
+    return "Tempo changes: " + String ((int) b.points.size()) + " points";
+}
+
 static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
 {
     StringArray out;
     auto q = [] (const String& name) { return "\"" + name + "\""; };
 
+    const bool tempoChanged = ! exactlyEqual (a.tempo, b.tempo) || ! sameTempoLane (a.tempoLane, b.tempoLane);
     if (! exactlyEqual (a.tempo, b.tempo))
         out.add ("Tempo " + String (b.tempo, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM");
+    if (! sameTempoLane (a.tempoLane, b.tempoLane))
+        out.add (describeTempoStep (a.tempoLane, b.tempoLane, b.timeSigNum * 4.0 / b.timeSigDen));
     if (a.timeSigNum != b.timeSigNum || a.timeSigDen != b.timeSigDen)
         out.add ("Time signature " + String (b.timeSigNum) + "/" + String (b.timeSigDen));
     if (a.keys != b.keys)
@@ -1396,7 +1587,7 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
             out.add ("Output of " + q (name));
         if (x.midiOutput != y.midiOutput || x.midiChannel != y.midiChannel)
             out.add ("MIDI out of " + q (name));
-        if (! sameClips (x.clips, y.clips))
+        if (! sameClips (x.clips, y.clips) && ! (tempoChanged && sameButForLengths (x.clips, y.clips)))
         {
             const int dx = (int) x.clips.size(), dy = (int) y.clips.size();
             if (dy > dx)        out.add ((dy - dx == 1 ? "Added a clip" : "Added " + String (dy - dx) + " clips") + " on " + q (name));
@@ -1516,6 +1707,7 @@ std::shared_ptr<const EditSnapshot> Edit::capture() const
 {
     auto s = std::make_shared<EditSnapshot>();
     s->tempo = tempo;
+    s->tempoLane = tempoLane;
     s->timeSigNum = timeSigNum;
     s->timeSigDen = timeSigDen;
     s->keys = keys;
@@ -1552,6 +1744,14 @@ void Edit::restore (const EditSnapshot& s)
     closeGone (*master);
 
     tempo = s.tempo;
+    {
+        // As with a track's lanes, how it's shown stays as it is now.
+        const bool shown = tempoLane.shown;
+        const float height = tempoLane.height;
+        tempoLane = s.tempoLane;
+        tempoLane.shown = shown;
+        tempoLane.height = height;
+    }
     timeSigNum = s.timeSigNum;
     timeSigDen = s.timeSigDen;
     keys = s.keys;
@@ -2114,7 +2314,7 @@ namespace
     }
     const std::set<String>& knownProjectKeys()
     {
-        static const std::set<String> keys { "format", "version", "needs", "sampleRate", "tempo", "timeSignature", "loop",
+        static const std::set<String> keys { "format", "version", "needs", "sampleRate", "tempo", "tempoLane", "timeSignature", "loop",
                                              "insertMarker", "keys", "notes", "tracks", "groups", "returns", "master", "cues",
                                              "clickInMain", "scenes", "launchQuantize", "songMappings" };
         return keys;
@@ -2281,14 +2481,18 @@ var Edit::toVar (bool asTemplate) const
     o->setProperty ("format", asTemplate ? "lathe-template" : "lathe-project");
     // Lathes from before automation would drop the lanes; newer ones refuse a file that needs more.
     // A song opened from before automation, still without any, stays format 1 (see loadedFormat).
-    // Format 3 only for LFO regions, so songs without them still open in 0.17-0.25.
-    const bool automated = hasAutomation();
-    const int format = hasLfoRegions() ? kLfoFormat : automated ? kAutomationFormat : jlimit (1, kAutomationFormat, loadedFormat);
+    // Format 3 only for LFO regions, so songs without them still open in 0.17-0.25; format 4 only
+    // for a tempo lane.
+    const bool tempoChanges = ! asTemplate && ! tempoLane.points.empty();
+    const bool automated = hasAutomation() || tempoChanges;
+    const int format = tempoChanges ? kTempoFormat : hasLfoRegions() ? kLfoFormat : automated ? kAutomationFormat : jlimit (1, kAutomationFormat, loadedFormat);
     o->setProperty ("version", format);
     if (automated)
         o->setProperty ("needs", format);
     o->setProperty ("sampleRate", sampleRate);
     o->setProperty ("tempo", tempo);
+    if (tempoChanges)
+        o->setProperty ("tempoLane", automation::toVar (tempoLane));
     o->setProperty ("timeSignature", Array<var> { timeSigNum, timeSigDen });
 
     DynamicObject::Ptr loop = new DynamicObject();
@@ -2423,7 +2627,8 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
     loadedFormat = jlimit (1, kFormatVersion, (int) data.getProperty ("version", 1));
 
     sampleRate = data.hasProperty ("sampleRate") ? (double) data["sampleRate"] : 48000.0;
-    tempo = jlimit (20.0, 400.0, data.hasProperty ("tempo") ? (double) data["tempo"] : 120.0);
+    tempo = jlimit (kMinTempo, kMaxTempo, data.hasProperty ("tempo") ? (double) data["tempo"] : 120.0);
+    tempoLane = data["tempoLane"].isObject() ? automation::tempoLaneFromVar (data["tempoLane"]) : emptyTempoLane();
 
     if (auto* ts = data["timeSignature"].getArray(); ts != nullptr && ts->size() == 2)
     {

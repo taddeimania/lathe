@@ -22,6 +22,9 @@ Source/
   Model/NoteEdit.*      the piano roll's note edits without the UI: copy/paste, duplicate, nudge, velocity ramps, legato, split, glue, reverse, invert, quantize with strength and swing
   Model/DrumGrid.*      the Drum Sequencer's steps without the UI: hits in a step, toggle and paint, velocity, lanes (a Drum Sampler's pads or the drum notes), lanes as text for drum_pattern
   Model/Automation.*    automation lanes (docs/automation.md): points, shapes, units, range replace, ramps, JSON; AutoCurve, a lane compiled for playback (samples, declicked steps); plug-in parameter targets (slot tag + parameter id, steps for switches); LFO regions (LfoRegion: waveforms riding on the line, a pure function of position, flatten to points)
+  Model/TempoMap.*      where the song's beats fall in time: beats to samples and back over steps, lines and bends. Everything that
+                        turns one into the other goes through Edit::tempoMap (the Tempo lane, or the song's single tempo);
+                        every tempo change goes through Edit::retime, which keeps own-speed audio's seconds
   Model/ChannelEq.*     the built-in channel EQ: settings, biquads, response curve
   Model/MidiImport.*    reads .mid files into parts and places them as MIDI clips (drag and drop, import_midi)
   Model/MidiExport.*    writes MIDI clips as a .mid file (File menu, clip menu, dragging out, export_midi)
@@ -30,6 +33,9 @@ Source/
   Model/AudioToMidi.*   Convert to MIDI: a melody's notes (the Tuner's YIN) and drum hits (three bands) in an audio clip
   Engine/Stretch.*      clip tempo and pitch (docs/tempo-and-pitch.md): Signalsmith Stretch renders a clip's file stretched/shifted into a
                         disk cache in the background (StretchCache, owned by the AudioPool), the engine plays the render; tempo detection
+  Engine/LiveStretch.*  launch clips that follow a changing tempo, stretched on the audio thread: primed stretchers made ahead
+                        (LiveVoices), and the launch clock in ticks of a beat (SessionTime)
+  UI/TempoLane.*        the Tempo lane under the bar numbers
   UI/ClipTempoPitch.*   the clip menu's Tempo and Pitch panel, Follow Song Tempo, Match Song Key, the clip's title-bar badge
   Engine/Engine.*       audio callback, render snapshot, PDC, recording, metronome, export, launch clips
   Engine/Bounce.*       Bounce Group to Audio Track: a group's bus (or its tracks summed) rendered onto a new audio track; Bounce a range

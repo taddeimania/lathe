@@ -32,6 +32,14 @@ The stretching isn't done while the song plays. When a clip's tempo or pitch cha
 
 Export, Bounce Group to Audio Track, Compare and the assistant's `analyze_mix` wait for any render still going, so they always have the stretched, shifted sound. **Join** bakes it into the new clip (which keeps following the song's tempo if a piece did), and **Convert to MIDI** reads what the clip plays, so notes come out in its new key and on the song's beats.
 
+## Where the song's tempo changes
+
+On a [Tempo lane](automation.md#the-tempo-lane), a clip that follows the song's tempo is stretched along the changes, gradual ones too. Lathe renders just the part the clip plays, when you let go of a point, and only for clips the change reaches. The title bar and the panel show the slowest and fastest tempo under it: **160 > 120-143**. The limits (a quarter to four times the length) hold at every moment along the clip.
+
+- **Join** keeps the tempo changes in the audio. The new clip plays at its own speed and no longer follows the song's tempo, because a clip has one tempo; the status bar says so.
+- **Split** in the middle of a change puts Lathe's usual very short fades at the cut.
+- In the Launch view, such clips are [stretched as they play](launch.md#when-the-tempo-changes).
+
 Trimming a clip that follows the song's tempo moves through the file at the clip's own tempo, so its edges stay on its beats.
 
 ## In the song file and in Lathe Cloud

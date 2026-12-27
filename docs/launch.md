@@ -124,6 +124,16 @@ Launch any of them. Each time round, it either repeats or moves on, so the part 
 
 Put the loop in the slot under the intro. On the intro, set **Then** to Next clip. Leave the loop alone. Launch the intro.
 
+## When the tempo changes
+
+Launch clips follow the song's [Tempo lane](automation.md#the-tempo-lane): they start on the bar, go round on the beat and take their next step on time, through steps and gradual changes.
+
+- **MIDI clips** stay on the beat.
+- **Audio that follows the song's tempo** is stretched as it plays, since it can start anywhere in the song. That takes a little processor time and about 1 MB of memory per playing clip. In a song at one tempo, Lathe plays a finished render instead, as always.
+- **Audio at its own speed** plays as recorded and goes round after the same number of seconds, so it may drift against the bars. Its length in bars counts at the song's single tempo.
+
+Recording what you launch puts it on the arrangement where it played.
+
 ## Playing it with a controller
 
 An Akai APC mini mk2 or APC Key 25 mk2, or a Novation Launchpad Pro MK3, plays the grid with pads that light up in the clips' colours. Plug one in and it works. The Launch view outlines the part of the grid its pads show. See [Control surfaces](controllers.md).

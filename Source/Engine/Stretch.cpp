@@ -18,6 +18,7 @@ namespace
 {
     // Bump when the render changes, so old cache files aren't used.
     constexpr int kRenderVersion = 1;
+    constexpr int kAlongVersion = 1;   // ...and for renders along a change of tempo
     // A fixed seed: the same settings always render the same audio (the stretcher randomises
     // phases a little), so a join or a conversion matches what the engine plays.
     constexpr long kSeed = 0x1a7e;
@@ -38,6 +39,12 @@ namespace
        #endif
     }
 
+    /** How long a render along a tempo is: a little past the clip's end, so rounding never cuts it. */
+    int64 alongLength (const ClipRender& r, double sampleRate)
+    {
+        return (int64) std::llround (r.song.atRate (sampleRate).positionAt (r.beats)) + 64;
+    }
+
     using Stretcher = signalsmith::stretch::SignalsmithStretch<float>;
 
     /** Reads `count` samples of the input (zeros past its end) into chans, from `pos`. */
@@ -51,6 +58,16 @@ namespace
         void read (AudioBuffer<float>& into, int64 pos, int count) const
         {
             into.clear (0, count);
+            if (pos < 0)   // before the file starts: silence, then its start
+            {
+                const auto before = (int) jmin ((int64) count, -pos);
+                if (before < count)
+                {
+                    AudioBuffer<float> rest (into.getArrayOfWritePointers(), into.getNumChannels(), before, count - before);
+                    read (rest, 0, count - before);
+                }
+                return;
+            }
             const auto n = (int) jlimit ((int64) 0, (int64) count, length - pos);
             if (n <= 0)
                 return;
@@ -128,6 +145,56 @@ namespace
         return emit (tail) && (! progress || progress (1.0));
     }
 
+    /** Along a change of tempo: only the part the clip plays. The input goes in in small pieces,
+        and each asks for output up to where the song has got to by then, less the stretcher's own
+        delay, so its beats stay on the song's (within a millisecond, a jump included). It starts
+        with what comes before the clip in the file, so it's settled by the clip's first sample. */
+    bool runAlong (const Input& in, double sampleRate, const ClipRender& r,
+                   const std::function<bool (const AudioBuffer<float>&, int, int)>& write,   // from, count
+                   const std::function<bool (double)>& progress)
+    {
+        const auto song = r.song.atRate (sampleRate), file = r.file.atRate (sampleRate);
+        const int64 outLength = alongLength (r, sampleRate);
+
+        Stretcher st (kSeed);
+        st.presetDefault (in.channels, (float) sampleRate);
+        st.setTransposeSemitones ((float) r.semitones);
+
+        // When (in output samples) the song gets to a place in the file, counted from the clip's start.
+        auto outputAt = [&] (double source) { return song.positionAt (file.beatAt (source)); };
+        const double ratio = file.bpmAt (0.0) / song.bpmAt (0.0);
+        const int64 lead = st.inputLatency() + (int64) std::ceil ((st.outputLatency() + st.blockSamples()) / ratio);
+
+        constexpr int piece = 480;
+        AudioBuffer<float> input (in.channels, piece);
+        AudioBuffer<float> output (in.channels, (int) (piece * Clip::kMaxStretch) + 16);
+        int64 fed = -lead;
+        auto producedBy = [&] (int64 upTo) { return (int64) std::llround (outputAt ((double) (upTo - st.inputLatency())) - st.outputLatency()); };
+        int64 produced = producedBy (fed);
+        int sinceProgress = 0;
+        while (produced < outLength)
+        {
+            in.read (input, r.from + fed, piece);
+            fed += piece;
+            const auto m = (int) jmax ((int64) 0, producedBy (fed) - produced);
+            if (output.getNumSamples() < m)
+                output.setSize (in.channels, m, false, false, true);
+            st.process (input.getArrayOfWritePointers(), piece, output.getArrayOfWritePointers(), m);
+            const auto skip = (int) jlimit ((int64) 0, (int64) m, -produced);
+            const auto keep = (int) jmin ((int64) (m - skip), outLength - jmax ((int64) 0, produced));
+            if (keep > 0 && ! write (output, skip, keep))
+                return false;
+            produced += m;
+            if (++sinceProgress >= 64)
+            {
+                sinceProgress = 0;
+                if (progress && ! progress (0.98 * jlimit (0.0, 1.0, (double) produced / (double) outLength)))
+                    return false;
+            }
+        }
+        return ! progress || progress (1.0);
+    }
+
     String keyFor (const File& source, double ratio, double semitones)
     {
         return source.getFullPathName() + "|" + String (source.getSize()) + "|" + String (source.getLastModificationTime().toMilliseconds())
@@ -172,10 +239,52 @@ File cacheFileFor (const File& source, double ratio, double semitones)
     return getCacheDirectory().getChildFile (File::createLegalFileName (source.getFileNameWithoutExtension()).substring (0, 40) + " " + hash + ".wav");
 }
 
+ClipRender renderFor (const Clip& c, const TempoMap& song)
+{
+    ClipRender r;
+    r.source = c.file;
+    r.semitones = c.pitchShift();
+    if (c.isWarped() && ! song.isSteady (c.start, c.end()))
+    {
+        r.follows = true;
+        r.song = song.part (c.start, c.end());
+        r.file = c.fileMap (r.song);
+        r.beats = c.length;
+        r.from = c.sourceOffset;
+        // The limits can hold it to one stretch all along, but where it's at the limit doesn't matter:
+        // it's rendered along the tempo either way.
+        return r;
+    }
+    r.ratio = c.stretchRatio (song.bpmAt (c.start));
+    r.offset = r.needed() ? (int64) std::llround ((double) c.sourceOffset * r.ratio) : c.sourceOffset;
+    return r;
+}
+
+File cacheFileFor (const ClipRender& r)
+{
+    if (! r.follows)
+        return cacheFileFor (r.source, r.ratio, r.semitones);
+    // Everything the audio depends on: the part of the file, and the tempo under it.
+    String key = keyFor (r.source, 1.0, r.semitones);
+    key << "|along " << kAlongVersion << "|" << r.from << "|" << String (r.beats, 9);
+    for (auto* map : { &r.song, &r.file })
+        for (auto& l : map->lines())
+            key << "|" << String (l.beat, 9) << " " << String (l.from, 6) << " " << String (l.to, 6);
+    const auto hash = String::toHexString (key.hashCode64()).paddedLeft ('0', 16);
+    return getCacheDirectory().getChildFile (File::createLegalFileName (r.source.getFileNameWithoutExtension()).substring (0, 40) + " " + hash + ".wav");
+}
+
 Result renderFile (AudioFormatReader& reader, double ratio, double semitones, const File& dest,
                    const std::function<bool (double)>& progress)
 {
-    ratio = jlimit (Clip::kMinStretch, Clip::kMaxStretch, ratio);
+    ClipRender r;
+    r.ratio = jlimit (Clip::kMinStretch, Clip::kMaxStretch, ratio);
+    r.semitones = semitones;
+    return renderFile (reader, r, dest, progress);
+}
+
+Result renderFile (AudioFormatReader& reader, const ClipRender& r, const File& dest, const std::function<bool (double)>& progress)
+{
     Input in;
     in.reader = &reader;
     in.length = reader.lengthInSamples;
@@ -201,15 +310,15 @@ Result renderFile (AudioFormatReader& reader, double ratio, double semitones, co
     }
 
     bool full = false;
-    const bool ok = run (in, reader.sampleRate, ratio, semitones,
-                         [&] (const AudioBuffer<float>& b, int n)
-                         {
-                             if (writer->writeFromAudioSampleBuffer (b, 0, n))
-                                 return true;
-                             full = true;
-                             return false;
-                         },
-                         progress);
+    auto save = [&] (const AudioBuffer<float>& b, int from, int n)
+    {
+        if (writer->writeFromAudioSampleBuffer (b, from, n))
+            return true;
+        full = true;
+        return false;
+    };
+    const bool ok = r.follows ? runAlong (in, reader.sampleRate, r, save, progress)
+                              : run (in, reader.sampleRate, r.ratio, r.semitones, [&] (const AudioBuffer<float>& b, int n) { return save (b, 0, n); }, progress);
     writer.reset();
     if (! ok)
     {
@@ -250,26 +359,44 @@ void renderBuffer (const AudioBuffer<float>& source, double sampleRate, double r
          {});
 }
 
-File ensureRendered (const File& source, double ratio, double semitones, AudioFormatManager& formats, String& error,
-                     const std::function<bool (double)>& progress)
+void renderAlong (const AudioBuffer<float>& source, double sampleRate, const ClipRender& r, AudioBuffer<float>& out)
 {
-    ratio = jlimit (Clip::kMinStretch, Clip::kMaxStretch, ratio);
-    const auto dest = cacheFileFor (source, ratio, semitones);
+    Input in;
+    in.buffer = &source;
+    in.length = source.getNumSamples();
+    in.channels = jlimit (1, 2, source.getNumChannels());
+    out.setSize (in.channels, (int) alongLength (r, sampleRate));
+    out.clear();
+    int at = 0;
+    runAlong (in, sampleRate, r,
+              [&] (const AudioBuffer<float>& b, int from, int n)
+              {
+                  for (int ch = 0; ch < in.channels; ++ch)
+                      out.copyFrom (ch, at, b, ch, from, n);
+                  at += n;
+                  return true;
+              },
+              {});
+}
+
+File ensureRendered (const ClipRender& r, AudioFormatManager& formats, String& error, const std::function<bool (double)>& progress)
+{
+    const auto dest = cacheFileFor (r);
     if (dest.existsAsFile())
     {
         dest.setLastAccessTime (Time::getCurrentTime());
         return dest;
     }
-    std::unique_ptr<AudioFormatReader> reader (formats.createReaderFor (source));
+    std::unique_ptr<AudioFormatReader> reader (formats.createReaderFor (r.source));
     if (reader == nullptr)
     {
-        error = "Couldn't read " + source.getFileName() + ".";
+        error = "Couldn't read " + r.source.getFileName() + ".";
         return {};
     }
-    const auto r = renderFile (*reader, ratio, semitones, dest, progress);
-    if (r.failed())
+    const auto done = renderFile (*reader, r, dest, progress);
+    if (done.failed())
     {
-        error = r.getErrorMessage();
+        error = done.getErrorMessage();
         return {};
     }
     return dest;
@@ -423,7 +550,8 @@ double detectClipTempo (const Edit& edit, const Clip& clip, AudioFormatManager& 
     if (reader == nullptr)
         return 0.0;
     int64 from = jlimit ((int64) 0, reader->lengthInSamples, clip.sourceOffset);
-    int64 length = jmin (reader->lengthInSamples - from, (int64) std::llround (clip.length * edit.clipSamplesPerBeat (clip, reader->sampleRate)));
+    int64 length = jmin (reader->lengthInSamples - from, (int64) std::llround (edit.isSlotClip (clip) ? clip.length * edit.slotSamplesPerBeat (clip, reader->sampleRate)
+                                                                                                                         : edit.clipMap (clip, reader->sampleRate).samplesBetween (clip.start, clip.end())));
     if (length < (int64) (reader->sampleRate * 8.0))
     {
         from = 0;
@@ -434,9 +562,14 @@ double detectClipTempo (const Edit& edit, const Clip& clip, AudioFormatManager& 
 
 String renderState (const Edit& edit, const Clip& clip, StretchCache& cache)
 {
-    if (! clip.needsStretch (edit.tempo))
+    const bool slot = edit.isSlotClip (clip);
+    const auto song = edit.tempoMap();
+    if (slot && ! song.isConstant() && clip.isWarped())
+        return {};   // stretched as it plays (LiveStretch.h)
+    const auto r = renderFor (clip, slot && ! song.isConstant() ? TempoMap (edit.tempo, edit.sampleRate) : song);
+    if (! r.needed())
         return {};
-    auto s = cache.get (clip.file, clip.stretchRatio (edit.tempo), clip.pitchShift());
+    auto s = cache.get (r);
     if (s == nullptr)
         return clip.file.existsAsFile() ? String() : String ("failed: the file is missing");
     switch (s->state.load (std::memory_order_acquire))
@@ -463,11 +596,19 @@ StretchCache::~StretchCache()
 
 std::shared_ptr<StretchedAudio> StretchCache::get (const File& source, double ratio, double semitones)
 {
-    ratio = jlimit (Clip::kMinStretch, Clip::kMaxStretch, ratio);
-    if ((std::abs (ratio - 1.0) < 1.0e-9 && std::abs (semitones) < 1.0e-6) || ! source.existsAsFile())
+    stretch::ClipRender r;
+    r.source = source;
+    r.ratio = jlimit (Clip::kMinStretch, Clip::kMaxStretch, ratio);
+    r.semitones = semitones;
+    return get (r);
+}
+
+std::shared_ptr<StretchedAudio> StretchCache::get (const stretch::ClipRender& r)
+{
+    if (! r.needed() || ! r.source.existsAsFile())
         return {};
 
-    const auto file = stretch::cacheFileFor (source, ratio, semitones);
+    const auto file = stretch::cacheFileFor (r);
     const auto key = file.getFullPathName();
     {
         const ScopedLock sl (lock);
@@ -476,10 +617,9 @@ std::shared_ptr<StretchedAudio> StretchCache::get (const File& source, double ra
     }
 
     auto s = std::make_shared<StretchedAudio>();
-    s->source = source;
+    s->render = r;
+    s->source = r.source;
     s->file = file;
-    s->ratio = ratio;
-    s->semitones = semitones;
 
     auto map = [] (const File& f) -> std::shared_ptr<AudioFileSource>
     {
@@ -528,7 +668,7 @@ void StretchCache::start (const std::shared_ptr<StretchedAudio>& s)
         if (job == nullptr || ! alivePtr->load())
             return;
         const auto source = job->source, file = job->file;
-        const double ratio = job->ratio, semitones = job->semitones;
+        const auto render = job->render;
         job.reset();   // don't keep it alive: once nothing wants it, the render stops
 
         AudioFormatManager formats;
@@ -537,7 +677,7 @@ void StretchCache::start (const std::shared_ptr<StretchedAudio>& s)
         std::unique_ptr<AudioFormatReader> reader (formats.createReaderFor (source));
         Result r = reader != nullptr ? Result::ok() : Result::fail ("Couldn't read " + source.getFileName() + ".");
         if (r.wasOk())
-            r = stretch::renderFile (*reader, ratio, semitones, file, [&weak, &alivePtr, self] (double p)
+            r = stretch::renderFile (*reader, render, file, [&weak, &alivePtr, self] (double p)
             {
                 if (! alivePtr->load())
                     return false;

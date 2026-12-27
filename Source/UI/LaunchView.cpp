@@ -38,7 +38,7 @@ double longestClip (AppContext& ctx, const Clip& c)
 {
     if (c.kind == ClipKind::audio)
         if (auto src = ctx.pool.get (c.file))
-            return (double) (src->lengthInSamples - c.sourceOffset) / ctx.edit.clipSamplesPerBeat (c, src->sampleRate);
+            return (double) (src->lengthInSamples - c.sourceOffset) / ctx.edit.slotSamplesPerBeat (c, src->sampleRate);
     return 1.0e9;
 }
 
@@ -1619,7 +1619,7 @@ void LaunchView::importFilesAt (const Array<File>& files, int track, int row)
             c.kind = ClipKind::audio;
             c.name = audio[i].getFileNameWithoutExtension();
             c.file = file;
-            c.length = (double) src->lengthInSamples / context.edit.samplesPerBeat (src->sampleRate);
+            c.length = (double) src->lengthInSamples / context.edit.slotSamplesPerBeat (c, src->sampleRate);
             // A loop cut to the beat but a few samples out still has to loop in time.
             const double whole = std::round (c.length);
             if (whole >= 1.0 && std::abs (c.length - whole) < 0.005 * whole && std::abs (c.length - whole) < 0.05)

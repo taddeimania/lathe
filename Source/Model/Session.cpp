@@ -170,6 +170,10 @@ bool Edit::setSlotClip (Track& t, int row, Clip c)
         return false;
     c.id = newId();
     c.start = 0.0;
+    if (c.isOwnSpeed() && c.seconds > 0.0)   // its beats count at the song's single tempo here
+        if (const double length = c.seconds * tempo / 60.0; std::abs (length - c.length) > 1.0e-9)
+            c.length = length;
+    c.seconds = 0.0;
     c.length = jmax (0.01, c.length);
     t.slots[scenes[(size_t) row].uid] = std::move (c);
     return true;
@@ -268,7 +272,11 @@ bool Edit::hasSession() const
 int Edit::copyClipToSlot (Track& t, int clipId, int row)
 {
     auto* c = t.findClip (clipId);
-    if (c == nullptr || ! setSlotClip (t, row, *c))
+    if (c == nullptr)
+        return -1;
+    auto copy = *c;
+    liftClip (copy);
+    if (! setSlotClip (t, row, copy))
         return -1;
     return slotClip (t, row)->id;
 }
@@ -280,7 +288,8 @@ int Edit::copySlotToArrangement (Track& t, int row, double beat)
         return -1;
     Clip c = *s;
     c.id = newId();
-    c.start = jmax (0.0, beat);
+    liftSlotClip (c);
+    placeClip (c, jmax (0.0, beat));
     clearRange (t, c.start, c.end());
     t.clips.push_back (c);
     return c.id;
@@ -297,6 +306,7 @@ std::vector<Edit::SessionItem> Edit::slotItems (const std::set<SlotRef>& refs, i
                 if (const auto* c = slotClip (*tracks[(size_t) t], row))
                 {
                     items.push_back ({ *c, t, row, tracks[(size_t) t]->kind });
+                    liftSlotClip (items.back().clip);
                     topTrack = topTrack < 0 ? t : jmin (topTrack, t);
                     topRow = topRow < 0 ? row : jmin (topRow, row);
                 }
@@ -325,7 +335,10 @@ std::vector<Edit::SessionItem> Edit::arrangementItems (const std::set<std::pair<
         if (! clips.empty() && topTrack < 0)
             topTrack = t;
         for (int row = 0; row < (int) clips.size(); ++row)
+        {
             items.push_back ({ *clips[(size_t) row], t - topTrack, row, track.kind });
+            liftClip (items.back().clip);
+        }
     }
     double first = std::numeric_limits<double>::max();
     for (auto& i : items) first = jmin (first, i.clip.start);
@@ -419,7 +432,7 @@ std::set<std::pair<int, int>> Edit::placeOnArrangement (const std::vector<Sessio
         auto& t = *tracks[(size_t) (topTrack + i.trackOffset)];
         Clip c = i.clip;
         c.id = newId();
-        c.start = at;
+        placeClip (c, at);
         at = c.end();
         clearRange (t, c.start, c.end());
         t.clips.push_back (c);
@@ -444,8 +457,100 @@ int Edit::newSlotClip (Track& t, int row)
 // Recording what you launch onto the arrangement (docs/launch.md). The engine logs, per track,
 // what played when; this lays it out as ordinary arrangement clips that play back as it played.
 
-std::vector<int> Edit::writeLaunchRecording (const std::vector<LaunchSpan>& spans, double spb)
+namespace
 {
+    /** The beat a sample of the song is on. A beat plays on the sample it rounds to, so with a
+        changing tempo it's the likely one that does: a 96th of a beat, if there is one. */
+    double beatOnSample (const TempoMap& map, int64 sample)
+    {
+        const double beat = map.beatAt ((double) sample);
+        if (map.isConstant())
+            return beat;
+        const double line = std::round (beat * 96.0) / 96.0;
+        return map.samplesAt (line) == sample ? line : beat;
+    }
+}
+
+/** What a launch clip played from one launch, onto the arrangement, when the song's tempo changes:
+    notes and audio that follows the tempo go by the beat, audio at its own speed by the clock. */
+void Edit::writeLaunchRun (std::vector<Clip>& made, const Clip& src, const TempoMap& map, int64 from, int64 to, int64 launchedAt, double launchedBeat) const
+{
+    const double start = beatOnSample (map, from), end = beatOnSample (map, to);
+    const bool loops = src.launch.loop;
+    if (src.isOwnSpeed())
+    {
+        const int64 pass = jmax ((int64) 1, (int64) std::llround (src.length * slotSamplesPerBeat (src, map.getSampleRate())));
+        for (int64 k = jmax ((int64) 0, (from - launchedAt) / pass); launchedAt + k * pass < to && (k == 0 || loops); ++k)
+        {
+            const int64 at = launchedAt + k * pass, a = jmax (from, at), b = jmin (to, at + pass);
+            if (b <= a)
+                continue;
+            Clip c = src;
+            c.start = beatOnSample (map, a);
+            c.length = beatOnSample (map, b) - c.start;
+            c.sourceOffset = src.sourceOffset + (a - at);
+            made.push_back (std::move (c));
+        }
+        return;
+    }
+
+    const auto firstPass = (int64) jmax (0.0, std::floor ((start - launchedBeat) / src.length + 1.0e-9));
+    if (src.kind == ClipKind::audio)
+    {
+        const double perBeat = map.getSampleRate() * 60.0 / src.sourceBpm;
+        for (int64 k = firstPass; launchedBeat + (double) k * src.length < end - 1.0e-9 && (k == 0 || loops); ++k)
+        {
+            const double at = launchedBeat + (double) k * src.length, a = jmax (start, at), b = jmin (end, at + src.length);
+            if (b <= a + 1.0e-9)
+                continue;
+            Clip c = src;
+            c.start = a;
+            c.length = b - a;
+            c.sourceOffset = src.sourceOffset + (int64) std::llround ((a - at) * perBeat);
+            made.push_back (std::move (c));
+        }
+        return;
+    }
+
+    Clip c = src;
+    c.start = start;
+    c.length = end - start;
+    c.notes.clear();
+    c.events.clear();
+    c.laneLoops.clear();   // its notes are written out: nothing repeats by itself
+    for (int64 k = firstPass; launchedBeat + (double) k * src.length < end && (k == 0 || loops); ++k)
+    {
+        const double at = launchedBeat + (double) k * src.length;
+        // Only what was heard (as writeLaunchRecording).
+        auto heard = [&] (double beat)
+        {
+            const int64 s = map.samplesAt (at + beat);
+            return beat >= 0.0 && beat < src.length && s >= from && s < to;
+        };
+        for (auto& n : src.notes)
+            if (heard (n.start))
+            {
+                Note m = n;
+                m.start = jmax (0.0, at + n.start - start);
+                m.length = jmax (1.0e-6, jmin (jmin (n.start + n.length, src.length) - n.start, c.length - m.start));
+                c.notes.push_back (m);
+            }
+        for (auto& e : src.events)
+            if (e.size > 0 && heard (e.beat))
+            {
+                MidiEvent m = e;
+                m.beat = jmax (0.0, at + e.beat - start);
+                c.events.push_back (m);
+            }
+    }
+    std::stable_sort (c.notes.begin(), c.notes.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
+    std::stable_sort (c.events.begin(), c.events.end(), [] (const MidiEvent& a, const MidiEvent& b) { return a.beat < b.beat; });
+    made.push_back (std::move (c));
+}
+
+std::vector<int> Edit::writeLaunchRecording (const std::vector<LaunchSpan>& spans, const TempoMap& map)
+{
+    const double spb = map.startSamplesPerBeat();
     std::vector<int> changedTracks;
     if (spb <= 0.0)
         return changedTracks;
@@ -474,7 +579,7 @@ std::vector<int> Edit::writeLaunchRecording (const std::vector<LaunchSpan>& span
             }
 
         // What played: runs of one launch (a launch clip from one launch to its stop or switch).
-        struct Run { const Clip* clip; int64 from, to, launchedAt; };
+        struct Run { const Clip* clip; int64 from, to, launchedAt; double launchedBeat; };
         std::vector<Run> runs;
         const auto kind = t->isMidi() ? ClipKind::midi : ClipKind::audio;
         for (auto* s : list)
@@ -488,7 +593,7 @@ std::vector<int> Edit::writeLaunchRecording (const std::vector<LaunchSpan>& span
             if (! runs.empty() && runs.back().clip == c && runs.back().to == s->from && runs.back().launchedAt == s->launchedAt)
                 runs.back().to = s->to;
             else
-                runs.push_back ({ c, s->from, s->to, s->launchedAt });
+                runs.push_back ({ c, s->from, s->to, s->launchedAt, s->launchedBeat });
         }
         if (silent.empty() && runs.empty())
             continue;
@@ -497,8 +602,13 @@ std::vector<int> Edit::writeLaunchRecording (const std::vector<LaunchSpan>& span
         for (auto& r : runs)
         {
             const Clip& src = *r.clip;
+            if (! map.isConstant())
+            {
+                writeLaunchRun (made, src, map, r.from, r.to, r.launchedAt, r.launchedBeat);
+                continue;
+            }
             // Passes as the engine plays them: every `pass` samples from the launch.
-            const int64 pass = jmax ((int64) 1, (int64) std::llround (src.length * spb));
+            const int64 pass = jmax ((int64) 1, (int64) std::llround (src.length * (src.isOwnSpeed() ? slotSamplesPerBeat (src, map.getSampleRate()) : spb)));
             const int64 firstPass = jmax ((int64) 0, (r.from - r.launchedAt) / pass);
             const bool loops = src.launch.loop;
 
@@ -550,8 +660,8 @@ std::vector<int> Edit::writeLaunchRecording (const std::vector<LaunchSpan>& span
             {
                 // A clip per pass, all playing the slot's file. Clips of one file that touch play
                 // straight on (no fade between them), as the loop did.
-                const bool stretched = src.needsStretch (tempo);
-                const double ratio = src.stretchRatio (tempo);
+                const bool stretched = src.needsStretch (map.startBpm());
+                const double ratio = src.stretchRatio (map.startBpm());
                 auto offsetFor = [&] (int64 phase) -> int64
                 {
                     if (phase <= 0)
@@ -586,7 +696,7 @@ std::vector<int> Edit::writeLaunchRecording (const std::vector<LaunchSpan>& span
 
         for (auto& [a, b] : silent)
         {
-            const double from = (double) a / spb, to = (double) b / spb;
+            const double from = beatOnSample (map, a), to = beatOnSample (map, b);
             // An arrangement note that began before the track came back to its arrangement wasn't
             // heard after it (the arrangement only plays notes that start once it's back), so the
             // clip left after the cleared stretch leaves it out too.

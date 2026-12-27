@@ -521,6 +521,9 @@ String requiredAppVersion (const var& project)
             }
         return n;
     };
+    // Tempo changes (0.30.0): older Lathes refuse the file (format 4).
+    if (project["tempoLane"]["points"].size() > 0)
+        return Edit::kTempoAppVersion;
     int n = jmax (project.hasProperty ("scenes") || project.hasProperty ("launchQuantize") ? 7 : 0, need (project["master"]));
     for (auto* key : { "tracks", "returns" })
         if (auto* list = project[key].getArray())

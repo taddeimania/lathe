@@ -245,14 +245,19 @@ private:
         const ScopedValueSetter<bool> busy (updating, true);
         title.setText ("Tempo and Pitch: " + c->name, dontSendNotification);
 
-        bpm.setValue (c->sourceBpm > 0.0 ? c->sourceBpm : ctx.edit.tempo, dontSendNotification);
+        bpm.setValue (c->sourceBpm > 0.0 ? c->sourceBpm : ctx.edit.tempoAt (c->start), dontSendNotification);
         bpm.setTextValueSuffix (c->sourceBpm > 0.0 ? " BPM" : " BPM?");
         doubleButton.setEnabled (c->sourceBpm > 0.0 && c->sourceBpm * 2.0 <= Clip::kMaxSourceBpm);
         halfButton.setEnabled (c->sourceBpm > 0.0 && c->sourceBpm * 0.5 >= Clip::kMinSourceBpm);
         follow.setToggleState (c->isWarped(), dontSendNotification);
         if (c->isWarped())
-            followInfo.setText ("song " + bpmText (ctx.edit.tempo) + ": plays at " + String (100.0 / c->stretchRatio (ctx.edit.tempo), 1) + "%",
+        {
+            const auto song = songTempo (*c);
+            const auto slow = String (100.0 / c->stretchRatio (song.getStart()), 1), fast = String (100.0 / c->stretchRatio (song.getEnd()), 1);
+            followInfo.setText ("song " + bpmText (song.getStart()) + (song.isEmpty() ? String() : "-" + bpmText (song.getEnd()))
+                                    + ": plays at " + slow + (slow == fast ? String() : "-" + fast) + "%",
                                 dontSendNotification);
+        }
         else
             followInfo.setText (c->sourceBpm > 0.0 ? "plays at its own speed" : "tempo not set", dontSendNotification);
 
@@ -291,8 +296,16 @@ private:
     void changeListenerCallback (ChangeBroadcaster*) override   { refresh(); }
     void timerCallback() override
     {
-        if (auto* c = clip(); c != nullptr && c->needsStretch (ctx.edit.tempo))
+        if (auto* c = clip(); c != nullptr && (c->isWarped() || c->needsStretch (ctx.edit.tempo)))
             refresh();
+    }
+
+    /** The song's tempo under the clip: its lowest and highest. A launch clip can play anywhere:
+        it goes by the song's single tempo. */
+    Range<double> songTempo (const Clip& c) const
+    {
+        const auto t = ctx.edit.findTrack (trackId);
+        return t != nullptr && t->isSlotClip (c.id) ? Range<double> (ctx.edit.tempo, ctx.edit.tempo) : ctx.edit.tempoMap().bpmRange (c.start, c.end());
     }
 
     AppContext& ctx;
@@ -367,7 +380,10 @@ String tempoPitchBadge (const Edit& edit, const Clip& c)
         return {};
     StringArray parts;
     if (c.isWarped())
-        parts.add (bpmText (c.sourceBpm) + " > " + bpmText (edit.tempo));
+    {
+        const auto song = edit.hasTempoLane() ? edit.tempoMap().bpmRange (c.start, c.end()) : Range<double> (edit.tempo, edit.tempo);
+        parts.add (bpmText (c.sourceBpm) + " > " + bpmText (song.getStart()) + (song.isEmpty() ? String() : "-" + bpmText (song.getEnd())));
+    }
     if (c.pitchSemitones != 0 || c.pitchCents != 0)
         parts.add (c.pitchCents == 0 ? signedText (c.pitchSemitones) + " st"
                                      : (c.pitchShift() > 0.0 ? "+" : "") + String (c.pitchShift(), 2) + " st");

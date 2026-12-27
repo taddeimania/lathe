@@ -57,6 +57,27 @@ Contents read (InputStream& in, const String& fallbackName)
             if (secsPerQuarter > 0.0)
                 out.tempo = 60.0 / secsPerQuarter;
         }
+        if (! smpte)
+        {
+            // Until a file says a tempo, it's 120.
+            auto& list = out.tempoChanges;
+            for (int i = 0; i < tempos.getNumEvents(); ++i)
+            {
+                const auto& m = tempos.getEventPointer (i)->message;
+                const double seconds = m.getTempoSecondsPerQuarterNote(), beat = m.getTimeStamp() / (double) timeFormat;
+                if (seconds <= 0.0)
+                    continue;
+                const auto bpm = (float) (std::round (jlimit (kMinTempo, kMaxTempo, 60.0 / seconds) * 10000.0) / 10000.0);
+                if (list.empty() && beat > 0.0)
+                    list.push_back ({ 0.0, 120.0f, AutoShape::step, 0.0f });
+                if (! list.empty() && beat <= list.back().beat)
+                    list.back().value = bpm;   // two at once: the last one counts
+                else if (list.empty() || ! exactlyEqual (list.back().value, bpm))
+                    list.push_back ({ beat, bpm, AutoShape::step, 0.0f });
+            }
+            if (list.size() < 2)
+                list.clear();
+        }
         if (sigs.getNumEvents() > 0)
             sigs.getEventPointer (0)->message.getTimeSignatureInfo (out.timeSigNum, out.timeSigDen);
     }

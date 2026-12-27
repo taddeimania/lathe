@@ -10,6 +10,7 @@ float minValue (AutoKind k) noexcept
     {
         case AutoKind::volume: case AutoKind::send: return kSilenceDb;
         case AutoKind::pan:  return -1.0f;
+        case AutoKind::tempo: return (float) kMinTempo;
         default:             return 0.0f;
     }
 }
@@ -19,13 +20,14 @@ float maxValue (AutoKind k) noexcept
     switch (k)
     {
         case AutoKind::volume: case AutoKind::send: return 6.0f;
+        case AutoKind::tempo: return (float) kMaxTempo;
         default: return 1.0f;
     }
 }
 
 float defaultValue (AutoKind k) noexcept
 {
-    return k == AutoKind::send ? kSilenceDb : 0.0f;
+    return k == AutoKind::send ? kSilenceDb : k == AutoKind::tempo ? 120.0f : 0.0f;
 }
 
 float clampValue (AutoKind k, float v) noexcept
@@ -41,6 +43,8 @@ float clampValue (AutoKind k, float v) noexcept
 float toCurve (AutoKind k, float v) noexcept
 {
     v = clampValue (k, v);
+    if (k == AutoKind::tempo)   // even in BPM
+        return (float) ((v - kMinTempo) / (kMaxTempo - kMinTempo));
     return (k == AutoKind::volume || k == AutoKind::send) ? dbToFaderPos (v) : v;
 }
 
@@ -48,6 +52,8 @@ float fromCurve (AutoKind k, float c) noexcept
 {
     if (k == AutoKind::volume || k == AutoKind::send)
         return faderPosToDb (jlimit (0.0f, 1.0f, c));
+    if (k == AutoKind::tempo)
+        return clampValue (k, (float) (kMinTempo + (kMaxTempo - kMinTempo) * (double) c));
     return clampValue (k, c);
 }
 
@@ -81,6 +87,8 @@ String formatValue (AutoKind k, float v)
             return v >= 0.5f ? "muted" : "on";
         case AutoKind::param:
             return String (roundToInt (v * 1000.0f) / 10.0f, 1) + "%";
+        case AutoKind::tempo:
+            return String ((double) v, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM";
         default:
             return String (v, 3);
     }
@@ -145,6 +153,15 @@ bool parseValue (AutoKind k, const String& text, float& out)
         return true;
     }
 
+    if (k == AutoKind::tempo)
+    {
+        s = s.replace ("bpm", "").trim();
+        if (! s.containsOnly (".0123456789") || ! s.containsAnyOf ("0123456789"))
+            return false;
+        out = clampValue (k, s.getFloatValue());
+        return true;
+    }
+
     // dB
     s = s.replace ("db", "").trim();
     if (s == "-inf" || s == "inf" || s == "-infinity" || s == "off" || s == "silent" || s == "silence")
@@ -167,6 +184,7 @@ String kindName (AutoKind k)
         case AutoKind::mute:   return "Mute";
         case AutoKind::send:   return "Send";
         case AutoKind::param:  return "Parameter";
+        case AutoKind::tempo:  return "Tempo";
         default:               return "Unknown";
     }
 }
@@ -180,6 +198,7 @@ String kindId (AutoKind k)
         case AutoKind::mute:   return "mute";
         case AutoKind::send:   return "send";
         case AutoKind::param:  return "param";
+        case AutoKind::tempo:  return "tempo";
         default:               return "unknown";
     }
 }
@@ -191,6 +210,7 @@ AutoKind kindFromId (const String& s) noexcept
     if (s == "mute")   return AutoKind::mute;
     if (s == "send")   return AutoKind::send;
     if (s == "param")  return AutoKind::param;
+    // "tempo" isn't one a track can have: see tempoLaneFromVar.
     return AutoKind::unknown;
 }
 
@@ -435,12 +455,12 @@ std::vector<AutoPoint> pointsOver (const AutoLane& lane, double from, double to)
 namespace
 {
     /** The part of a region from `at` on, its waveform staying where it was. */
-    LfoRegion lfoFrom (const LfoRegion& r, double at, double beatsPerBar, double tempo)
+    LfoRegion lfoFrom (const LfoRegion& r, double at, double beatsPerBar, const TempoMap& tempo)
     {
         auto right = r;
         if (at > r.start)
         {
-            const double cycles = (at - r.start) / lfoPeriodBeats (r, beatsPerBar, tempo) + r.phase;
+            const double cycles = lfoCyclesAt (r, at, beatsPerBar, tempo) + r.phase;
             right.phase = (float) (cycles - std::floor (cycles));
             if (right.phase >= 1.0f)
                 right.phase = 0.0f;
@@ -450,7 +470,7 @@ namespace
     }
 }
 
-std::vector<LfoRegion> lfosOver (const AutoLane& lane, double from, double to, double beatsPerBar, double tempo)
+std::vector<LfoRegion> lfosOver (const AutoLane& lane, double from, double to, double beatsPerBar, const TempoMap& tempo)
 {
     std::vector<LfoRegion> out;
     for (auto& r : lane.lfos)
@@ -468,7 +488,7 @@ std::vector<LfoRegion> lfosOver (const AutoLane& lane, double from, double to, d
     return out;
 }
 
-bool cutLfos (AutoLane& lane, double from, double to, double beatsPerBar, double tempo)
+bool cutLfos (AutoLane& lane, double from, double to, double beatsPerBar, const TempoMap& tempo)
 {
     bool changed = false;
     std::vector<LfoRegion> kept;
@@ -677,6 +697,20 @@ double lfoPeriodBeats (const LfoRegion& r, double beatsPerBar, double tempo)
     return jmax (1.0e-6, tempo) / (60.0 * (double) jlimit (kLfoMinHz, kLfoMaxHz, r.hz));
 }
 
+double lfoCyclesAt (const LfoRegion& r, double beat, double beatsPerBar, const TempoMap& tempo)
+{
+    if (r.synced || tempo.isConstant())
+        return (beat - r.start) / lfoPeriodBeats (r, beatsPerBar, tempo.startBpm());
+    return tempo.secondsBetween (r.start, beat) * (double) jlimit (kLfoMinHz, kLfoMaxHz, r.hz);
+}
+
+double lfoBeatAt (const LfoRegion& r, double cycles, double beatsPerBar, const TempoMap& tempo)
+{
+    if (r.synced || tempo.isConstant())
+        return r.start + cycles * lfoPeriodBeats (r, beatsPerBar, tempo.startBpm());
+    return r.start + tempo.beatsForSeconds (r.start, cycles / (double) jlimit (kLfoMinHz, kLfoMaxHz, r.hz));
+}
+
 float lfoWave (const LfoRegion& r, double cycles, double edge) noexcept
 {
     const double whole = std::floor (cycles);
@@ -803,7 +837,7 @@ LfoRegion defaultLfo (const AutoTarget& target, double start, double end)
     return r;
 }
 
-int addLfo (AutoLane& lane, LfoRegion r, double beatsPerBar, double tempo)
+int addLfo (AutoLane& lane, LfoRegion r, double beatsPerBar, const TempoMap& tempo)
 {
     if (r.end < r.start)
         std::swap (r.start, r.end);
@@ -830,7 +864,7 @@ int addLfo (AutoLane& lane, LfoRegion r, double beatsPerBar, double tempo)
         {
             // The part after the new one keeps its waveform where it was.
             auto right = q;
-            const double cycles = (to - q.start) / lfoPeriodBeats (q, beatsPerBar, tempo) + q.phase;
+            const double cycles = lfoCyclesAt (q, to, beatsPerBar, tempo) + q.phase;
             right.phase = (float) (cycles - std::floor (cycles));
             right.start = to;
             if (right.end - right.start >= kLfoMinBeats - 1.0e-9)
@@ -873,18 +907,17 @@ void removeLfo (AutoLane& lane, int index)
         lane.lfos.erase (lane.lfos.begin() + index);
 }
 
-void flattenLfo (AutoLane& lane, int index, double beatsPerBar, double tempo)
+void flattenLfo (AutoLane& lane, int index, double beatsPerBar, const TempoMap& tempo)
 {
     if (index < 0 || index >= (int) lane.lfos.size())
         return;
     const auto r = lane.lfos[(size_t) index];
     const auto kind = lane.target.kind;
-    const double period = lfoPeriodBeats (r, beatsPerBar, tempo);
     // What plays at a beat with this region over the line (left: just before it, at a jump).
     auto played = [&] (double beat, bool left)
     {
         const float line = lane.valueAt (beat);
-        double cycles = (beat - r.start) / period + r.phase;
+        double cycles = lfoCyclesAt (r, beat, beatsPerBar, tempo) + r.phase;
         if (left)
             cycles -= 1.0e-9;
         return fromCurve (kind, lfoApply (lane.target, r, toCurve (kind, line), lfoWave (r, cycles, 0.0)));
@@ -894,7 +927,7 @@ void flattenLfo (AutoLane& lane, int index, double beatsPerBar, double tempo)
     if (isDiscrete (lane.target))
     {
         // Step points where the value changes, found to a tiny fraction of a beat.
-        double step = period / 64.0;
+        double step = lfoPeriodBeats (r, beatsPerBar, tempo.bpmRange (r.start, r.end).getStart()) / 64.0;
         step = jmax (step, (r.end - r.start) / 20000.0);
         float was = played (r.start, false);
         list.push_back ({ r.start, was, AutoShape::step, 0.0f });
@@ -926,7 +959,7 @@ void flattenLfo (AutoLane& lane, int index, double beatsPerBar, double tempo)
             perCycle = 16;
         if (r.shape == LfoShape::randomSteps)
             perCycle = 8;
-        const double c0 = r.phase, c1 = r.phase + (r.end - r.start) / period;
+        const double c0 = r.phase, c1 = r.phase + lfoCyclesAt (r, r.end, beatsPerBar, tempo);
         while ((c1 - c0) * perCycle > 6000.0 && perCycle > 4)
             perCycle /= 2;
         struct Mark { double cycles; bool jump; };
@@ -947,7 +980,7 @@ void flattenLfo (AutoLane& lane, int index, double beatsPerBar, double tempo)
         }
         for (auto& p : lane.points)
             if (p.beat > r.start && p.beat < r.end)
-                marks.push_back ({ (p.beat - r.start) / period + r.phase, false });
+                marks.push_back ({ lfoCyclesAt (r, p.beat, beatsPerBar, tempo) + r.phase, false });
         std::stable_sort (marks.begin(), marks.end(), [] (const Mark& a, const Mark& b) { return a.cycles < b.cycles; });
         // A plain mark on a jump would sit on the wrong side of it: the jump has both sides.
         std::vector<double> jumps;
@@ -966,7 +999,7 @@ void flattenLfo (AutoLane& lane, int index, double beatsPerBar, double tempo)
         double lastBeat = r.start;
         for (auto& m : marks)
         {
-            const double beat = r.start + (m.cycles - r.phase) * period;
+            const double beat = lfoBeatAt (r, m.cycles - r.phase, beatsPerBar, tempo);
             if (beat <= r.start || beat >= r.end)
                 continue;
             if (m.jump)
@@ -1132,7 +1165,8 @@ var toVar (const AutoLane& lane)
     Array<var> pts;
     for (auto& p : lane.points)
     {
-        Array<var> a { p.beat, p.value };
+        // A tempo is written as it was typed (87.31, not the float's 87.30999756).
+        Array<var> a { p.beat, lane.target.kind == AutoKind::tempo ? std::round ((double) p.value * 10000.0) / 10000.0 : (double) p.value };
         if (p.shape == AutoShape::step && ! isDiscrete (lane.target))
             a.add ("step");
         else if (p.shape == AutoShape::curve)
@@ -1153,11 +1187,11 @@ var toVar (const AutoLane& lane)
     return var (o.get());
 }
 
-AutoLane fromVar (const var& v)
+static AutoLane laneFromVar (const var& v, bool songTempo)
 {
     AutoLane lane;
     const auto target = v["target"];
-    lane.target.kind = kindFromId (target["kind"].toString());
+    lane.target.kind = songTempo ? AutoKind::tempo : kindFromId (target["kind"].toString());
     lane.target.bus = target["bus"].toString();
     if (lane.target.kind == AutoKind::param)
     {
@@ -1219,6 +1253,49 @@ AutoLane fromVar (const var& v)
         lane.extras = var (extra.get());
     return lane;
 }
+
+AutoLane fromVar (const var& v)   { return laneFromVar (v, false); }
+
+AutoLane tempoLaneFromVar (const var& v)
+{
+    auto lane = laneFromVar (v, true);
+    lane.lfos.clear();   // an LFO in Hz would depend on the tempo it makes
+    return lane;
+}
+
+TempoMap tempoMap (const AutoLane& lane, double songTempo, double sampleRate)
+{
+    if (! lane.on || lane.points.empty())
+        return TempoMap (songTempo, sampleRate);
+    // Points hold floats: 87.31 has to come out as the tempo someone typed, not 87.30999756.
+    auto bpmOf = [] (float v) { return std::round (jlimit (kMinTempo, kMaxTempo, (double) v) * 10000.0) / 10000.0; };
+    const auto& pts = lane.points;
+    std::vector<TempoMap::Line> lines;
+    if (pts.front().beat > 0.0)
+        lines.push_back ({ 0.0, bpmOf (pts.front().value), bpmOf (pts.front().value) });
+    for (size_t i = 0; i < pts.size(); ++i)
+    {
+        const auto& p = pts[i];
+        const double a = bpmOf (p.value);
+        if (i + 1 == pts.size() || p.shape == AutoShape::step)
+        {
+            lines.push_back ({ p.beat, a, a });
+            continue;
+        }
+        const double b = bpmOf (pts[i + 1].value), span = pts[i + 1].beat - p.beat;
+        // A bend is cut into short lines.
+        const int pieces = p.shape == AutoShape::curve && ! exactlyEqual (a, b) && span > 0.0 ? 64 : 1;
+        double from = a;
+        for (int k = 0; k < pieces; ++k)
+        {
+            const double t = (double) (k + 1) / pieces;
+            const double to = k + 1 == pieces ? b : a + (b - a) * (double) shapeAt (p.shape, p.tension, (float) t);
+            lines.push_back ({ p.beat + span * k / pieces, from, to });
+            from = to;
+        }
+    }
+    return TempoMap::withLines (std::move (lines), sampleRate);
+}
 } // namespace automation
 
 //==============================================================================
@@ -1242,7 +1319,7 @@ float AutoLane::valueAt (double beat) const
     return automation::fromCurve (k, ca + (cb - ca) * automation::shapeAt (a.shape, a.tension, t));
 }
 
-float AutoLane::playedAt (double beat, double beatsPerBar, double tempo) const
+float AutoLane::playedAt (double beat, double beatsPerBar, const TempoMap& tempo) const
 {
     const float line = valueAt (beat);
     const int i = isKnown() ? lfoAt (beat) : -1;
@@ -1250,7 +1327,7 @@ float AutoLane::playedAt (double beat, double beatsPerBar, double tempo) const
         return line;
     const auto& r = lfos[(size_t) i];
     const auto k = target.kind;
-    const double cycles = (beat - r.start) / automation::lfoPeriodBeats (r, beatsPerBar, tempo) + r.phase;
+    const double cycles = automation::lfoCyclesAt (r, beat, beatsPerBar, tempo) + r.phase;
     return automation::fromCurve (k, automation::lfoApply (target, r, automation::toCurve (k, line), automation::lfoWave (r, cycles, 0.0)));
 }
 
@@ -1283,20 +1360,76 @@ bool AutoLane::sameContent (const AutoLane& o) const
 //==============================================================================
 AutoCurve AutoCurve::compile (const AutoLane& lane, double samplesPerBeat, double declick, double beatsPerBar, double sampleRate)
 {
+    return compile (lane, TempoMap::withSamplesPerBeat (samplesPerBeat, sampleRate), declick, beatsPerBar);
+}
+
+namespace
+{
+    /** A lane's points on the curve's scale. Over a gradual change of tempo a line that's straight
+        in beats isn't straight in samples, so there it's cut into pieces short enough to be. */
+    struct CurvePoint { double beat; float y; AutoShape shape; float tension; };
+    std::vector<CurvePoint> curvePoints (const AutoLane& lane, const TempoMap& map)
+    {
+        const auto k = lane.target.kind;
+        const bool discrete = automation::isDiscrete (lane.target);
+        const auto& pts = lane.points;
+        std::vector<CurvePoint> out;
+        for (size_t i = 0; i < pts.size(); ++i)
+        {
+            const auto& p = pts[i];
+            const float y = automation::toCurve (k, p.value);
+            const auto shape = discrete ? AutoShape::step : p.shape;
+            out.push_back ({ p.beat, y, shape, p.tension });
+            if (shape == AutoShape::step || i + 1 == pts.size() || map.isSteady (p.beat, pts[i + 1].beat))
+                continue;
+            const double end = pts[i + 1].beat;
+            const float y1 = automation::toCurve (k, pts[i + 1].value);
+            if (exactlyEqual (y, y1) || end <= p.beat)
+                continue;
+            out.back().shape = AutoShape::linear;
+            auto add = [&] (double beat)
+            {
+                if (beat <= out.back().beat + 1.0e-6 || beat >= end - 1.0e-6)
+                    return;
+                const float t = (float) ((beat - p.beat) / (end - p.beat));
+                out.push_back ({ beat, y + (y1 - y) * automation::shapeAt (shape, p.tension, t), AutoShape::linear, 0.0f });
+            };
+            const auto lines = map.lines();
+            for (size_t l = 0; l < lines.size(); ++l)
+            {
+                const double a = jmax (p.beat, lines[l].beat);
+                const double b = jmin (end, l + 1 < lines.size() ? lines[l + 1].beat : end);
+                if (b <= a)
+                    continue;
+                // Enough pieces that each strays by less than a ten-thousandth of the way.
+                int pieces = 1;
+                if (! exactlyEqual (lines[l].from, lines[l].to))
+                    pieces = (int) std::ceil (std::sqrt (1250.0 * std::abs (std::log (map.bpmAt (b) / map.bpmAt (a))))) + 1;
+                if (shape == AutoShape::curve)
+                    pieces = jmax (pieces, (int) std::ceil (128.0 * (b - a) / (end - p.beat)));
+                for (int n = 0; n < pieces; ++n)
+                    add (a + (b - a) * n / pieces);
+            }
+        }
+        return out;
+    }
+}
+
+AutoCurve AutoCurve::compile (const AutoLane& lane, const TempoMap& map, double declick, double beatsPerBar)
+{
     AutoCurve c;
     c.kind = lane.target.kind;
     c.target = lane.target;
     c.declick = declick;
     const auto k = lane.target.kind;
-    const bool discrete = automation::isDiscrete (lane.target);
-    const auto& pts = lane.points;
+    const auto pts = curvePoints (lane, map);
 
     for (size_t i = 0; i < pts.size(); ++i)
     {
         const auto& p = pts[i];
-        const double x = p.beat * samplesPerBeat;
-        const float y = automation::toCurve (k, p.value);
-        const auto shape = discrete ? AutoShape::step : p.shape;
+        const double x = map.positionAt (p.beat);
+        const float y = p.y;
+        const auto shape = p.shape;
 
         if (c.nodes.empty())
         {
@@ -1305,7 +1438,7 @@ AutoCurve AutoCurve::compile (const AutoLane& lane, double samplesPerBeat, doubl
         }
 
         auto& prev = c.nodes.back();
-        const double nextX = i + 1 < pts.size() ? pts[i + 1].beat * samplesPerBeat : 1.0e300;
+        const double nextX = i + 1 < pts.size() ? map.positionAt (pts[i + 1].beat) : 1.0e300;
         if (prev.shape == AutoShape::step || x - prev.x < declick)
         {
             // A step (or a jump): hold until here, then ramp over the declick.
@@ -1338,12 +1471,33 @@ AutoCurve AutoCurve::compile (const AutoLane& lane, double samplesPerBeat, doubl
     {
         if (c.nodes.empty())   // regions over no line: around the control's resting value
             c.nodes.push_back ({ 0.0, automation::toCurve (k, automation::defaultValue (k)), AutoShape::linear, 0.0f });
-        const double tempo = sampleRate * 60.0 / jmax (1.0e-9, samplesPerBeat);
+        c.map = map;
         for (auto& r : lane.lfos)
-            c.lfos.push_back ({ r.start * samplesPerBeat, r.end * samplesPerBeat,
-                                jmax (1.0, automation::lfoPeriodBeats (r, beatsPerBar, tempo) * samplesPerBeat), r });
+        {
+            const double x0 = map.positionAt (r.start), x1 = map.positionAt (r.end);
+            if (map.isConstant())
+            {
+                const double spb = map.startSamplesPerBeat(), tempo = map.getSampleRate() * 60.0 / jmax (1.0e-9, spb);
+                c.lfos.push_back ({ x0, x1, jmax (1.0, automation::lfoPeriodBeats (r, beatsPerBar, tempo) * spb), r });
+                continue;
+            }
+            const double tempo = map.averageBpm (r.start, r.end);
+            const double beats = automation::lfoPeriodBeats (r, beatsPerBar, tempo);
+            Lfo l { x0, x1, jmax (1.0, beats * 60.0 / tempo * map.getSampleRate()), r };
+            if (r.synced && ! map.isSteady (r.start, r.end))
+            {
+                l.periodBeats = beats;
+                l.startBeat = r.start;
+            }
+            c.lfos.push_back (l);
+        }
     }
     return c;
+}
+
+double AutoCurve::lfoCycles (const Lfo& l, double x) const noexcept
+{
+    return l.periodBeats > 0.0 ? (map.beatAt (x) - l.startBeat) / l.periodBeats : (x - l.x0) / l.period;
 }
 
 const AutoCurve::Lfo* AutoCurve::lfoNear (double x) const noexcept
@@ -1360,7 +1514,7 @@ const AutoCurve::Lfo* AutoCurve::lfoNear (double x) const noexcept
 
 float AutoCurve::lfoValue (const Lfo& l, double x, float line) const noexcept
 {
-    const double cycles = (x - l.x0) / l.period + l.region.phase;
+    const double cycles = lfoCycles (l, x) + l.region.phase;
     if (declick <= 0.0)
         return automation::lfoApply (target, l.region, line, automation::lfoWave (l.region, cycles, 0.0));
     // Jumps in the shape take the declick, and the LFO fades in and out over it at the edges.
@@ -1377,7 +1531,7 @@ float AutoCurve::snappedAt (double x) const noexcept
     --it;
     if (x >= it->x1)
         return line;
-    const double cycles = (x - it->x0) / it->period + it->region.phase;
+    const double cycles = lfoCycles (*it, x) + it->region.phase;
     return automation::lfoApply (target, it->region, line, automation::lfoWave (it->region, cycles, 0.0));
 }
 

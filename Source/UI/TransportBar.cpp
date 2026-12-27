@@ -238,7 +238,7 @@ TransportBar::TransportBar (AppContext& c) : ctx (c)
     addChildComponent (backToArrangement);
 
     tempo.suffix = " BPM";
-    tempo.onChange = [this] (double v) { ctx.edit.setTempo (v); };
+    tempo.onChange = [this] (double v) { ctx.edit.setTempoAt (ctx.engine.getHereBeats(), v); };
     sigNum.onChange = [this] (double v) { ctx.edit.timeSigNum = (int) v; ctx.edit.changed(); };
     sigDen.onChange = [this] (double v)
     {
@@ -432,7 +432,7 @@ void TransportBar::refresh()
             backToAutomation.setTooltip (tip);
     }
 
-    tempo.setValue (e.tempo, false);
+    tempo.setValue (e.tempoAt (eng.getHereBeats()), false);
     sigNum.setValue (e.timeSigNum, false);
     sigDen.setValue (e.timeSigDen, false);
 
@@ -447,7 +447,7 @@ void TransportBar::refresh()
     else
         position.setText (String (bar + 1) + "." + String (beat + 1) + "." + String (sixteenth + 1), dontSendNotification);
 
-    const double seconds = beats * 60.0 / e.tempo;
+    const double seconds = e.tempoMap().secondsAt (beats);
     const int mins = (int) (seconds / 60.0);
     time.setText (String (mins) + ":" + String (seconds - mins * 60.0, 3).paddedLeft ('0', 6), dontSendNotification);
 

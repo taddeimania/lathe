@@ -312,7 +312,25 @@ var Tools::describeSession() const
     set (o, "project", edit.getName());
     set (o, "file", edit.projectFile.existsAsFile() ? var (edit.projectFile.getFullPathName()) : var());
     set (o, "unsaved_changes", edit.dirty);
-    set (o, "tempo_bpm", edit.tempo);
+    set (o, "tempo_bpm", rounded (edit.tempoAt (engine.getHereBeats()), 0.01));
+    if (edit.tempoLane.hasContent())
+    {
+        // tempo_bpm is the tempo at the playhead; these are all of the song's.
+        Array<var> list;
+        for (auto& p : edit.tempoLane.points)
+        {
+            var po = obj();
+            set (po, "bar", rounded (toBar (p.beat), 0.01));
+            set (po, "bpm", rounded (p.value, 0.01));
+            set (po, "shape", p.shape == AutoShape::step ? "step" : p.shape == AutoShape::curve ? "curve" : "straight");
+            if (p.shape == AutoShape::curve)
+                set (po, "bend", rounded (p.tension, 0.01));
+            list.add (po);
+        }
+        set (o, "tempo_changes", list);
+        if (! edit.tempoLane.on)
+            set (o, "tempo_changes_on", false);   // the song plays at its single tempo
+    }
     set (o, "time_signature", String (edit.timeSigNum) + "/" + String (edit.timeSigDen));
     set (o, "project_sample_rate", edit.sampleRate);
     if (! edit.keys.empty())
@@ -802,10 +820,10 @@ var Tools::getNotes (const var& args) const
 
         const auto* inst = soundingInstrument (*t);
         const bool drums = inst != nullptr && inst->getName().containsIgnoreCase ("drum");
-        notation::Context nc { bpb, edit.tempo, rangeTo - rangeFrom };
+        notation::Context nc { bpb, edit.tempoAt (rangeFrom), rangeTo - rangeFrom };
         String text;
         text << "# \"" << t->name << "\", bars " << barText (rangeFrom) << " to " << barText (rangeTo) << " ("
-             << edit.timeSigNum << "/" << edit.timeSigDen << ", " << String (edit.tempo, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".")
+             << edit.timeSigNum << "/" << edit.timeSigDen << ", " << edit.tempoText (rangeFrom, rangeTo)
              << " BPM), " << (int) list.size() << (list.size() == 1 ? " note" : " notes")
              << ". Lines loop to fill the bars. ";
         if (oneClip && t->isSlotClip (clipId))
@@ -919,7 +937,9 @@ var Tools::writeNotes (const var& args, String& status)
     {
         std::vector<notation::Note> parsed;
         std::vector<notation::LineSummary> lines;
-        const auto r = notation::parse (pattern.toString(), { edit.beatsPerBar(), edit.tempo, span }, parsed, &lines, &warnings);
+        const auto r = notation::parse (pattern.toString(), { edit.beatsPerBar(), edit.tempoAt (from), span,
+                                                            [map = edit.tempoMap(), from] (double beat) { return map.bpmAt (from + beat); } },
+                                       parsed, &lines, &warnings);
         if (r.failed())
             return toolText (r.getErrorMessage() + " Nothing was changed. (notation_guide has the full reference.)", true);
         if (parsed.size() * (size_t) repeat > 4000)
@@ -1069,7 +1089,7 @@ var Tools::importMidi (const var& args, String& status)
     StringArray about;
     if (contents.tempo > 0.0)
         about.add ("written at " + String (contents.tempo, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM (the song is at "
-                   + String (edit.tempo, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + ")");
+                   + edit.tempoText() + ")");
     if (contents.timeSigNum > 0)
         about.add ("in " + String (contents.timeSigNum) + "/" + String (contents.timeSigDen) + " (the song is in "
                    + String (edit.timeSigNum) + "/" + String (edit.timeSigDen) + ")");
@@ -1108,7 +1128,7 @@ var Tools::convertToMidi (const var& args, String& status)
     String problem;
     for (auto& c : clips)
     {
-        auto r = audiotomidi::convertClip (c, kind, edit.tempo, formats);
+        auto r = audiotomidi::convertClip (c, kind, edit.tempoMap(), formats);
         if (r.notes.empty())
             problem = r.error;
         else
@@ -1166,8 +1186,12 @@ var Tools::tempoPitchOf (const Track& t, const Clip& c) const
     if (c.isWarped())
     {
         // How fast it plays against how it was recorded (a slowed-down clip is under 100%).
-        set (o, "speed_percent", rounded (100.0 / c.stretchRatio (edit.tempo), 0.1));
-        if (std::abs (edit.tempo / c.sourceBpm - 1.0 / c.stretchRatio (edit.tempo)) > 1.0e-6)
+        // Where the tempo changes under it, that's the slowest and the fastest it goes.
+        const bool slot = t.isSlotClip (c.id);
+        const auto song = slot ? Range<double> (edit.tempo, edit.tempo) : edit.tempoMap().bpmRange (c.start, c.end());
+        const double slow = 100.0 / c.stretchRatio (song.getStart()), fast = 100.0 / c.stretchRatio (song.getEnd());
+        set (o, "speed_percent", std::abs (fast - slow) < 0.05 ? var (rounded (slow, 0.1)) : var (String (slow, 1) + " to " + String (fast, 1)));
+        if (std::abs (song.getStart() / c.sourceBpm * 100.0 - slow) > 1.0e-4 || std::abs (song.getEnd() / c.sourceBpm * 100.0 - fast) > 1.0e-4)
             set (o, "note", "The song's tempo is too far from the clip's: it's stretched only as far as 4x (or a quarter).");
     }
     set (o, "semitones", c.pitchSemitones);
@@ -1219,7 +1243,7 @@ var Tools::clipTempoPitch (const var& args, String& status)
                 list.add (tempoPitchOf (*t, *c));
         var o = obj();
         set (o, "track", t->name);
-        set (o, "song_tempo", rounded (edit.tempo, 0.01));
+        set (o, "song_tempo", edit.hasTempoLane() ? var (edit.tempoText()) : var (rounded (edit.tempo, 0.01)));
         set (o, "clips", list);
         return toolText ((head.isNotEmpty() ? head + "\n" : String()) + JSON::toString (o, true, 4));
     };
@@ -1416,7 +1440,7 @@ var Tools::exportMidi (const var& args, String& status)
              << " notes, from bar " << barText (first) << " to " << barText (last) << "\n";
     }
     text << "Bar " << barText (fromBeat) << " of the song is the file's first bar. "
-         << "Tempo " << String (edit.tempo, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") << " BPM, "
+         << "Tempo " << edit.tempoText (fromBeat) << " BPM" << (edit.hasTempoLane() ? " (the tempo changes are in the file), " : ", ")
          << edit.timeSigNum << "/" << edit.timeSigDen << ".";
     status = "AI assistant: exported " + file.getFileName();
     return toolText (text);
@@ -1545,7 +1569,8 @@ var Tools::play (const var& args, String& status)
         engine.play();
     engine.setAutoStop (stopBeats, times);   // after play(): starting or seeking cancels any earlier one
 
-    const auto tempo = String (edit.tempo, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+    const double startsAt = hasTimes ? edit.loopStart : startBeats;
+    const auto tempo = String (edit.tempoAt (startsAt), 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
     String text;
     if (hasTimes)
     {
@@ -1843,7 +1868,8 @@ String Tools::setLfo (const var& c, Track& t, const AutoTarget& target, bool ran
         error = "\"lfo\" is \"add\" (the default), \"edit\", \"remove\", \"flatten\" (into ordinary points) or \"reroll\" (new random values).";
         return {};
     }
-    const double bpb = edit.beatsPerBar(), tempo = edit.tempo;
+    const double bpb = edit.beatsPerBar();
+    const auto tempo = edit.tempoMap();
     const auto laneWords = edit.laneName (t, target) + " on " + quoted (t.name);
 
     auto number = [] (const var& v, double& out) -> bool
@@ -2603,8 +2629,138 @@ var Tools::editSession (const var& args, String& status)
         {
             const double bpm = (double) c.getProperty ("bpm", 0.0);
             if (bpm < 20.0 || bpm > 400.0) { error = "bpm is 20 to 400."; return {}; }
-            edit.setTempo (bpm);
-            return "Tempo " + String (edit.tempo, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM";
+            const double here = engine.getHereBeats();
+            const auto section = edit.tempoSectionAt (here);
+            edit.setTempoAt (here, bpm);
+            const auto line = "Tempo " + String (edit.tempoAt (section.from), 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM";
+            if (section.point < 0)
+                return line + (edit.tempoLane.hasContent() ? " (the song's single tempo: its tempo changes are off)" : "");
+            // The song has tempo changes: this is the part the playhead is in.
+            return line + " from bar " + barText (section.from) + (section.to >= 0.0 ? " to " + barText (section.to) : " on")
+                   + " (the part of the song the playhead is in; set_tempo_changes sets others)";
+        }
+
+        if (action == "set_tempo_changes" || action == "clear_tempo_changes")
+        {
+            if (hasKey (c, "track")) { error = "the tempo belongs to the whole song: no track has a tempo of its own."; return {}; }
+            const bool ranged = hasKey (c, "from_bar") || hasKey (c, "to_bar");
+            const double from = hasKey (c, "from_bar") ? toBeats ((double) c["from_bar"]) : 0.0;
+            const double to = hasKey (c, "to_bar") ? toBeats ((double) c["to_bar"]) : -1.0;
+            if (from < 0.0 || (to >= 0.0 && to <= from)) { error = "from_bar is 1 or more, and to_bar after it."; return {}; }
+            const String span = ranged ? " from bar " + barText (from) + (to >= 0.0 ? " to " + barText (to) : String()) : String();
+            auto lane = edit.tempoLane;
+
+            if (action == "clear_tempo_changes")
+            {
+                if (! lane.hasContent()) { error = "the song has no tempo changes."; return {}; }
+                if (ranged)
+                    automation::clearRange (lane, from, to);
+                else
+                    lane.points.clear();
+                if (! lane.hasContent())
+                    lane.on = true;
+                edit.retime ([&] { edit.tempoLane = lane; });
+                edit.changed();
+                return "Cleared the tempo changes" + span + (lane.hasContent() ? String() : ": the song plays at " + edit.tempoText() + " BPM");
+            }
+
+            auto bpmOf = [&] (const var& v, float& out)
+            {
+                if (! automation::parseValue (AutoKind::tempo, v.toString(), out)) return false;
+                const double typed = v.toString().trim().getDoubleValue();
+                return typed >= kMinTempo && typed <= kMaxTempo;
+            };
+            auto shapeOf = [&] (const var& p, AutoPoint& pt, const char* unless)
+            {
+                const auto shape = p.getProperty ("shape", unless).toString().trim().toLowerCase();
+                if (shape == "straight" || shape == "linear") pt.shape = AutoShape::linear;
+                else if (shape == "step" || shape == "hold" || shape.isEmpty()) pt.shape = AutoShape::step;
+                else if (shape == "curve" || shape == "bend")
+                {
+                    pt.shape = AutoShape::curve;
+                    pt.tension = jlimit (-1.0f, 1.0f, (float) (double) p.getProperty ("bend", 0.5));
+                }
+                else return false;
+                return true;
+            };
+            // What the song played up to its first change keeps playing up to it.
+            auto keepBefore = [&] (double first)
+            {
+                if (! lane.hasContent() && first > 1.0e-9)
+                    automation::addPoint (lane, { 0.0, (float) edit.tempo, AutoShape::step, 0.0f });
+            };
+
+            String what;
+            auto* pts = c.getProperty ("points", {}).getArray();
+            if (pts != nullptr && ! pts->isEmpty())
+            {
+                std::vector<AutoPoint> list;
+                for (auto& p : *pts)
+                {
+                    AutoPoint pt;
+                    const double bar = (double) p.getProperty ("bar", 0.0);
+                    if (bar < 1.0) { error = "each point needs a \"bar\", 1 or more (17.5 is halfway through bar 17)."; return {}; }
+                    pt.beat = toBeats (bar);
+                    if (! bpmOf (p.hasProperty ("bpm") ? p["bpm"] : p.getProperty ("value", {}), pt.value)) { error = "a point's \"bpm\" is 20 to 400."; return {}; }
+                    if (! shapeOf (p, pt, "step")) { error = "\"shape\" is \"step\" (the default), \"straight\" or \"curve\" (with \"bend\", -1 to 1)."; return {}; }
+                    if (ranged && (pt.beat < from - 1.0e-6 || (to >= 0.0 && pt.beat > to + 1.0e-6)))
+                    {
+                        error = "the point at bar " + barText (pt.beat) + " is outside from_bar to to_bar.";
+                        return {};
+                    }
+                    list.push_back (pt);
+                }
+                std::stable_sort (list.begin(), list.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
+                if (ranged)
+                {
+                    keepBefore (from);
+                    automation::replaceRange (lane, list, from, to);
+                }
+                else
+                {
+                    lane.points.clear();
+                    keepBefore (list.front().beat);
+                    for (auto& p : list)
+                        automation::addPoint (lane, p);
+                }
+                StringArray words;
+                for (auto& p : list)
+                    words.add (automation::formatValue (AutoKind::tempo, p.value).upToFirstOccurrenceOf (" ", false, false) + " at bar " + barText (p.beat));
+                what = "Tempo changes" + span + ": " + (words.size() <= 6 ? words.joinIntoString (", ") : String (words.size()) + " points");
+            }
+            else if (hasKey (c, "start") && hasKey (c, "end"))
+            {
+                if (! hasKey (c, "from_bar") || ! hasKey (c, "to_bar")) { error = "a gradual change needs from_bar and to_bar."; return {}; }
+                AutoPoint a, b, shape;
+                if (! bpmOf (c["start"], a.value) || ! bpmOf (c["end"], b.value)) { error = "\"start\" and \"end\" are 20 to 400 BPM."; return {}; }
+                if (! shapeOf (c, shape, "straight")) { error = "\"shape\" is \"straight\", \"curve\" (with \"bend\") or \"step\"."; return {}; }
+                keepBefore (from);
+                // The song holds the new tempo from there, unless a gradual change was already
+                // under way there: then it carries on to where that was heading.
+                bool heading = false;
+                for (size_t i = 0; i + 1 < lane.points.size(); ++i)
+                    if (lane.points[i].beat <= to + 1.0e-9 && lane.points[i + 1].beat > to + 1.0e-9)
+                        heading = lane.points[i].shape != AutoShape::step;
+                automation::ramp (lane, from, to, a.value, b.value, shape.shape, shape.tension);
+                if (! heading)
+                    for (auto& p : lane.points)
+                        if (std::abs (p.beat - to) < 1.0e-6)
+                            p.shape = AutoShape::step;
+                what = "Tempo goes from " + automation::formatValue (AutoKind::tempo, a.value) + " to " + automation::formatValue (AutoKind::tempo, b.value)
+                       + " over bars " + barText (from) + " to " + barText (to);
+            }
+            else
+            {
+                error = "give \"points\" ([{\"bar\", \"bpm\"}, ...]), or a gradual change: from_bar, to_bar, \"start\" and \"end\" (BPM).";
+                return {};
+            }
+            lane.on = c.getProperty ("lane_on", true);
+            lane.shown = true;
+            edit.retime ([&] { edit.tempoLane = lane; });
+            edit.changed();
+            if (! lane.on)
+                what << ". They're off (lane_on false): the song plays at " << edit.tempoText() << " BPM";
+            return what;
         }
 
         if (action == "set_keys")
@@ -2684,6 +2840,11 @@ var Tools::editSession (const var& args, String& status)
             if (t == nullptr) return {};
             const bool clearing = action == "clear_automation";
             const bool lfoAction = action == "set_lfo";
+            if (c.getProperty ("lane", {}).toString().trim().equalsIgnoreCase ("tempo"))
+            {
+                error = "the tempo belongs to the whole song, not to a track: use set_tempo_changes (or clear_tempo_changes), without \"track\".";
+                return {};
+            }
 
             // Which lane: volume, pan, mute, a send (with "return", or "send:Verb"), or a plug-in's
             // parameter ("plugin" with "plugin" and "param", or "plugin:Poly Synth/Cutoff").
@@ -2773,7 +2934,7 @@ var Tools::editSession (const var& args, String& status)
                             LfoRegion cut;
                             cut.start = from;
                             cut.end = to >= 0.0 ? to : 1.0e9;
-                            const int i = automation::addLfo (l, cut, edit.beatsPerBar(), edit.tempo);
+                            const int i = automation::addLfo (l, cut, edit.beatsPerBar(), edit.tempoMap());
                             automation::removeLfo (l, i);
                         }
                     }
@@ -3646,9 +3807,9 @@ std::shared_ptr<Tools::Job> Tools::startExport (const var& args, var& immediate)
 class Tools::Analyser : private Thread
 {
 public:
-    Analyser (Engine& e, Engine::ExportSettings s, double perBar, double first, int sections,
+    Analyser (Engine& e, Engine::ExportSettings s, double perBar, std::vector<double> bars, double first, int sections,
               std::shared_ptr<Job> j, std::function<void (const String&)> say)
-        : Thread ("Lathe assistant analysis"), engine (e), settings (std::move (s)), samplesPerBar (perBar),
+        : Thread ("Lathe assistant analysis"), engine (e), settings (std::move (s)), barStarts (std::move (bars)), samplesPerBar (perBar),
           firstBar (first), sectionBars (sections), job (std::move (j)), showStatus (std::move (say))
     {
         startThread();
@@ -3672,7 +3833,7 @@ private:
             std::vector<MixAnalysis::Tap> list;
             for (auto& t : taps)
                 list.push_back ({ t.name, t.isMix, t.isReturn });
-            analysis = std::make_unique<MixAnalysis> (list, engine.getSampleRate(), samplesPerBar, firstBar, length, sectionBars);
+            analysis = std::make_unique<MixAnalysis> (list, engine.getSampleRate(), samplesPerBar, firstBar, length, sectionBars, barStarts);
             return Result::ok();
         };
         auto listen = [&] (int tap, const AudioBuffer<float>& b, int start, int count, int64 at)
@@ -3700,6 +3861,7 @@ private:
 
     Engine& engine;
     Engine::ExportSettings settings;
+    std::vector<double> barStarts;
     double samplesPerBar, firstBar;
     int sectionBars;
     std::shared_ptr<Job> job;
@@ -3815,14 +3977,19 @@ std::shared_ptr<Tools::Job> Tools::startAnalysis (const var& args, var& immediat
         return {};
     }
     const int sections = jlimit (1, 64, (int) args.getProperty ("section_bars", 4));
-    const double samplesPerBar = edit.beatsPerBar() * 60.0 / edit.tempo * engine.getSampleRate();
+    const auto tempo = edit.tempoMap (engine.getSampleRate());
+    const double samplesPerBar = edit.beatsPerBar() * 60.0 / tempo.bpmAt (s.startBeat) * engine.getSampleRate();
+    std::vector<double> barStarts;   // only where the tempo changes: bars are different lengths
+    if (! tempo.isSteady (s.startBeat, s.endBeat))
+        for (double b = s.startBeat; b < s.endBeat + edit.beatsPerBar() - 1.0e-6; b += edit.beatsPerBar())
+            barStarts.push_back (tempo.samplesBetween (s.startBeat, b));
 
     if (engine.isPlaying())
         engine.stop();
     if (showStatus)
         showStatus ("AI assistant: listening to bars " + barText (s.startBeat) + " to " + barText (s.endBeat) + "...");
     auto job = std::make_shared<Job>();
-    analyser = std::make_unique<Analyser> (engine, s, samplesPerBar, toBar (s.startBeat), sections, job, showStatus);
+    analyser = std::make_unique<Analyser> (engine, s, samplesPerBar, std::move (barStarts), toBar (s.startBeat), sections, job, showStatus);
     return job;
 }
 

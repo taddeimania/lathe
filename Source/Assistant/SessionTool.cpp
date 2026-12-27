@@ -44,7 +44,7 @@ double Tools::longestClip (const Clip& c) const
 {
     if (c.kind == ClipKind::audio)
         if (auto src = engine.getPool().get (c.file))
-            return (double) (src->lengthInSamples - c.sourceOffset) / edit.clipSamplesPerBeat (c, src->sampleRate);
+            return (double) (src->lengthInSamples - c.sourceOffset) / edit.slotSamplesPerBeat (c, src->sampleRate);
     return 1.0e9;
 }
 

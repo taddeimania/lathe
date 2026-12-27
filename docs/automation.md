@@ -67,6 +67,34 @@ A plug-in lane runs from the knob's lowest setting at the bottom to its highest 
 - Lathe sets the knob every 64 samples (about 1.3 ms), always at the same places in the song, so the sound doesn't depend on your buffer size, on exporting or on how many cores are used. A step lands on that grid; the plug-in smooths its own controls as it does when you turn them.
 - Turn a lane off and the knob stays where the lane left it (there's no separate setting under it, as there is for a fader).
 
+## The tempo lane
+
+The song's tempo can change over time, in steps or gradually (since 0.30.0). There's one Tempo lane for the whole song; tracks don't have their own. It sits under the bar numbers and stays there while the tracks scroll. **View > Tempo Lane** shows or hides it. A song that has tempo changes shows it already.
+
+- **Click where the tempo should change.** The song plays at the new tempo from there on, and as before up to there. Points land on the grid and on whole BPM; hold Cmd/Ctrl for anywhere, and tenths.
+- **For a gradual change,** right-click between two points and choose **Straight** or **Curve** instead of **Step**. Alt-drag between them bends it.
+- **To type a tempo,** right-click a point and choose **Type the BPM...**
+- The rest works as on any lane: drag points, double-click to delete one, select with a box, Delete, one undo step each. The lane zooms to the tempos the song uses. A drag changes the song when you let go.
+- **On** in its header turns the changes off to hear the song at its single tempo. Their points stay.
+- There are no LFOs on it, and [selecting a range](arranging.md#selecting-a-range) of bars leaves it alone, since the tempo belongs to the song.
+
+**The tempo box** in the transport shows the tempo at the playhead. Changing it, by typing, dragging, tapping, from a controller or through the assistant, changes the part of the song you're in: at bar 40, typing 130 sets the change that started that part to 130. On a gradual change, it sets the tempo the change starts from. A song without tempo changes has one tempo, as before.
+
+What follows the changes:
+
+| | |
+|---|---|
+| MIDI, key changes, the loop, comments, automation points | Stay on their bars. |
+| Audio that [follows the song's tempo](tempo-and-pitch.md) | Is stretched along the changes, so its beats stay on the song's. |
+| Other audio, like most recordings | Is never stretched. It plays as recorded, and covers more bars where the song is faster. Moving it to a faster or slower part changes its length on the timeline, not its sound. |
+| The metronome, the count-in, recording | Click along the changes; the count-in is at the tempo where recording starts. Notes land on the beats you played them on. |
+| LFOs | Follow when their rate is tied to the tempo. A rate in Hz stays the same. |
+| Plug-ins | Are told the tempo at the playhead for every audio block. A plug-in that works out its own timing hears of a jump up to one block late. A delay tied to the tempo glides with a gradual change, which can bend its pitch. |
+| The [Launch view](launch.md#when-the-tempo-changes) | Follows too. |
+| Exports, stems, Compare | Play the same changes. |
+
+A song with tempo changes needs Lathe 0.30.0. Older versions refuse to open it (it's format 4), and Lathe Cloud turns away their pushes to it. Without tempo changes, a song still opens in the versions it did. If you and a bandmate both change the tempo, Lathe asks which to keep.
+
 ## While it plays
 
 - **The control follows the lane.** The fader moves as the song plays; when it's stopped, the fader shows the lane's value at the playhead. A small dot beside the fader (and beside pan and send knobs in the mixer, and knobs on Lathe's device panels) shows that the lane is in charge. A VST3's own window moves its knobs too, but can't show the dot.

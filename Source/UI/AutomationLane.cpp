@@ -259,7 +259,7 @@ int addLfo (Edit& edit, Track& t, const AutoTarget& target, double from, double 
     auto& lane = edit.laneFor (t, target);   // a point at the control's value if it's new
     lane.shown = true;
     t.showAutomation = true;
-    const int i = automation::addLfo (lane, automation::defaultLfo (target, from, to), edit.beatsPerBar(), edit.tempo);
+    const int i = automation::addLfo (lane, automation::defaultLfo (target, from, to), edit.beatsPerBar(), edit.tempoMap());
     edit.reenableAutomation (&t, &target);   // adding one puts the lane in charge
     return i;
 }
@@ -360,7 +360,7 @@ public:
         reroll.setTooltip ("New random values (the random shapes)");
         reroll.onClick = [this] { apply ([] (LfoRegion& r) { automation::rerollLfo (r); }); };
         flatten.setTooltip ("Turn it into ordinary points that play the same, and remove the LFO");
-        flatten.onClick = [this] { whole ([this] (AutoLane& l) { automation::flattenLfo (l, index, ctx.edit.beatsPerBar(), ctx.edit.tempo); }); };
+        flatten.onClick = [this] { whole ([this] (AutoLane& l) { automation::flattenLfo (l, index, ctx.edit.beatsPerBar(), ctx.edit.tempoMap()); }); };
         remove.setTooltip ("Remove the LFO (the line under it stays)");
         remove.onClick = [this] { whole ([this] (AutoLane& l) { automation::removeLfo (l, index); }); };
         for (auto* b : { &reroll, &flatten, &remove })
@@ -807,7 +807,8 @@ void AutomationLaneView::paint (Graphics& g)
     const auto* l = lane();
     const bool hasPoints = l != nullptr && l->hasContent();
     const bool playing = hasPoints && l->on && ! edit.isOverridden (*track, target);
-    const double bpb = edit.beatsPerBar(), tempo = edit.tempo;
+    const double bpb = edit.beatsPerBar();
+    const auto tempo = edit.tempoMap();
 
     // The picked range (where Add LFO goes).
     if (range)
@@ -1424,7 +1425,7 @@ void AutomationLaneView::showMenu (const MouseEvent& e)
                          else if (r >= 22 && r <= 24 && ln != nullptr && lfoUnder >= 0 && lfoUnder < (int) ln->lfos.size())
                              step ([&] {
                                  if (r == 22) automation::rerollLfo (ln->lfos[(size_t) lfoUnder]);
-                                 else if (r == 23) automation::flattenLfo (*ln, lfoUnder, edit.beatsPerBar(), edit.tempo);
+                                 else if (r == 23) automation::flattenLfo (*ln, lfoUnder, edit.beatsPerBar(), edit.tempoMap());
                                  else automation::removeLfo (*ln, lfoUnder);
                              });
                          else if (r == 9)

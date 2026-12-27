@@ -20,6 +20,8 @@ struct Context
     double beatsPerBar = 4.0;   // quarter-note beats in a bar (4/4: 4, 7/8: 3.5)
     double tempo = 120.0;       // BPM, for +ms / -ms
     double spanBeats = 16.0;    // the range the pattern fills (lines loop to fill it)
+    std::function<double (double)> tempoAt {};   // where the tempo changes: BPM at a beat of the range
+    double bpmAt (double beat) const   { return tempoAt ? tempoAt (beat) : tempo; }
 };
 
 /** One line of a pattern: how long it is and how many times it plays to fill the range. */

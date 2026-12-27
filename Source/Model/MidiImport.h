@@ -19,6 +19,10 @@ struct Contents
 {
     std::vector<Part> parts;
     double tempo = 0.0;          // the file's first tempo (0 = it doesn't say)
+    /** Every tempo in the file, as the song's tempo lane would have them (steps), when there's
+        more than one. Importing a folder of stems takes them; a single MIDI file leaves the
+        song's tempo alone. */
+    std::vector<AutoPoint> tempoChanges;
     int timeSigNum = 0, timeSigDen = 0;
     String error;                // set when the file couldn't be read or holds no notes
 };

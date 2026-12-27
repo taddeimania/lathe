@@ -204,6 +204,10 @@ struct Clip
     {
         return isWarped() && songTempo > 0.0 ? std::clamp (sourceBpm / songTempo, kMinStretch, kMaxStretch) : 1.0;
     }
+    /** How its file goes by against the song's beats (Edit::clipMap): `song` is the song's tempo,
+        at the file's rate. At its own speed that's the song's; following it, the clip's own tempo,
+        except where the stretch's limits stop it following. */
+    TempoMap fileMap (const TempoMap& song) const;
     /** Does the engine play it through the time-stretcher (a tempo or pitch change)? */
     bool needsStretch (double songTempo) const noexcept
     {
@@ -226,6 +230,14 @@ struct Clip
 
     /** Launch view: how it launches (ClipLaunch). Arrangement clips keep it but don't use it. */
     ClipLaunch launch;
+
+    /** Audio at its own speed keeps its seconds, not its beats, when it lands somewhere the tempo
+        is different. A copy that has left the timeline (the clipboard, a drag) carries them here;
+        0: go by the beats. Never saved. See Edit::liftClip and placeClip. */
+    double seconds = 0.0;
+
+    /** Audio that plays as recorded, whatever the song's tempo. */
+    bool isOwnSpeed() const noexcept   { return kind == ClipKind::audio && ! isWarped(); }
 
     double end() const noexcept { return start + length; }
 };
@@ -474,6 +486,10 @@ inline bool isDrumSamplerSlot (const PluginSlot& s)   { return s.description.fil
 
 struct EditSnapshot;
 
+/** What changed between two tempo lanes, for the undo list and Lathe Cloud: "Tempo 120 to 128 at
+    bar 33", or "Tempo changes" for several at once. */
+String describeTempoStep (const AutoLane& before, const AutoLane& after, double beatsPerBar);
+
 //==============================================================================
 class Edit : public ChangeBroadcaster,
              private Timer
@@ -485,7 +501,17 @@ public:
     void reset();
 
     // --- song settings
+    /** The song's single tempo: what plays while there's no tempo lane, or it's off. */
     double tempo = 120.0;
+    /** The tempo lane (docs/automation.md): the song's tempo over time, in BPM. There's one, for
+        the whole song. Points only, no LFO regions. Change it inside retime(). */
+    AutoLane tempoLane = emptyTempoLane();
+    static AutoLane emptyTempoLane()
+    {
+        AutoLane l;
+        l.target = AutoTarget::tempo();
+        return l;
+    }
     int timeSigNum = 4, timeSigDen = 4;
     bool loopEnabled = false;
     double loopStart = 0.0, loopEnd = 16.0;   // beats
@@ -604,6 +630,7 @@ public:
         String sceneUid;
         /** Where that clip's first pass began (its launch), so `from` can be part way in. */
         int64 launchedAt = 0;
+        double launchedBeat = 0.0;   // the same as a beat, when the song's tempo changes
         /** The track's arrangement was silent (a launch clip played, or it was stopped and kept off
             its arrangement until Back to Arrangement). */
         bool overriding = false;
@@ -614,7 +641,8 @@ public:
         written out; audio gets a clip per pass, sharing the file. Plays back sample for sample as
         it played live (audio apart from the short fades where a clip starts and stops). Returns
         the tracks that changed; call changed() after. */
-    std::vector<int> writeLaunchRecording (const std::vector<LaunchSpan>&, double samplesPerBeat);
+    std::vector<int> writeLaunchRecording (const std::vector<LaunchSpan>&, const TempoMap&);
+    void writeLaunchRun (std::vector<Clip>& made, const Clip&, const TempoMap&, int64 from, int64 to, int64 launchedAt, double launchedBeat) const;
 
     // --- where the project lives
     File projectFile;   // empty until saved
@@ -686,16 +714,50 @@ public:
 
     // --- time
     double beatsPerBar() const noexcept        { return timeSigNum * 4.0 / timeSigDen; }
-    double samplesPerBeat (double sr) const    { return sr * 60.0 / tempo; }
+    /** Where the song's beats fall, at a sample rate: along the tempo lane, or at `tempo`. */
+    TempoMap tempoMap (double sr) const        { return automation::tempoMap (tempoLane, tempo, sr); }
+    TempoMap tempoMap() const                  { return tempoMap (sampleRate); }
+    /** Is the tempo lane playing (on, with points)? */
+    bool hasTempoLane() const noexcept         { return tempoLane.isActive(); }
+    /** The tempo at a beat. */
+    double tempoAt (double beat) const         { return hasTempoLane() ? tempoMap().bpmAt (beat) : tempo; }
+    /** The tempo over part of the song, in words: "120", or its lowest and highest, "100 to 128"
+        (to < 0: to the song's end and on). */
+    String tempoText (double from = 0.0, double to = -1.0) const;
     double getEndBeat() const;   // end of the last clip
     /** Keeps audio clips the same length in seconds, except clips that follow the song's tempo
         (Clip::warp), which keep their length in beats and are stretched instead. */
     void setTempo (double newTempo);
+    /** Sets the tempo of the part of the song a beat is in, which is what typing in the tempo box
+        does: the lane's point that part starts from (the first one, before it). With no lane
+        playing, the song's one tempo. */
+    void setTempoAt (double beat, double newTempo);
+    /** The part of the song setTempoAt changes: from a beat to a beat (to < 0: the song's end). */
+    struct TempoSection { double from = 0.0, to = -1.0; int point = -1; /* the lane's, or -1 */ };
+    TempoSection tempoSectionAt (double beat) const;
+    /** Every change to the tempo or its lane goes through here: `change` makes it, and then audio
+        clips at their own speed get the lengths that keep them covering the same audio. Returns
+        whether the tempo changed anywhere. Call changed() after. */
+    bool retime (const std::function<void()>& change);
+    /** Moves a clip to another beat. Audio at its own speed keeps its seconds, so its length in
+        beats changes where the tempo does. */
+    void moveClip (Clip&, double newStart) const;
+    /** Notes how long an own-speed audio clip plays (Clip::seconds) before a copy leaves the
+        arrangement, or a slot; placeClip puts it on the arrangement at a beat, that long. */
+    void liftClip (Clip&) const;
+    void liftSlotClip (Clip&) const;
+    void placeClip (Clip&, double start) const;
 
     // --- audio clips: tempo and pitch (docs/tempo-and-pitch.md)
-    /** Samples of a clip's file (at rate sr) per beat of the song: at the song's tempo, or at the
-        clip's own when it follows the song's tempo (Clip::isWarped). */
-    double clipSamplesPerBeat (const Clip&, double sr) const;
+    /** An arrangement clip's file against the song's beats, at the file's rate sr:
+        samplesBetween (a, b) is how much of the file plays from one beat to another. It goes by
+        the song's tempo, or by the clip's own when it follows the song's (Clip::isWarped). */
+    TempoMap clipMap (const Clip& c, double sr) const   { return c.fileMap (tempoMap (sr)); }
+    /** The same for a launch clip, which can play anywhere: its length in beats counts at `tempo`,
+        the song's single tempo, when it plays at its own speed. */
+    double slotSamplesPerBeat (const Clip&, double sr) const;
+    /** Is it one of the song's launch clips (by its id)? */
+    bool isSlotClip (const Clip&) const;
     /** Sets an audio clip's own tempo and whether it follows the song's (sourceBpm 0: not known,
         and then it can't follow). Its length in beats changes so it plays the same audio. */
     void setClipTempo (Clip&, double sourceBpm, bool warp);
@@ -789,10 +851,13 @@ public:
 
     /** The newest project file format this Lathe reads. 2: automation. 3: LFO regions on
         automation lanes (0.26.0; written only by songs that have them, so older Lathes, which
-        would play the lanes without them and drop them when they save, refuse those songs). */
-    static constexpr int kFormatVersion = 3;
+        would play the lanes without them and drop them when they save, refuse those songs).
+        4: a tempo lane (0.30.0; written only by songs that have one: older Lathes would play them
+        at one tempo, with own-speed audio in the wrong place). */
+    static constexpr int kFormatVersion = 4;
     static constexpr int kAutomationFormat = 2;
     static constexpr int kLfoFormat = 3;
+    static constexpr int kTempoFormat = 4;
     /** The format of the file this song was opened from (kFormatVersion for a new one). A song
         from before automation stays format 1 until it gets some, so Lathe Cloud can tell a copy
         that never had lanes from one whose lanes were deleted. */
@@ -818,6 +883,8 @@ public:
     /** ...and one with LFO regions on automation lanes (older Lathes play the lanes without them
         and drop them when they save). */
     static constexpr const char* kLfoAppVersion = "0.26.0";
+    /** ...and one with a tempo lane (older Lathes refuse it: format 4). */
+    static constexpr const char* kTempoAppVersion = "0.30.0";
 
     // --- clip editing helpers (all positions in beats)
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */

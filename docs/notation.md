@@ -31,7 +31,9 @@ on any note, so a plain part stays short and a detailed one costs only what it n
 - The JSON note list stays for anything the notation can't say.
 
 Not covered yet: controller data (CC), pitch bend, per-note expression (MPE), and
-tempo or time-signature changes inside a pattern (Lathe has one tempo per song). See "Later".
+tempo or time-signature changes inside a pattern. The song's tempo can change (the
+[Tempo lane](automation.md#the-tempo-lane), `set_tempo_changes`); notes are in beats, so they
+follow it, and `+ms` offsets are worked out at the tempo where the note is. See "Later".
 
 ## The format
 

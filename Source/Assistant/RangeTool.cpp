@@ -103,7 +103,7 @@ var Tools::describeRange (const Edit::TimeRange& r) const
     set (o, "from_bar", toBar (r.from));
     set (o, "to_bar", toBar (r.to));
     set (o, "bars", num (r.length() / edit.beatsPerBar()));
-    set (o, "seconds", num (r.length() * 60.0 / edit.tempo));
+    set (o, "seconds", num (edit.tempoMap().secondsBetween (r.from, r.to)));
     Array<var> list;
     for (auto& t : edit.rangeTracks (r))
     {

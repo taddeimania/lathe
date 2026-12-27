@@ -25,10 +25,10 @@ constexpr float kActive = 1.0e-6f;
 constexpr float kPartOfBand = 0.1f;
 } // namespace
 
-MixAnalysis::MixAnalysis (std::vector<Tap> tapList, double sr, double perBar, double first, int64 lengthSamples, int sectionLength)
-    : sampleRate (sr), samplesPerBar (perBar), firstBar (first), length (lengthSamples),
+MixAnalysis::MixAnalysis (std::vector<Tap> tapList, double sr, double perBar, double first, int64 lengthSamples, int sectionLength, std::vector<double> bars)
+    : sampleRate (sr), samplesPerBar (perBar), firstBar (first), barStarts (std::move (bars)), length (lengthSamples),
       sectionBars (jmax (1, sectionLength)),
-      numBars (jmax (1, (int) std::ceil ((double) lengthSamples / perBar - 1.0e-6)))
+      numBars (jmax (1, barStarts.size() > 1 ? (int) barStarts.size() - 1 : (int) std::ceil ((double) lengthSamples / perBar - 1.0e-6)))
 {
     for (auto& t : tapList)
     {
@@ -146,13 +146,12 @@ void MixAnalysis::add (int index, const AudioBuffer<float>& buffer, int start, i
     {
         mixMeter->process (l, r, count);
         // Each section's own loudness: split the block where a section starts.
-        const double perSection = samplesPerBar * sectionBars;
         int done = 0;
         while (done < count)
         {
             const int64 at = timelineSample + done;
-            const int section = jlimit (0, (int) sectionMeters.size() - 1, (int) ((double) at / perSection));
-            const int64 sectionEnd = (int64) std::ceil ((section + 1) * perSection);
+            const int section = jlimit (0, (int) sectionMeters.size() - 1, barStarts.empty() ? (int) ((double) at / (samplesPerBar * sectionBars)) : barAt ((double) at) / sectionBars);
+            const int64 sectionEnd = (int64) std::ceil (barStarts.empty() ? (section + 1) * (samplesPerBar * sectionBars) : barStart ((section + 1) * sectionBars));
             const int n = (int) jlimit ((int64) 1, (int64) (count - done), sectionEnd - at);
             sectionMeters[(size_t) section]->process (l + done, r + done, n);
             done += n;
@@ -162,7 +161,7 @@ void MixAnalysis::add (int index, const AudioBuffer<float>& buffer, int start, i
     for (int i = 0; i < count; ++i)
     {
         const float a = l[i], b = r[i];
-        const auto bar = (size_t) jlimit (0, numBars - 1, (int) ((double) (timelineSample + i) / samplesPerBar));
+        const auto bar = (size_t) jlimit (0, numBars - 1, barAt ((double) (timelineSample + i)));
         s.barEnergy[bar] += (double) a * a + (double) b * b;
         ++s.barSamples[bar];
         const double ka = kWeight (s, 0, a), kb = kWeight (s, 1, b);
@@ -232,7 +231,7 @@ void MixAnalysis::finishWindow (TapState& s) const
     }
 
     const int64 middle = s.windowStart + n / 2;
-    w.bar = jlimit (0, numBars - 1, (int) ((double) middle / samplesPerBar));
+    w.bar = jlimit (0, numBars - 1, barAt ((double) middle));
     w.timePower = (float) timePower;
     if (timePower <= kActive)
         w.power = 0.0f, std::fill (std::begin (w.bandPower), std::end (w.bandPower), 0.0f);   // silence is silence

@@ -21,7 +21,12 @@ struct HostPlayHead : public AudioPlayHead
 {
     Optional<PositionInfo> getPosition() const override;
 
-    double sampleRate = 48000.0, bpm = 120.0, samplesPerBeat = 24000.0;
+    /** The beat and tempo `samples` past where the block starts: for a plug-in whose block is
+        sent in pieces (RemotePlugin). */
+    double beatAhead (int samples) const noexcept;
+    double bpmAhead (int samples) const noexcept   { return map.bpmAt (beatAhead (samples)); }
+
+    TempoMap map;   // the song's, at the engine's rate; changed only with the graph lock held
     int num = 4, den = 4;
     int64 position = 0;
     bool playing = false, recording = false, looping = false;
@@ -70,6 +75,10 @@ public:
         recording stops (docs/launch.md, "Recording what you launch"). Any thread. */
     bool isRecordingLaunches() const noexcept   { return recording.load() && launchRecording.load(); }
     double getPlayheadBeats() const;
+    void keepLiveSparesForTests()   { keepLiveSparesReady (-1, -1, 5); }   // what the timer does, where no messages are pumped
+    /** The beat the tempo box, tap tempo and the assistant mean by "here": the playhead while it
+        plays, else where Play starts from. */
+    double getHereBeats() const   { return edit == nullptr ? 0.0 : playing ? getPlayheadBeats() : edit->insertMarker; }
     /** Where to draw the playhead now (message thread), in beats. The position itself only moves
         once per audio block, and a busy computer runs blocks unevenly, so drawn as it is the line
         jumps in uneven steps. This moves it smoothly between blocks, at the speed of the clock,
@@ -392,12 +401,17 @@ private:
     struct SessionCommand { int type = 0, trackId = -1, row = -1; SlotTake* take = nullptr; };
     void pushSessionCommand (const SessionCommand&);
     void advanceSession (RenderGraph&, int64 pos, int len, bool rolling);
+    void startSessionChunk (RenderGraph&, int64 pos, int len, bool rolling);
     void applySessionCommand (RenderGraph&, const SessionCommand&, int64 pos, bool immediate);
     void logLaunches (RenderGraph&, LaunchLog&, int64 pos, int len);
     void arrangementAudio (RenderGraph&, RenderTrack&, int64 pos, int len);
     void arrangementMidi (RenderTrack&, int64 pos, int len);
-    void sessionAudio (RenderTrack&, int len);
-    void sessionMidi (RenderTrack&, int len);
+    void sessionAudio (const RenderGraph&, RenderTrack&, int len);
+    void sessionMidi (const RenderGraph&, RenderTrack&, int len);
+    void sessionMidiInBeats (const RenderGraph&, RenderTrack&, int len);
+    void prepareLiveLaunch (const RenderGraph&, RenderTrack&, int len);
+    /** Message thread: see LiveStretch.h. All tracks and rows for -1; at most `most` of them now. */
+    void keepLiveSparesReady (int trackId, int row, int most);
     std::unique_ptr<SlotTake> makeSlotTake (Track&, int row);
     void renderMetronome (RenderGraph&, int64 pos, int len);   // into RenderGraph::click
     static void addToOutput (const AudioBuffer<float>&, int len, int offset, int channel, bool stereo, float* const* outDev, int numOut);
@@ -461,6 +475,10 @@ private:
     void dropWaitingLaunches (int before);   // the launches among sessionPending's first `before` (the same)
     int64 sessionClock = 0;          // audio thread: samples the transport has rolled (session time)
     bool sessionWasRolling = false;
+    // The same clock in ticks of a beat, which the session goes by when the song's tempo changes
+    // (SessionTime): this chunk's start and end, what to add to the song's ticks for them, and the
+    // song sample the next chunk should start at (-1: not known).
+    int64 sessionTick = 0, sessionTickEnd = 0, sessionOffset = 0, sessionPos = -1;
     struct SessionCell;
     std::unique_ptr<SessionCell[]> sessionCells;      // kMaxSessionTracks, by the graph's track order
     std::vector<std::unique_ptr<SlotTake>> slotTakes;  // message thread owns; the audio thread uses them
@@ -477,6 +495,12 @@ private:
     std::atomic<int> loopPassesLeft { 0 };
     std::atomic<bool> autoStopped { false };   // the audio thread stopped; the timer moves the playhead back
     std::atomic<int64> positionSamples { 0 }, seekRequest { -1 };
+    /** The tempo the positions above are counted in. When the song's tempo changes, the new
+        snapshot brings the new map and movePositions keeps the playhead (and everything else kept
+        in samples) on its beat. The message thread reads it; changed there with graphLock held. */
+    TempoMap positionMap;
+    TempoMap editMap() const;
+    void movePositions (const TempoMap&);
     // For getDisplayPlayheadBeats: the position at the end of the last block, when that will be
     // "now" (the block's start plus its length), and the loop it wraps in. Written by the audio
     // thread between two bumps of clockSeq (odd while writing), read by the message thread.

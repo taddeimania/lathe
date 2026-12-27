@@ -41,8 +41,8 @@ struct Result
 };
 
 /** Reads what an audio clip plays (its stretch of its file, as mono) and finds its notes.
-    `tempo` is the song's, to put the notes in beats. */
-Result convertClip (const Clip&, Kind, double tempo, AudioFormatManager&, const Progress& = {});
+    `song` is the song's tempo, to put the notes in beats. */
+Result convertClip (const Clip&, Kind, const TempoMap& song, AudioFormatManager&, const Progress& = {});
 
 /** Puts the notes found in some of `source`'s clips on a new MIDI track right under it, named
     "<source> MIDI": a clip for each, at the same place and length, with the same name. Doesn't

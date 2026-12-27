@@ -33,7 +33,7 @@ namespace menu
         undo = 100, redo, undoHistory, compareMixes, deleteClip, duplicate, split, cutClips, copyClips, pasteClips, joinClips, selectAllClips, rename,
         bounceRange, deselectRange,
         addAudio = 200, addMidi, addReturn, deleteTrack, groupTracks, ungroupTracks,
-        showArrangement = 300, showSession, showMixer, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong,
+        showArrangement = 300, showSession, showMixer, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong, tempoLane,
         settings = 400, scan, metronome, browser, checkUpdates, autoUpdates, assistant,
         guide = 500, contactLathe, reportProblem, gettingStartedItem,
         templateBase = 1000, deleteTemplateBase = 1500, restoreTemplates = 1999, recentBase = 2000
@@ -1427,6 +1427,7 @@ void MainComponent::newProjectFromFolder (const File& folder)
     std::vector<midiimport::Contents> midi;
     String problem;
     double tempo = 0.0;
+    std::vector<AutoPoint> tempoChanges;
     int sigNum = 0, sigDen = 0;
     for (auto& f : found.midi)
     {
@@ -1434,9 +1435,11 @@ void MainComponent::newProjectFromFolder (const File& folder)
         auto& c = midi.back();
         if (c.error.isNotEmpty() && problem.isEmpty())
             problem = f.getFileName() + ": " + c.error;
-        if (c.error.isEmpty() && tempo <= 0.0 && c.tempo > 0.0)
+        // The first file that says a tempo, or better, one that has the song's tempo changes.
+        if (c.error.isEmpty() && c.tempo > 0.0 && (tempo <= 0.0 || (tempoChanges.empty() && ! c.tempoChanges.empty())))
         {
             tempo = c.tempo;
+            tempoChanges = c.tempoChanges;
             sigNum = c.timeSigNum;
             sigDen = c.timeSigDen;
         }
@@ -1458,6 +1461,7 @@ void MainComponent::newProjectFromFolder (const File& folder)
     edit.sampleRate = engine.getSampleRate() > 0 ? engine.getSampleRate() : (stemRate > 0 ? (double) stemRate : 48000.0);
     if (tempo > 0.0)
         edit.tempo = jlimit (20.0, 400.0, tempo);
+    edit.tempoLane.points = tempoChanges;
     if (sigNum > 0 && sigDen > 0)
     {
         edit.timeSigNum = sigNum;
@@ -1527,7 +1531,8 @@ void MainComponent::newProjectFromFolder (const File& folder)
         if (midiTracks > 0)  parts.add (String (midiTracks) + (midiTracks == 1 ? " MIDI track (add an instrument to hear it)" : " MIDI tracks (add instruments to hear them)"));
         status << parts.joinIntoString (" and ") << ".";
         if (tempo > 0.0)
-            status << " Tempo " << String (edit.tempo, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") << " BPM, from the MIDI.";
+            status << (edit.hasTempoLane() ? " Tempo changes, " + edit.tempoText() : " Tempo " + String (edit.tempo, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."))
+                   << " BPM, from the MIDI.";
         if (unreadable > 0)
             status << " " << unreadable << (unreadable == 1 ? " audio file couldn't be read." : " audio files couldn't be read.");
         if (problem.isNotEmpty())
@@ -2158,6 +2163,7 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
         m.addSeparator();
         item (menu::toggleDetail, "Show Bottom Panel", {}, true, detailShown);
         item (menu::followPlayhead, "Follow Playhead", "F", true, ctx.followPlayhead);
+        item (menu::tempoLane, "Tempo Lane", {}, true, arrangement.isTempoLaneShown());
         item (menu::keyLane, "Key Lane", {}, true, arrangement.isKeyLaneShown());
         m.addSeparator();
         item (menu::playAlong, "Play Along...", {});
@@ -2341,6 +2347,7 @@ void MainComponent::menuItemSelected (int id, int)
         case menu::showMixer:     showView (MainView::mixer); break;
         case menu::toggleDetail:  detailShown = ! detailShown; resized(); menuItemsChanged(); break;
         case menu::followPlayhead: ctx.setFollowPlayhead (! ctx.followPlayhead); menuItemsChanged(); break;
+        case menu::tempoLane:     arrangement.setTempoLaneShown (! arrangement.isTempoLaneShown()); menuItemsChanged(); break;
         case menu::keyLane:       arrangement.setKeyLaneShown (! arrangement.isKeyLaneShown()); menuItemsChanged(); break;
         case menu::playAlong:     PlayAlongWindow::show (ctx); break;
         case menu::showNotes:     notes->showWindow(); break;
@@ -3115,6 +3122,30 @@ void MainComponent::runDawShots (const File& outDir, const File& work, const Fil
                                           { 0, 0, jmin (self->arrangement.getWidth(), 900), theme::rulerHeight + theme::keyLaneHeight + 140 }))
                                 run->written.add ("daw-key-lane.jpg");
                             {
+                                // The Tempo lane (docs/automation.md): a faster chorus, and a gradual slow-down after it.
+                                const double bar = self->edit.beatsPerBar();
+                                const auto was = self->edit.tempoLane;
+                                const double marker = self->edit.insertMarker;
+                                self->edit.retime ([&]
+                                {
+                                    self->edit.tempoLane.points = { { 0.0, (float) self->edit.tempo, AutoShape::step, 0.0f },
+                                                                    { 4.0 * bar, 104.0f, AutoShape::step, 0.0f },
+                                                                    { 8.0 * bar, 104.0f, AutoShape::curve, -0.4f },
+                                                                    { 10.0 * bar, 84.0f, AutoShape::step, 0.0f } };
+                                });
+                                self->edit.insertMarker = 5.0 * bar;
+                                self->arrangement.refresh();
+                                self->transport.refresh();
+                                if (saveShot (self->arrangement, run->outDir.getChildFile ("daw-tempo-lane.jpg"),
+                                              { 0, 0, jmin (self->arrangement.getWidth(), 900),
+                                                theme::rulerHeight + TempoLaneView::kHeight + theme::keyLaneHeight + 140 }))
+                                    run->written.add ("daw-tempo-lane.jpg");
+                                self->edit.retime ([&] { self->edit.tempoLane = was; });
+                                self->edit.insertMarker = marker;
+                                self->arrangement.refresh();
+                                self->transport.refresh();
+                            }
+                            {
                                 // A range of bars across two tracks (docs/arranging.md, "Selecting a range").
                                 Edit::TimeRange r;
                                 r.from = 2.0 * self->edit.beatsPerBar();
@@ -3389,7 +3420,7 @@ void MainComponent::runDocShots (const File& outDir, const File& song, std::func
                                     if (c.kind == ClipKind::audio)
                                     {
                                         if (auto src = me.pool.get (c.file))
-                                            s.sourceOffset += (int64) ((from - c.start) * e.clipSamplesPerBeat (c, src->sampleRate));
+                                            s.sourceOffset += (int64) e.clipMap (c, src->sampleRate).samplesBetween (c.start, from);
                                     }
                                     else
                                     {

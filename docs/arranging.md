@@ -123,7 +123,7 @@ Got the stems of a song (from a bandmate, a session, another DAW)? Choose **File
 - Audio files (WAV, AIFF, FLAC, MP3, Ogg) go on audio tracks; MIDI files go on MIDI tracks (add an instrument to hear them). A MIDI file with several parts gets a track for each part.
 - Each track is named after its file, without what all the files' names start with or a number in front: "Night Drive_01 Kick.wav" and "Night Drive_02 Bass.wav" become **Kick** and **Bass**. Rename a track by double-clicking its name.
 - The tracks are in the files' name order, so numbered stems stay in order.
-- The project runs at the stems' sample rate, so they go in unchanged. If there's a MIDI file that says a tempo, the song takes it; otherwise set the tempo yourself before you edit to the grid.
+- The project runs at the stems' sample rate, so they go in unchanged. If there's a MIDI file that says a tempo, the song takes it, with all its [tempo changes](automation.md#the-tempo-lane); otherwise set the tempo yourself before you edit to the grid.
 - Only the files directly in the folder are imported, not ones in folders inside it. Hidden files and macOS's "._" copies are left out.
 - The files are copied into the project, with the same progress bar and **Cancel**; the folder is left as it was. Save As suggests the folder's name.
 
@@ -184,4 +184,4 @@ Leave a comment at a moment in the song: right-click the lane (or a clip) > **Ad
 
 ## Undo
 
-Almost everything is one step you can take back with **Cmd/Ctrl+Z** (redo is Cmd/Ctrl+Shift+Z): clips and notes, tracks, returns, groups, plug-ins, routing, sends, names, tempo, and fader, pan, send level and EQ moves. **Undo History** shows every step: see [Compare and Undo History](compare-and-undo.md#undo-history).
+Almost everything is one step you can take back with **Cmd/Ctrl+Z** (redo is Cmd/Ctrl+Shift+Z): clips and notes, tracks, returns, groups, plug-ins, routing, sends, names, tempo and tempo changes, and fader, pan, send level and EQ moves. **Undo History** shows every step: see [Compare and Undo History](compare-and-undo.md#undo-history).

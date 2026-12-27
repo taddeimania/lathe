@@ -63,6 +63,7 @@ Edit::RangeBlock Edit::copyRange (const TimeRange& r)
         for (auto* c : inOrder)
             if (auto piece = clipPart (*c, r.from, r.to))
             {
+                liftClip (*piece);
                 piece->start -= r.from;
                 part.clips.push_back (std::move (*piece));
             }
@@ -75,7 +76,7 @@ Edit::RangeBlock Edit::copyRange (const TimeRange& r)
             copy.target = lane.target;
             copy.on = lane.on;
             copy.points = automation::pointsOver (lane, r.from, r.to);
-            copy.lfos = automation::lfosOver (lane, r.from, r.to, beatsPerBar(), tempo);
+            copy.lfos = automation::lfosOver (lane, r.from, r.to, beatsPerBar(), tempoMap());
             if (! copy.hasContent())
                 continue;
             String pluginId;
@@ -118,7 +119,7 @@ bool Edit::deleteRange (const TimeRange& r)
                 automation::clearRange (lane, r.from, r.to);
                 changedAny = true;
             }
-            if (automation::cutLfos (lane, r.from, r.to, beatsPerBar(), tempo))
+            if (automation::cutLfos (lane, r.from, r.to, beatsPerBar(), tempoMap()))
                 changedAny = true;
         }
     }
@@ -165,6 +166,7 @@ static std::optional<AutoTarget> laneTargetOn (const Edit& edit, const Track& t,
                 return std::nullopt;
             return moved;
         }
+        case AutoKind::tempo:   // the song's, never a track's
         case AutoKind::unknown:
             break;
     }
@@ -195,7 +197,7 @@ Edit::PasteResult Edit::pasteRange (const RangeBlock& block, int topTrack, doubl
         for (auto c : part.clips)
         {
             c.id = newId();
-            c.start += beat;
+            placeClip (c, c.start + beat);
             t.clips.push_back (c);
             result.clips.insert ({ t.id, c.id });
         }
@@ -228,7 +230,7 @@ Edit::PasteResult Edit::pasteRange (const RangeBlock& block, int topTrack, doubl
                 if (! exactlyEqual (lane.valueAt (end + 1.0e-9), after))
                     automation::addPoint (lane, { end, after, AutoShape::linear, 0.0f });
             }
-            automation::cutLfos (lane, beat, beat + block.length, beatsPerBar(), tempo);
+            automation::cutLfos (lane, beat, beat + block.length, beatsPerBar(), tempoMap());
             for (auto r : src.lfos)
             {
                 r.start += beat;

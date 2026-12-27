@@ -1252,7 +1252,12 @@ public:
                 g.trackIndex = toIndex;
             }
             if (auto* c = to->findClip (g.clipId))
-                c->start = g.original.start + delta;
+            {
+                Clip moved = g.original;   // from where it started, so its length there comes back exactly
+                ctx.edit.moveClip (moved, g.original.start + delta);
+                c->start = moved.start;
+                c->length = moved.length;
+            }
             selection.insert ({ to->id, g.clipId });
         }
         ctx.setClipSelection (selection);
@@ -1411,16 +1416,35 @@ public:
             const double startSec = (double) c.sourceOffset / jmax (1.0, sr);
             // In the file's own seconds: a clip that follows the song's tempo covers more or less
             // of its file than its length at the song's tempo.
-            const double lenSec = c.length * ctx.edit.clipSamplesPerBeat (c, sr) / jmax (1.0, sr);
+            const auto fileMap = ctx.edit.clipMap (c, sr);
+            const double lenSec = fileMap.secondsBetween (c.start, c.end());
 
             g.setColour (colour.brighter (0.2f));
             if (thumb.getTotalLength() > 0.0)
             {
                 const float gain = Decibels::decibelsToGain (c.gainDb);
-                if (thumb.getNumChannels() == 1)
-                    thumb.drawChannel (g, body.toNearestInt(), startSec, startSec + lenSec, 0, gain);
+                auto drawWave = [&] (Rectangle<int> area, double from, double to)
+                {
+                    if (thumb.getNumChannels() == 1)
+                        thumb.drawChannel (g, area, from, to, 0, gain);
+                    else
+                        thumb.drawChannels (g, area, from, to, gain);
+                };
+                if (fileMap.isSteady (c.start, c.end()))
+                    drawWave (body.toNearestInt(), startSec, startSec + lenSec);
                 else
-                    thumb.drawChannels (g, body.toNearestInt(), startSec, startSec + lenSec, gain);
+                {
+                    // The tempo changes under it: a few pixels at a time, each with the audio its beats play.
+                    const auto area = body.toNearestInt();
+                    const auto seen = area.getIntersection (g.getClipBounds());
+                    constexpr int step = 6;
+                    for (int x = area.getX() + (jmax (0, seen.getX() - area.getX()) / step) * step; x < seen.getRight(); x += step)
+                    {
+                        const int right = jmin (x + step, area.getRight());
+                        auto secondsAt = [&] (int px) { return startSec + fileMap.secondsBetween (c.start, c.start + (double) (px - area.getX()) / owner.pxPerBeat); };
+                        drawWave ({ x, area.getY(), right - x, area.getHeight() }, secondsAt (x), secondsAt (right));
+                    }
+                }
             }
             else if (! c.file.existsAsFile())
             {
@@ -1429,7 +1453,7 @@ public:
             }
 
             // A tempo or pitch change plays once its audio is rendered: until then, say so.
-            if (c.needsStretch (ctx.edit.tempo) && c.file.existsAsFile())
+            if ((c.isWarped() || std::abs (c.pitchShift()) > 1.0e-9) && c.file.existsAsFile())
             {
                 const auto state = stretch::renderState (ctx.edit, c, ctx.pool.getStretches());
                 if (state.startsWith ("rendering") || state.startsWith ("failed"))
@@ -1726,7 +1750,10 @@ public:
             double newStart = jmax (0.0, o.start + (beat - drag.grabBeat));
             if (! noSnap)
                 newStart = jmax (0.0, owner.snap (newStart, false));
-            c->start = newStart;
+            Clip shifted = o;   // from where it started, so its length there comes back exactly
+            ctx.edit.moveClip (shifted, newStart);
+            c->start = shifted.start;
+            c->length = shifted.length;
 
             // Drag onto another track of the same kind.
             const int over = owner.trackIndexAtY (e.y);
@@ -1749,7 +1776,7 @@ public:
             double maxLength = 100000.0;
             if (o.kind == ClipKind::audio)
                 if (auto src = ctx.pool.get (o.file))
-                    maxLength = (double) (src->lengthInSamples - o.sourceOffset) / ctx.edit.clipSamplesPerBeat (o, src->sampleRate);
+                    maxLength = ctx.edit.clipMap (o, src->sampleRate).beatsFor (o.start, (double) (src->lengthInSamples - o.sourceOffset));
             c->length = jlimit (owner.gridStep() * 0.5, maxLength, end - o.start);
         }
         else if (drag.mode == Drag::trimStart)
@@ -2160,6 +2187,12 @@ ArrangementView::ArrangementView (AppContext& c) : ctx (c)
     addAndMakeVisible (*ruler);
     keyLaneShown = ctx.settings.getBoolValue ("keyLane", true);
     addChildComponent (*keyLane);
+    tempoLane = std::make_unique<TempoLaneView> (*this, ctx);
+    tempoHeader = std::make_unique<TempoLaneHeader> (ctx);
+    tempoHeader->onHide = [this] { setTempoLaneShown (false); };
+    tempoLaneWanted = ctx.settings.getBoolValue ("tempoLane", false);
+    addChildComponent (*tempoLane);
+    addChildComponent (*tempoHeader);
     keyLane->setVisible (keyLaneShown);
     addAndMakeVisible (*lanes);
     addAndMakeVisible (headerHolder);
@@ -2328,6 +2361,10 @@ void ArrangementView::refresh()
     layoutRows();
     updateLaneViews();
     updateTrackKeyStrips();
+    if (ctx.edit.tempoLane.hasContent() && ctx.edit.tempoLane.shown)
+        tempoLaneWanted = true;   // it doesn't vanish when its last point is taken out
+    tempoLane->refresh();
+    tempoHeader->tick();
     for (auto* h : headers)
         h->update();
     for (auto* h : groupHeaders)
@@ -2356,6 +2393,8 @@ void ArrangementView::tick()
         h->tick();
     for (auto* h : laneHeaders)
         h->tick();
+    if (tempoHeader->isVisible())
+        tempoHeader->tick();
 
     // A track went over to the Launch view, or came back: its clips grey out, or light up again.
     std::set<int> off;
@@ -2406,6 +2445,11 @@ void ArrangementView::updatePlayhead()
 
         lanes->repaint (roundToInt (lastPlayheadX) - 2, 0, 5, lanes->getHeight());
         lanes->repaint (roundToInt (x) - 2, 0, 5, lanes->getHeight());
+        if (tempoLane->isVisible())
+        {
+            tempoLane->repaint (roundToInt (lastPlayheadX) - 2, 0, 5, tempoLane->getHeight());
+            tempoLane->repaint (roundToInt (x) - 2, 0, 5, tempoLane->getHeight());
+        }
         lastPlayheadX = x;
     }
 }
@@ -2521,7 +2565,7 @@ void ArrangementView::paint (Graphics& g)
     g.drawHorizontalLine (theme::rulerHeight - 1, 0.0f, (float) theme::headerWidth);
     if (keyLaneShown)
     {
-        const int y = theme::rulerHeight;
+        const int y = keyLaneTop();
         g.setColour (theme::window);
         g.fillRect (0, y, theme::headerWidth, theme::keyLaneHeight);
         g.setColour (theme::textDim);
@@ -2565,6 +2609,27 @@ void ArrangementView::setKeyLaneShown (bool shown)
     repaint();
 }
 
+bool ArrangementView::isTempoLaneShown() const
+{
+    return ctx.edit.tempoLane.hasContent() ? ctx.edit.tempoLane.shown : tempoLaneWanted;
+}
+
+void ArrangementView::setTempoLaneShown (bool shown)
+{
+    if (shown == isTempoLaneShown())
+        return;
+    if (ctx.edit.tempoLane.hasContent())
+    {
+        ctx.edit.tempoLane.shown = shown;
+        ctx.edit.markDirty();
+    }
+    // (Clearing the lane later leaves it as it's shown now.)
+    tempoLaneWanted = shown;
+    ctx.settings.setValue ("tempoLane", shown);
+    resized();
+    repaint();
+}
+
 void ArrangementView::resized()
 {
     auto r = getLocalBounds();
@@ -2572,6 +2637,17 @@ void ArrangementView::resized()
     top.removeFromLeft (theme::headerWidth);
     top.removeFromRight (vbar.getWidth() > 0 ? 10 : 0);
     ruler->setBounds (top);
+    const bool tempoShown = isTempoLaneShown();
+    tempoLane->setVisible (tempoShown);
+    tempoHeader->setVisible (tempoShown);
+    if (tempoShown)
+    {
+        tempoHeader->tick();
+        auto strip = r.removeFromTop (TempoLaneView::kHeight);
+        tempoHeader->setBounds (strip.removeFromLeft (theme::headerWidth));
+        strip.removeFromRight (vbar.getWidth() > 0 ? 10 : 0);
+        tempoLane->setBounds (strip);
+    }
     if (keyLaneShown)
     {
         auto strip = r.removeFromTop (theme::keyLaneHeight);
@@ -2695,7 +2771,7 @@ int ArrangementView::placeClips (const std::vector<Edit::SessionItem>& clips, do
         auto& track = *ctx.edit.tracks[(size_t) index];
         Clip copy = c.clip;
         copy.id = ctx.edit.newId();
-        copy.start = atBeat + c.clip.start;
+        ctx.edit.placeClip (copy, atBeat + c.clip.start);
         ctx.edit.clearRange (track, copy.start, copy.end());
         track.clips.push_back (copy);
         placed.insert ({ track.id, copy.id });
@@ -2986,6 +3062,7 @@ void ArrangementView::applyJoins (const std::vector<JoinPlan>& plans, const std:
     ctx.edit.beginClipEdit();
     std::set<std::pair<int, int>> joined;
     String problem;
+    bool stopped = false;   // following the song's tempo
     for (size_t i = 0; i < plans.size(); ++i)
     {
         auto& plan = plans[i];
@@ -3007,7 +3084,10 @@ void ArrangementView::applyJoins (const std::vector<JoinPlan>& plans, const std:
         if (r.failed())
             problem = r.getErrorMessage();
         else
+        {
             joined.insert ({ plan.trackId, newId });
+            stopped = stopped || plan.stopsFollowing();
+        }
     }
 
     if (joined.empty())
@@ -3020,7 +3100,8 @@ void ArrangementView::applyJoins (const std::vector<JoinPlan>& plans, const std:
     ctx.setClipSelection (joined);
     ctx.edit.changed();
     ctx.showStatus (problem.isNotEmpty() ? "Joined, except: " + problem
-                                         : joined.size() == 1 ? String ("Joined into one clip.") : "Joined into one clip per track.");
+                                         : joined.size() == 1 ? String ("Joined into one clip.") + String (stopped ? " Its tempo changes are in the audio now, so it won't follow the song's tempo from here on." : "")
+                                         : "Joined into one clip per track." + String (stopped ? " Tempo changes are in the audio now, so it won't follow the song's tempo from here on." : ""));
 }
 
 void ArrangementView::selectAllClips()
@@ -3533,9 +3614,9 @@ void ArrangementView::importMidiFiles (const Array<File>& files, int trackIndex,
         clips += (int) used.size();
         if (onto == nullptr)
             newTracks += (int) used.size();
-        if (contents.tempo > 0.0 && std::abs (contents.tempo - edit.tempo) > 0.05 && tempoNote.isEmpty())
+        if (contents.tempo > 0.0 && std::abs (contents.tempo - edit.tempoAt (0.0)) > 0.05 && tempoNote.isEmpty())
             tempoNote = " The file was written at " + String (contents.tempo, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".")
-                        + " BPM; it plays at the song's " + String (edit.tempo, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + ".";
+                        + " BPM; it plays at the song's " + edit.tempoText() + ".";
     }
 
     if (clips == 0)
@@ -3562,7 +3643,7 @@ class ConvertThread : public ThreadWithProgressWindow
 public:
     using Done = std::function<void (std::vector<std::pair<Clip, std::vector<Note>>>, String error)>;
 
-    ConvertThread (std::vector<Clip> c, audiotomidi::Kind k, double t, AudioFormatManager& f, Done d)
+    ConvertThread (std::vector<Clip> c, audiotomidi::Kind k, const TempoMap& t, AudioFormatManager& f, Done d)
         : ThreadWithProgressWindow ("Converting to MIDI...", true, true, 10000, "Cancel"),
           clips (std::move (c)), kind (k), tempo (t), formats (f), done (std::move (d)) {}
 
@@ -3594,7 +3675,7 @@ public:
 private:
     std::vector<Clip> clips;
     audiotomidi::Kind kind;
-    double tempo;
+    TempoMap tempo;
     AudioFormatManager& formats;
     Done done;
     std::vector<std::pair<Clip, std::vector<Note>>> found;
@@ -3626,7 +3707,7 @@ void ArrangementView::convertToMidi (int trackId, int clipId, int kindValue)
 
     auto* context = &ctx;
     const String sourceName = track->name;
-    auto* thread = new ConvertThread (clips, kind, ctx.edit.tempo, ctx.pool.formats,
+    auto* thread = new ConvertThread (clips, kind, ctx.edit.tempoMap(), ctx.pool.formats,
                                       [context, trackId, sourceName, kind] (auto found, String error)
     {
         auto source = context->edit.findTrack (trackId);
@@ -3885,7 +3966,7 @@ void ArrangementView::importFiles (const Array<File>& files, int trackIndex, dou
             c.name = files[i].getFileNameWithoutExtension();
             c.file = file;
             c.start = atBeat;
-            c.length = (double) src->lengthInSamples / edit.samplesPerBeat (src->sampleRate);
+            c.length = edit.tempoMap (src->sampleRate).beatsFor (atBeat, (double) src->lengthInSamples);
             edit.clearRange (*track, c.start, c.end());
             track->clips.push_back (c);
             r.trackId = track->id;

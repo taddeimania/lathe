@@ -25,6 +25,27 @@ namespace stretch
     /** Deletes the oldest renders until the folder is under maxBytes. Any thread. */
     void pruneCache (int64 maxBytes);
 
+    /** What a clip plays instead of its file: the whole file at one stretch and pitch, or, where
+        the song's tempo changes under a clip that follows it, just the part the clip plays,
+        stretched along the change. */
+    struct ClipRender
+    {
+        File source;
+        double ratio = 1.0, semitones = 0.0;
+        int64 offset = 0;           // where the clip starts in the render
+
+        bool follows = false;       // along a change of tempo:
+        TempoMap song, file;        // the song's tempo under the clip, and how the file goes by (Clip::fileMap); beat 0 is its start
+        double beats = 0.0;         // the clip's length
+        int64 from = 0;             // where the clip starts in the file
+
+        /** Or does the clip just play its file? */
+        bool needed() const noexcept   { return follows || std::abs (ratio - 1.0) > 1.0e-9 || std::abs (semitones) > 1.0e-9; }
+    };
+    /** For a clip at its place in a song (its tempo at the engine's rate, or any). */
+    ClipRender renderFor (const Clip&, const TempoMap& song);
+    File cacheFileFor (const ClipRender&);
+
     /** The cache file for a source file at a stretch (output length / input length) and a pitch
         move in semitones (cents as fractions). The name changes with the source's size and date,
         so a re-recorded file is rendered again. */
@@ -37,15 +58,18 @@ namespace stretch
         returns false to stop. Any thread. */
     Result renderFile (AudioFormatReader&, double ratio, double semitones, const File& dest,
                        const std::function<bool (double)>& progress = {});
+    Result renderFile (AudioFormatReader&, const ClipRender&, const File& dest, const std::function<bool (double)>& progress = {});
+    /** A render that follows a change of tempo, in memory (tests). */
+    void renderAlong (const AudioBuffer<float>& in, double sampleRate, const ClipRender&, AudioBuffer<float>& out);
 
     /** The same, in memory (tests, and short pieces). out gets in's channels and
         round(length * ratio) samples. */
     void renderBuffer (const AudioBuffer<float>& in, double sampleRate, double ratio, double semitones, AudioBuffer<float>& out);
 
-    /** The rendered file for a source at a stretch and pitch, rendering it now if it isn't in the
+    /** The rendered file for a clip, rendering it now if it isn't in the
         cache (blocking: for a background thread, as joining clips does). Empty on failure, with
         `error` set. Any thread. */
-    File ensureRendered (const File& source, double ratio, double semitones, AudioFormatManager&, String& error,
+    File ensureRendered (const ClipRender&, AudioFormatManager&, String& error,
                          const std::function<bool (double)>& progress = {});
 
     /** Guesses the tempo (BPM) of a stretch of audio from where its beats fall: 60 to 200, to a
@@ -62,14 +86,14 @@ namespace stretch
 } // namespace stretch
 
 //==============================================================================
-/** One source file rendered at one stretch and pitch. Made by StretchCache; the engine reads
+/** One source file (or the part a clip plays) rendered. Made by StretchCache; the engine reads
     `audio` once isReady() says so (an acquire of what the render thread released). */
 struct StretchedAudio
 {
     enum State { rendering = 0, ready = 1, failed = 2 };
 
+    stretch::ClipRender render;
     File source, file;
-    double ratio = 1.0, semitones = 0.0;
     std::atomic<int> state { rendering };
     std::atomic<float> progress { 0.0f };
     std::shared_ptr<AudioFileSource> audio;   // set before state becomes ready, never after
@@ -90,6 +114,7 @@ public:
         else started in the background. Null when there's nothing to do (ratio 1, pitch 0) or the
         file isn't there. Listeners get a change message (on the message thread) as renders finish.
         Message thread or any. */
+    std::shared_ptr<StretchedAudio> get (const stretch::ClipRender&);
     std::shared_ptr<StretchedAudio> get (const File& source, double ratio, double semitones);
 
     /** Forgets renders nothing else holds (a render still running for one stops). */

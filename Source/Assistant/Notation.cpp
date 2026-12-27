@@ -466,9 +466,9 @@ public:
             }
         }
         if (m.hasOffset)
-            start += m.percent ? m.offsetPercent / 100.0 * slot : m.offsetMs / 1000.0 * ctx.tempo / 60.0;
+            start += m.percent ? m.offsetPercent / 100.0 * slot : m.offsetMs / 1000.0 * ctx.bpmAt (start) / 60.0;
         if (feel.humanizeMs > 0.0 && (! m.hasOffset || feel.humanizeAll))
-            start += (feel.random.nextDouble() * 2.0 - 1.0) * feel.humanizeMs / 1000.0 * ctx.tempo / 60.0;
+            start += (feel.random.nextDouble() * 2.0 - 1.0) * feel.humanizeMs / 1000.0 * ctx.bpmAt (start) / 60.0;
 
         int velocity = m.velocity >= 0 ? m.velocity : defaultVelocity;
         if (feel.humanizeVel > 0 && (m.velocity < 0 || feel.humanizeAll))

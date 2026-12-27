@@ -16,7 +16,7 @@ Plan plan (const Edit& edit, int groupId)
         return p;
     }
     p.groupName = group->name;
-    p.tempo = edit.tempo;
+    p.tempo = edit.tempoMap();
 
     // What reaches the master when the group is soloed: members that play straight to it, and
     // every return or bus they play into or send to (a drum bus, the reverb). Only the group's
@@ -187,8 +187,7 @@ Bounced render (Engine& engine, const Plan& p, const File& folder, double tailSe
     }
 
     // To the last clip's end at least, and on through any tail (a reverb ringing out).
-    const double samplesPerBeat = sr * 60.0 / p.tempo;
-    const double heard = (double) (lastLoud + 1) / samplesPerBeat;
+    const double heard = p.tempo.atRate (sr).beatsFor (p.startBeat, (double) (lastLoud + 1));
     r.lengthBeats = jmax (p.endBeat - p.startBeat, heard);
     return r;
 }
@@ -243,13 +242,13 @@ String barsText (const Edit& edit, double from, double to)
 RangePlan planRange (const Edit& edit, const Edit::TimeRange& range, double sampleRate, double maxSeconds, int64 maxBytes, const String& limitText)
 {
     RangePlan p;
-    p.tempo = edit.tempo;
+    p.tempo = edit.tempoMap();
     p.startBeat = range.from;
     p.endBeat = range.to;
     const auto chosen = edit.rangeTracks (range);
     for (auto& t : chosen)
         p.trackIds.insert (t->id);
-    p.seconds = range.length() * 60.0 / jmax (1.0e-6, edit.tempo);
+    p.seconds = p.tempo.secondsBetween (range.from, range.to);
     p.name = (chosen.size() == 1 ? chosen.front()->name : String ((int) chosen.size()) + " tracks") + " " + barsText (edit, range.from, range.to);
 
     if (chosen.empty())
@@ -272,7 +271,7 @@ RangePlan planRange (const Edit& edit, const Edit::TimeRange& range, double samp
     const double bytes = p.seconds * jmax (1.0, sampleRate) * 2.0 * 4.0 + 44.0;
     if (p.seconds > maxSeconds + 1.0e-6)
         p.problem = limitText + " samples up to " + String (roundToInt (maxSeconds)) + " seconds, and this range is "
-                    + secondsText (p.seconds) + " at " + String (edit.tempo, 0) + " BPM. Select fewer bars.";
+                    + secondsText (p.seconds) + (p.tempo.isSteady (range.from, range.to) ? " at " + String (p.tempo.bpmAt (range.from), 0) + " BPM" : String()) + ". Select fewer bars.";
     else if (bytes > (double) maxBytes)
         p.problem = limitText + " samples up to " + String (maxBytes / 1000000) + " MB, and this range would be "
                     + String (bytes / 1.0e6, 1) + " MB at " + String (roundToInt (sampleRate)) + " Hz. Select fewer bars.";
@@ -304,7 +303,7 @@ Bounced renderRange (Engine& engine, const RangePlan& p, const File& folder, con
     s.trackIds = p.trackIds;
 
     const double sr = engine.getSampleRate();
-    const auto length = (int64) std::llround ((p.endBeat - p.startBeat) * sr * 60.0 / p.tempo);
+    const auto length = p.tempo.atRate (sr).wholeSamplesBetween (p.startBeat, p.endBeat);
     r.file = folder.getNonexistentChildFile (File::createLegalFileName (p.name), ".wav", false);
     std::unique_ptr<AudioFormatWriter> writer;
     int mixTap = -1;

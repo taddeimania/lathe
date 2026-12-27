@@ -19,7 +19,7 @@ struct Plan
     std::set<int> taps;         // the signals added up: whatever of those plays to the master
     double startBeat = 0.0;     // the first member clip's start
     double endBeat = 0.0;       // the last one's end
-    double tempo = 120.0;
+    TempoMap tempo;             // the song's
     bool viaReturns = false;    // some of it comes through a return or bus (the group bus, a drum bus, a reverb)
     bool anySends = false;      // a member sends to a return (so its share of it is in the bounce)
     String problem;             // why it can't be bounced (no clips, say); empty if it can
@@ -56,7 +56,7 @@ struct RangePlan
 {
     std::set<int> trackIds;
     double startBeat = 0.0, endBeat = 0.0;
-    double tempo = 120.0;
+    TempoMap tempo;            // the song's
     double seconds = 0.0;      // how long the sample is
     String name;               // the file's name: "Drums bars 5-6", "3 tracks bars 5-6"
     String problem;            // why it can't be bounced (too long, no tracks); empty if it can

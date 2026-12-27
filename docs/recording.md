@@ -21,6 +21,8 @@ Click the arrow next to **Click** (or right-click the record button) and choose 
 
 Pressing record from a stop then clicks that many bars and records from the downbeat. The count-in clicks with an accent on each downbeat, whether or not the metronome is on. The counter shows the beats left, and armed inputs are monitored, so you can play along. Launch clips you start during the count-in wait for the downbeat too. Stop, **Space** or record again during the count-in cancels it.
 
+In a song with [tempo changes](automation.md#the-tempo-lane), the count-in clicks at the tempo where recording starts, and the metronome follows the changes from there. MIDI takes land on the beats you played. Audio takes play as recorded: change the tempo afterwards and they aren't stretched, unless you tell one to [follow the song's tempo](tempo-and-pitch.md).
+
 ## Hearing yourself
 
 Each track's **monitoring** is set in its mixer strip:

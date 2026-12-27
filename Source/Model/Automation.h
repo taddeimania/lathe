@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Common.h"
+#include "TempoMap.h"
 #include <set>
 
 namespace lathe
@@ -34,9 +35,10 @@ struct AutoPoint
     bool operator!= (const AutoPoint& o) const noexcept   { return ! operator== (o); }
 };
 
-/** What a lane drives. `param`: a plug-in's parameter (0.17.1). `unknown`: a lane from a newer
+/** What a lane drives. `param`: a plug-in's parameter (0.17.1). `tempo`: the song's tempo, in
+    BPM: the song has one such lane (Edit::tempoLane, 0.30.0), and tracks never do. `unknown`: a lane from a newer
     Lathe. It's kept exactly as it was read and written back, never played or edited. */
-enum class AutoKind { volume, pan, mute, send, param, unknown };
+enum class AutoKind { volume, pan, mute, send, param, tempo, unknown };
 
 struct AutoTarget
 {
@@ -54,6 +56,7 @@ struct AutoTarget
     static AutoTarget volume()                   { return { AutoKind::volume, {}, {}, {}, {}, 0 }; }
     static AutoTarget pan()                      { return { AutoKind::pan, {}, {}, {}, {}, 0 }; }
     static AutoTarget mute()                     { return { AutoKind::mute, {}, {}, {}, {}, 0 }; }
+    static AutoTarget tempo()                    { return { AutoKind::tempo, {}, {}, {}, {}, 0 }; }
     static AutoTarget send (const String& uid)   { return { AutoKind::send, uid, {}, {}, {}, 0 }; }
     static AutoTarget parameter (const String& pluginUid, const String& paramId, const String& paramName, int steps = 0)
     {
@@ -114,7 +117,7 @@ struct AutoLane
     float valueAt (double beat) const;
     /** What plays at a beat, in the lane's units: the line plus any LFO region over it (no
         declick). The song's beats per bar and tempo give the LFOs' rates. */
-    float playedAt (double beat, double beatsPerBar, double tempo) const;
+    float playedAt (double beat, double beatsPerBar, const TempoMap& tempo) const;
     /** The LFO region at a beat (start <= beat < end), or -1. */
     int lfoAt (double beat) const noexcept;
     /** Same content (what undo and Cloud compare): points, target and on; not the view state. */
@@ -183,11 +186,11 @@ namespace automation
     std::vector<AutoPoint> pointsOver (const AutoLane&, double from, double to);
     /** The LFO regions over `from`..`to`, cut at the edges and moved to count from `from`; a cut
         start keeps its waveform where it was (its phase moves on). */
-    std::vector<LfoRegion> lfosOver (const AutoLane&, double from, double to, double beatsPerBar, double tempo);
+    std::vector<LfoRegion> lfosOver (const AutoLane&, double from, double to, double beatsPerBar, const TempoMap& tempo);
     /** Takes the LFO regions out of `from`..`to`: ones inside go, ones across an edge are cut
         there (a region across both becomes two), their waveforms staying where they were.
         Returns whether any changed. */
-    bool cutLfos (AutoLane&, double from, double to, double beatsPerBar, double tempo);
+    bool cutLfos (AutoLane&, double from, double to, double beatsPerBar, const TempoMap& tempo);
 
     // --- LFO regions (all keep them in order and apart)
     /** "sine", "triangle", "saw_up", "saw_down", "square", "random", "smooth_random"; and back
@@ -211,6 +214,11 @@ namespace automation
     String lfoRateText (const LfoRegion&);
     /** One cycle, in beats. */
     double lfoPeriodBeats (const LfoRegion&, double beatsPerBar, double tempo);
+    /** How far through its waveform a region is at a beat, in cycles from its start (its phase
+        not added), and the beat a number of cycles comes to. A synced region goes by the beat;
+        a free one goes by the clock, so through a tempo change its cycles stay as long. */
+    double lfoCyclesAt (const LfoRegion&, double beat, double beatsPerBar, const TempoMap& tempo);
+    double lfoBeatAt (const LfoRegion&, double cycles, double beatsPerBar, const TempoMap& tempo);
 
     /** The waveform, -1..1, at a position in cycles (from the region's start, phase added).
         edge: how long a jump (a square's edges, a saw's reset, a random step) takes, in cycles
@@ -231,14 +239,14 @@ namespace automation
     /** Adds a region from `from` to `to` (beats), with r's settings. Regions it covers go;
         ones it overlaps are trimmed back to it (keeping their waveform where it was). Returns
         its index, or -1 if it's too short. */
-    int addLfo (AutoLane&, LfoRegion r, double beatsPerBar, double tempo);
+    int addLfo (AutoLane&, LfoRegion r, double beatsPerBar, const TempoMap& tempo);
     /** Moves or resizes a region, kept off its neighbours and beat 0, at least kLfoMinBeats.
         Its waveform starts at its start, so it moves with it. */
     void setLfoSpan (AutoLane&, int index, double start, double end);
     void removeLfo (AutoLane&, int index);
     /** Turns a region into ordinary points that play it closely (step points on a discrete
         control), and removes the region. */
-    void flattenLfo (AutoLane&, int index, double beatsPerBar, double tempo);
+    void flattenLfo (AutoLane&, int index, double beatsPerBar, const TempoMap& tempo);
     /** A new random seed (never the one it has). */
     void rerollLfo (LfoRegion&);
     /** Keeps the regions in order, apart, in range and at least kLfoMinBeats. */
@@ -253,6 +261,13 @@ namespace automation
     /** A lane from a file. Lanes this Lathe doesn't know come back as kind `unknown`, holding
         the original in `raw`. */
     AutoLane fromVar (const var&);
+    /** The song's tempo lane from a file (Edit::tempoLane): `fromVar` doesn't make one, so a
+        track's lane that says "tempo" is kept as it is and never plays. */
+    AutoLane tempoLaneFromVar (const var&);
+
+    // --- the song's tempo lane (Edit::tempoLane)
+    /** The tempo over the song: the lane's points while it's on and has any, else one tempo. */
+    TempoMap tempoMap (const AutoLane& tempoLane, double songTempo, double sampleRate);
 }
 
 //==============================================================================
@@ -266,13 +281,23 @@ struct AutoCurve
     std::vector<Node> nodes;
 
     /** An LFO region in samples (its settings in `region`, its period worked out). */
-    struct Lfo { double x0, x1, period; LfoRegion region; };
+    struct Lfo
+    {
+        double x0, x1, period;
+        LfoRegion region;
+        /** Synced, over a change of tempo: its cycle in beats (0: it's `period` all along), and
+            the beat it starts on. */
+        double periodBeats = 0.0, startBeat = 0.0;
+    };
     std::vector<Lfo> lfos;   // in order, apart
     AutoTarget target;       // what clamps and snaps the LFOs
     double declick = 0.0;
+    TempoMap map;            // for the LFOs with periodBeats
 
     /** declick: how long a step or a jump takes, in samples (0: instant). The song's beats per
         bar and the sample rate give the LFOs' rates. */
+    static AutoCurve compile (const AutoLane&, const TempoMap&, double declick, double beatsPerBar);
+    /** ...at one tempo. */
     static AutoCurve compile (const AutoLane&, double samplesPerBeat, double declick,
                               double beatsPerBar = 4.0, double sampleRate = 48000.0);
 
@@ -286,6 +311,7 @@ struct AutoCurve
 private:
     float lineAt (double x) const noexcept;               // the points alone
     const Lfo* lfoNear (double x) const noexcept;         // the region x is in (or its declick tail)
+    double lfoCycles (const Lfo&, double x) const noexcept;
     float lfoValue (const Lfo&, double x, float line) const noexcept;
     float snappedAt (double x) const noexcept;            // discrete: line + LFO, snapped, no declick
     float withLfo (double x, float line) const noexcept;  // the value at x, given the line there

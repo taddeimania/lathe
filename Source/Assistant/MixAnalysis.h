@@ -27,9 +27,10 @@ public:
 
     /** sampleRate; samplesPerBar to turn time into bars; firstBar = the bar the render starts at;
         lengthSamples = how long the render is (without any tail); sectionBars = how many bars
-        each "sections" entry covers. */
+        each "sections" entry covers. barStarts: where the tempo changes, the sample (from the
+        render's start) each bar starts on, and where the last one ends; empty: all one length. */
     MixAnalysis (std::vector<Tap> taps, double sampleRate, double samplesPerBar, double firstBar,
-                 int64 lengthSamples, int sectionBars);
+                 int64 lengthSamples, int sectionBars, std::vector<double> barStarts = {});
     ~MixAnalysis();
 
     void add (int tap, const AudioBuffer<float>&, int start, int count, int64 timelineSample);
@@ -79,6 +80,18 @@ private:
 
     std::vector<std::unique_ptr<TapState>> taps;
     double sampleRate, samplesPerBar, firstBar;
+    std::vector<double> barStarts;
+    /** The bar (0-based, from the render's start) a sample is in, unlimited at the ends. */
+    int barAt (double sample) const noexcept
+    {
+        if (barStarts.empty())
+            return (int) (sample / samplesPerBar);
+        return jmax (0, (int) (std::upper_bound (barStarts.begin(), barStarts.end(), sample) - barStarts.begin()) - 1);
+    }
+    double barStart (int bar) const noexcept
+    {
+        return barStarts.empty() ? bar * samplesPerBar : barStarts[(size_t) jlimit (0, (int) barStarts.size() - 1, bar)];
+    }
     int64 length;
     int sectionBars, numBars;
     std::vector<float> hann;

@@ -469,10 +469,10 @@ std::vector<Found> drums (const float* x, int n, double sr, bool oneDrum, const 
 }
 
 //==============================================================================
-Result convertClip (const Clip& clip, Kind kind, double tempo, AudioFormatManager& formats, const Progress& progress)
+Result convertClip (const Clip& clip, Kind kind, const TempoMap& song, AudioFormatManager& formats, const Progress& progress)
 {
     Result result;
-    if (clip.kind != ClipKind::audio || tempo <= 0.0)
+    if (clip.kind != ClipKind::audio || ! (song.startBpm() > 0.0))
     {
         result.error = "That isn't an audio clip.";
         return result;
@@ -481,13 +481,12 @@ Result convertClip (const Clip& clip, Kind kind, double tempo, AudioFormatManage
     // come out in its new key and on the song's beats.
     File file = clip.file;
     int64 offset = clip.sourceOffset;
-    if (clip.needsStretch (tempo))
+    if (const auto r = stretch::renderFor (clip, song); r.needed())
     {
-        const double ratio = clip.stretchRatio (tempo);
-        file = stretch::ensureRendered (clip.file, ratio, clip.pitchShift(), formats, result.error);
+        file = stretch::ensureRendered (r, formats, result.error);
         if (file == File())
             return result;
-        offset = (int64) std::llround ((double) clip.sourceOffset * ratio);
+        offset = r.offset;
     }
     std::unique_ptr<AudioFormatReader> reader (formats.createReaderFor (file));
     if (reader == nullptr)
@@ -496,9 +495,9 @@ Result convertClip (const Clip& clip, Kind kind, double tempo, AudioFormatManage
         return result;
     }
     const double sr = reader->sampleRate;
-    const double samplesPerBeat = sr * 60.0 / tempo;
+    const auto map = song.atRate (sr);
     const int64 from = jmax ((int64) 0, offset);
-    const int64 wanted = (int64) std::llround (clip.length * samplesPerBeat);
+    const int64 wanted = map.isConstant() ? (int64) std::llround (clip.length * map.startSamplesPerBeat()) : map.wholeSamplesBetween (clip.start, clip.end());
     const int length = (int) jmin ((int64) std::numeric_limits<int>::max() / 4, jmin (wanted, reader->lengthInSamples - from));
     if (length <= 0)
     {
@@ -521,13 +520,12 @@ Result convertClip (const Clip& clip, Kind kind, double tempo, AudioFormatManage
         result.cancelled = true;
         return result;
     }
-    const double beatsPerSecond = tempo / 60.0;
     for (auto& f : found)
     {
         Note note;
         note.pitch = f.pitch;
-        note.start = f.start * beatsPerSecond;
-        note.length = jmax (1.0 / 64.0, f.length * beatsPerSecond);
+        note.start = map.beatsForSeconds (clip.start, f.start);
+        note.length = jmax (1.0 / 64.0, map.beatsForSeconds (clip.start + note.start, f.length));
         note.velocity = f.velocity;
         if (note.start >= clip.length)
             continue;

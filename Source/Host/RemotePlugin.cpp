@@ -1,5 +1,6 @@
 #include "RemotePlugin.h"
 #include "RemoteShared.h"
+#include "../Engine/Engine.h"
 
 #if JUCE_INTEL
  #include <immintrin.h>
@@ -743,6 +744,7 @@ void RemotePluginInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
     double ppq = 0.0, bpm = 120.0;
     int64 timeSamples = 0;
     bool playing = false;
+    const auto* lathe = dynamic_cast<const HostPlayHead*> (getPlayHead());
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
         {
@@ -793,8 +795,10 @@ void RemotePluginInstance::processBlock (AudioBuffer<float>& buffer, MidiBuffer&
         }
         s->paramCount = changes;
         s->realtime = realtime ? 1 : 0;
-        s->ppq = ppq + (double) start / jmax (1.0, rate) * bpm / 60.0;
-        s->bpm = bpm;
+        // Through a change of tempo each piece asks the song where it is.
+        const bool ask = lathe != nullptr && ! lathe->map.isConstant();
+        s->ppq = ask ? lathe->beatAhead (start) : ppq + (double) start / jmax (1.0, rate) * bpm / 60.0;
+        s->bpm = ask ? lathe->bpmAhead (start) : bpm;
         s->timeSamples = timeSamples + start;
         s->playing = playing ? 1 : 0;
 

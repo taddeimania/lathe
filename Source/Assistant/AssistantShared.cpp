@@ -283,7 +283,7 @@ var toolDefinitions()
 {
     Array<var> tools;
     tools.add (tool ("describe_session", "Describe the session",
-                     "Overview of the project open in Lathe: tempo, time signature, key changes (the key lane), transport (playing, recording, "
+                     "Overview of the project open in Lathe: tempo (at the playhead) and any tempo changes, time signature, key changes (the key lane), transport (playing, recording, "
                      "position), every track with its kind, input, output, monitoring, arm/mute/solo, volume and pan, "
                      "plug-ins in signal order (and which ones generate notes), number of clips, the returns and "
                      "the master. Also lists likely reasons a track can't be heard. Start here.",
@@ -401,7 +401,7 @@ var toolDefinitions()
                      "Saves MIDI clips as a Standard MIDI File (.mid), like File > Export MIDI File: for another program, "
                      "or for someone to play. Without track: every MIDI track that has notes, one track each in the file, "
                      "from the start of the song. With track: just that track; with clip too, just that clip, measured from "
-                     "the bar it starts in. The file has the song's tempo and time signature, each track's name and MIDI "
+                     "the bar it starts in. The file has the song's tempo, its tempo changes and its time signature, each track's name and MIDI "
                      "channel, and the clips' notes, controllers and pitch bend: notes, not sound (an instrument's sound "
                      "isn't in a MIDI file). Without path it goes in the song's Exports folder. A file already there is "
                      "never replaced. Doesn't change the song.",
@@ -458,7 +458,7 @@ var toolDefinitions()
                                   { "enum", Array<var> { "add_track", "duplicate_track", "remove_track", "rename_track", "move_track",
                                                          "add_plugin", "remove_plugin", "move_plugin", "set_plugin_on",
                                                          "set_input", "set_output", "set_send", "set_mixer", "set_eq", "set_track",
-                                                         "set_tempo", "set_time_signature", "set_keys",
+                                                         "set_tempo", "set_tempo_changes", "clear_tempo_changes", "set_time_signature", "set_keys",
                                                          "set_automation", "clear_automation", "set_lfo" } },
                                   { "description", "What to change" } }) },
             { "track", prop ("string", "The track it applies to: name or id. Tracks added earlier in the same call can be named. "
@@ -497,7 +497,7 @@ var toolDefinitions()
             { "monitor", prop ("string", "set_track (also set_input): \"auto\", \"in\" or \"off\"") },
             { "arm", prop ("boolean", "set_track: arm for recording") },
             { "midi_channel", prop ("integer", "set_track (MIDI tracks): 1-16, the channel its clips play on and its MIDI out sends on (for the input's channel, see midi_input_channel)") },
-            { "bpm", prop ("number", "set_tempo") },
+            { "bpm", prop ("number", "set_tempo: 20 to 400. In a song with tempo changes it sets the part of the song the playhead is in, as typing in Lathe's tempo box does (the reply says which bars)") },
             { "numerator", prop ("integer", "set_time_signature") },
             { "denominator", prop ("integer", "set_time_signature: 2, 4, 8 or 16") },
             { "keys", object ({ { "type", "array" },
@@ -507,10 +507,10 @@ var toolDefinitions()
                                                                               "\"Am\" is A minor, \"A\" alone A major") } },
                                                    { "bar", "key" }) },
                                 { "description", "set_keys: the key changes, each lasting until the next" } }) },
-            { "from_bar", prop ("number", "set_keys, set_automation, clear_automation: only replace (or clear) from this bar on "
+            { "from_bar", prop ("number", "set_keys, set_automation, clear_automation, set_tempo_changes, clear_tempo_changes: only replace (or clear) from this bar on "
                                           "(default: the whole lane). A ramp: where it starts. set_lfo add: where the LFO starts; "
                                           "set_lfo edit: moves its start here") },
-            { "to_bar", prop ("number", "set_keys, set_automation, clear_automation: ...up to this bar; what was playing there "
+            { "to_bar", prop ("number", "set_keys, set_automation, clear_automation, set_tempo_changes, clear_tempo_changes: ...up to this bar; what was playing there "
                                         "carries on from it. A ramp: where it ends. set_lfo add or edit: where the LFO ends") },
             { "lane", prop ("string", "set_automation, clear_automation, set_lfo: what the lane drives: \"volume\", \"pan\", \"mute\", "
                                       "\"send\" (with \"return\") or \"plugin\" (with \"plugin\" and \"param\"; or \"plugin:Poly Synth/Cutoff\"), "
@@ -538,17 +538,17 @@ var toolDefinitions()
                                   { "items", schema ({ { "bar", prop ("number", "Where (1-based; 17.5 is halfway through bar 17)") },
                                                        { "value", prop ("string", "volume and send: dB (-6, \"-inf\"); pan: -1 to 1 or \"30% L\", \"C\"; "
                                                                                   "mute: \"muted\" or \"on\"; a plug-in's parameter: in its own units as "
-                                                                                  "get_plugin_params shows them (800, \"2.5 kHz\", \"Saw\", on/off) or \"25%\" of the knob's travel. Numbers work too") },
-                                                       { "shape", prop ("string", "How it travels to the next point: \"straight\" (default), "
+                                                                                  "get_plugin_params shows them (800, \"2.5 kHz\", \"Saw\", on/off) or \"25%\" of the knob's travel. Numbers work too. set_tempo_changes: the BPM, 20 to 400") },
+                                                       { "shape", prop ("string", "How it travels to the next point: \"straight\" (default; \"step\" for set_tempo_changes), "
                                                                                   "\"curve\" or \"step\" (holds, then jumps)") },
                                                        { "bend", prop ("number", "curve: -1 (starts slow) to 1 (starts fast); 0.5 by default") } },
                                                      { "bar", "value" }) },
-                                  { "description", "set_automation: the lane's points, in any order" } }) },
-            { "start", prop ("string", "set_automation: a ramp's first value (with end, from_bar and to_bar, instead of points)") },
-            { "end", prop ("string", "set_automation: a ramp's last value; the lane holds it after to_bar, until its next point") },
+                                  { "description", "set_automation, set_tempo_changes: the lane's points, in any order" } }) },
+            { "start", prop ("string", "set_automation, set_tempo_changes: a ramp's first value (with end, from_bar and to_bar, instead of points)") },
+            { "end", prop ("string", "set_automation, set_tempo_changes: a ramp's last value; the lane holds it after to_bar, until its next point") },
             { "shape", prop ("string", "set_automation ramp: \"straight\" (default), \"curve\" (with bend) or \"step\"") },
             { "bend", prop ("number", "set_automation ramp with shape curve: -1 (starts slow, a fade that lingers) to 1 (starts fast)") },
-            { "lane_on", prop ("boolean", "set_automation: false writes the lane but leaves it off (it doesn't play)") } },
+            { "lane_on", prop ("boolean", "set_automation, set_tempo_changes: false writes the lane but leaves it off (it doesn't play)") } },
             { "action" });
 
         tools.add (tool ("edit_session", "Change the session",
@@ -611,6 +611,14 @@ var toolDefinitions()
                          "\"wave\":\"triangle\",\"rate\":\"1/8\",\"depth\":40}; with \"lfo\" \"edit\", \"remove\", \"flatten\" or "
                          "\"reroll\" it changes one (describe_track lists them under each lane's \"lfos\"). It plays the same "
                          "every time: loops restart it in phase and renders match playback.\n"
+                         "The song's tempo can change over time, in steps or gradually, on one Tempo lane for the whole song (no "
+                         "track has its own). set_tempo_changes writes it, a new tempo from each point on: "
+                         "{\"action\":\"set_tempo_changes\",\"points\":[{\"bar\":1,\"value\":120},{\"bar\":33,\"value\":128}]}, or a gradual "
+                         "change: {\"action\":\"set_tempo_changes\",\"from_bar\":57,\"to_bar\":61,\"start\":128,\"end\":90}. Without "
+                         "from_bar and to_bar, points replace the whole lane; what the song played before the first one is kept. "
+                         "clear_tempo_changes takes them away, all or from_bar to to_bar. MIDI, the metronome, automation and audio "
+                         "that follows the song's tempo all follow; other audio plays at its own speed and covers more or fewer "
+                         "bars. describe_session lists them (tempo_changes).\n"
                          "Volume, pan, send levels, the EQ and automation are part of the undo step; mute, solo, monitoring "
                          "and arm change live and aren't.",
                          schema ({ { "changes", object ({ { "type", "array" }, { "items", change },

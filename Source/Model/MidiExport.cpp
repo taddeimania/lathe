@@ -59,9 +59,46 @@ MidiFile build (const Edit& edit, const std::vector<Item>& items, double fromBea
         MidiMessageSequence conductor;
         if (title.isNotEmpty())
             conductor.addEvent (MidiMessage::textMetaEvent (3, title), 0);
-        conductor.addEvent (MidiMessage::tempoMetaEvent ((int) std::llround (60000000.0 / jmax (1.0, edit.tempo))), 0);
+        // Every tempo change up to the last note. MIDI files only have steps, so a gradual one is
+        // written as quarter-beat steps, each taking as long as its part of the change does.
+        const auto map = edit.tempoMap();
+        double last = fromBeat;
+        for (auto& item : items)
+            for (auto& c : item.clips)
+                last = jmax (last, c.end());
+        int written = 0;
+        auto tempo = [&] (double beat, double secondsPerBeat)
+        {
+            const int us = jlimit (1, 0xffffff, (int) std::llround (secondsPerBeat * 1.0e6));
+            if (us != written)
+                conductor.addEvent (MidiMessage::tempoMetaEvent (us), (double) toTick (beat));
+            written = us;
+        };
+        if (map.isConstant())
+            tempo (fromBeat, 60.0 / jmax (1.0, edit.tempo));
+        else
+        {
+            const auto lines = map.lines();
+            for (size_t i = 0; i < lines.size(); ++i)
+            {
+                const double from = jmax (fromBeat, lines[i].beat);
+                const double to = i + 1 < lines.size() ? lines[i + 1].beat : 1.0e12;
+                if (to <= from || (from >= last && written != 0))
+                    continue;
+                if (exactlyEqual (lines[i].from, lines[i].to))
+                {
+                    tempo (from, 60.0 / lines[i].from);
+                    continue;
+                }
+                for (double b = from; b < jmin (to, jmax (last, from + 0.25)) - 1.0e-9; b += 0.25)
+                {
+                    const double e = jmin (to, b + 0.25);
+                    tempo (b, map.secondsBetween (b, e) / (e - b));
+                }
+            }
+        }
         conductor.addEvent (MidiMessage::timeSignatureMetaEvent (edit.timeSigNum, edit.timeSigDen), 0);
-        conductor.addEvent (MidiMessage::endOfTrack(), 0);
+        conductor.addEvent (MidiMessage::endOfTrack(), conductor.getEndTime());
         file.addTrack (conductor);
     }
 

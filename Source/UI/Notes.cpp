@@ -866,7 +866,7 @@ String NotesController::describePosition (double beat) const
 {
     const auto& e = ctx.edit;
     const int bar = (int) std::floor (beat / e.beatsPerBar()) + 1;
-    const double seconds = beat * 60.0 / e.tempo;
+    const double seconds = e.tempoMap().secondsAt (beat);
     const int mins = (int) (seconds / 60.0);
     const int secs = (int) seconds - mins * 60;
     return "bar " + String (bar) + " (" + String (mins) + ":" + String (secs).paddedLeft ('0', 2) + ")";

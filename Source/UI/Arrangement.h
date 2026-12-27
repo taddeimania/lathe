@@ -2,6 +2,7 @@
 
 #include "Widgets.h"
 #include "AutomationLane.h"
+#include "TempoLane.h"
 #include "../Model/MidiExport.h"
 
 namespace lathe
@@ -99,6 +100,10 @@ public:
     /** View > Key Lane: the strip under the bar ruler that shows (and edits) the song's keys. */
     void setKeyLaneShown (bool);
     bool isKeyLaneShown() const noexcept   { return keyLaneShown; }
+    /** View > Tempo Lane: the song's tempo over time, above the Key lane. A song with tempo changes
+        shows it unless it was hidden in that song; others, only if asked for. */
+    void setTempoLaneShown (bool);
+    bool isTempoLaneShown() const;
     void zoom (double factor, float anchorX);
     void scrollToPlayhead();
     /** Shows a spot: scrolls to the track and beat, selects the track, moves the start marker there. */
@@ -216,6 +221,10 @@ private:
     OwnedArray<KeyLane> trackKeyStrips;   // on the tracks with keys of their own
     void updateTrackKeyStrips();
     bool keyLaneShown = true;
+    std::unique_ptr<TempoLaneView> tempoLane;
+    std::unique_ptr<TempoLaneHeader> tempoHeader;
+    bool tempoLaneWanted = false;   // shown in songs without tempo changes
+    int keyLaneTop() const          { return theme::rulerHeight + (isTempoLaneShown() ? TempoLaneView::kHeight : 0); }
     std::unique_ptr<Lanes> lanes;
     Component headerHolder;
     OwnedArray<Header> headers;                 // one per track, in edit.tracks order
