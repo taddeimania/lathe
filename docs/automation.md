@@ -27,6 +27,8 @@ The **A** button turns the track's colour when the track has automation, even wh
 
 Every gesture is one step in Edit > Undo and in the Undo History.
 
+To move or copy a stretch of a ride along with its clips, [select a range](arranging.md#selecting-a-range) of bars on the track: cut, copy, paste and delete take its lanes' points and LFO regions with them.
+
 A new lane starts with a point at the beginning that holds the control's current value, so adding points later in the song doesn't change what plays before them. Before a lane's first point and after its last, the lane holds that point's value. Volume and send lanes run on the fader's scale: a straight line between two points sounds like pushing the fader up or down steadily.
 
 ## LFO regions

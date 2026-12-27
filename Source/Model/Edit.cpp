@@ -846,6 +846,20 @@ void Edit::trimClipStart (Clip& c, double newStart)
     c.length -= delta;
 }
 
+std::optional<Clip> Edit::clipPart (const Clip& c, double from, double to)
+{
+    from = jmax (from, c.start);
+    to = jmin (to, c.end());
+    if (to <= from + 1.0e-9)
+        return std::nullopt;
+    Clip part = c;
+    if (from > c.start)
+        trimClipStart (part, from);
+    part.length = to - part.start;
+    truncateMidi (part);
+    return part;
+}
+
 int Edit::splitClip (Track& t, int clipId, double atBeat)
 {
     auto index = t.indexOfClip (clipId);
@@ -1741,7 +1755,7 @@ static int monitorFromString (const String& s)
     return s == "in" ? (int) Monitor::in : s == "off" ? (int) Monitor::off : (int) Monitor::automatic;
 }
 
-var Edit::clipToVar (const Clip& c) const
+var Edit::clipToVar (const Clip& c, bool fullPaths) const
 {
     DynamicObject::Ptr o = new DynamicObject();
     o->setProperty ("id", c.id);
@@ -1754,7 +1768,7 @@ var Edit::clipToVar (const Clip& c) const
     {
         // Paths inside the project folder are stored relative, so the folder can move.
         String path = c.file.getFullPathName();
-        if (workDir != File() && c.file.isAChildOf (workDir))
+        if (! fullPaths && workDir != File() && c.file.isAChildOf (workDir))
             path = c.file.getRelativePathFrom (workDir).replaceCharacter ('\\', '/');
 
         o->setProperty ("file", path);
@@ -2003,7 +2017,7 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
             {
                 const File file (f.path);
                 String path = f.path;
-                if (workDir != File() && file.isAChildOf (workDir))
+                if (! asTemplate && workDir != File() && file.isAChildOf (workDir))
                     path = file.getRelativePathFrom (workDir).replaceCharacter ('\\', '/');
                 DynamicObject::Ptr so = new DynamicObject();
                 so->setProperty ("pad", f.key.getIntValue());
@@ -2048,7 +2062,7 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
             {
                 DynamicObject::Ptr so = new DynamicObject();
                 so->setProperty ("scene", s.uid);
-                so->setProperty ("clip", clipToVar (it->second));
+                so->setProperty ("clip", clipToVar (it->second, asTemplate));
                 slotList.add (var (so.get()));
             }
         for (auto& [uid, c] : t.slots)   // (a slot whose scene is gone: kept, see loadFrom)
@@ -2056,7 +2070,7 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
             {
                 DynamicObject::Ptr so = new DynamicObject();
                 so->setProperty ("scene", uid);
-                so->setProperty ("clip", clipToVar (c));
+                so->setProperty ("clip", clipToVar (c, asTemplate));
                 slotList.add (var (so.get()));
             }
         o->setProperty ("slots", slotList);
@@ -2935,6 +2949,45 @@ std::vector<std::shared_ptr<Track>> Edit::allTracks() const
     if (master != nullptr)
         out.push_back (master);
     return out;
+}
+
+std::vector<File> Edit::audioFilesUsed() const
+{
+    std::vector<File> out;
+    for (auto& t : allTracks())
+    {
+        for (auto& c : t->clips)
+            if (c.kind == ClipKind::audio)
+                out.push_back (c.file);
+        for (auto& [uid, c] : t->slots)
+            if (c.kind == ClipKind::audio)
+                out.push_back (c.file);
+        for (auto& p : t->plugins)
+            if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
+                for (auto& f : u->audioFiles())
+                    out.push_back (f);
+    }
+    return out;
+}
+
+void Edit::relinkAudioFiles (const std::map<String, File>& moved)
+{
+    auto relink = [&moved] (Clip& c)
+    {
+        if (c.kind == ClipKind::audio)
+            if (auto it = moved.find (c.file.getFullPathName()); it != moved.end())
+                c.file = it->second;
+    };
+    for (auto& t : allTracks())
+    {
+        for (auto& c : t->clips)
+            relink (c);
+        for (auto& [uid, c] : t->slots)
+            relink (c);
+        for (auto& p : t->plugins)
+            if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
+                u->relinkAudioFiles (moved);
+    }
 }
 
 } // namespace lathe

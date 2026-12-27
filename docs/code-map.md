@@ -3,6 +3,10 @@
 ```
 Source/
   Model/Edit.*          project model, clip split/trim/clear, clip tempo/pitch and key matching, duplicating a track, undo (with step labels and who), JSON, monitor (cue) mixes
+  Model/Range.cpp       range selection (docs/arranging.md, "Selecting a range"): copy, delete and paste a span of bars on some tracks,
+                        clips cut at the edges (Edit::clipPart), automation points and LFO regions with it (Automation.cpp's pointsOver,
+                        lfosOver, cutLfos), lanes retargeted on paste; the UI's range is AppContext::range, drawn and dragged in UI/Arrangement.cpp,
+                        and the piano roll's and Drum Sequencer's ranges use NoteEdit's copyRange/eraseRange/pasteRange
   Model/Session.cpp     the Launch view (docs/launch.md; "session" in the code): scenes and slots on Edit (add,
                         move, paste, copy to and from the arrangement), launch quantize and follow-action names and sentences; the engine
                         side is in Engine.cpp's "Session" section (launch queue, quantized launches, follow
@@ -28,7 +32,8 @@ Source/
                         disk cache in the background (StretchCache, owned by the AudioPool), the engine plays the render; tempo detection
   UI/ClipTempoPitch.*   the clip menu's Tempo and Pitch panel, Follow Song Tempo, Match Song Key, the clip's title-bar badge
   Engine/Engine.*       audio callback, render snapshot, PDC, recording, metronome, export, launch clips
-  Engine/Bounce.*       Bounce Group to Audio Track: a group's bus (or its tracks summed) rendered onto a new audio track
+  Engine/Bounce.*       Bounce Group to Audio Track: a group's bus (or its tracks summed) rendered onto a new audio track; Bounce a range
+                        to a sampler (planRange, renderRange, loadOntoSampler) onto a Drum Sampler pad or the Keys Sampler
   Engine/Mp3Writer.*    MP3 export through LAME (fetched by CMake, cmake/lame/config.h)
   Cloud/Milestones.*    the opt-in, anonymous one-time milestones (asked once, MilestonesPanel in UI/Dialogs.cpp)
   Cloud/CrashReports.*  crash reports: written on a crash, sent next launch only if the person says so (CrashPanel in UI/Dialogs.cpp)
@@ -43,7 +48,8 @@ Source/
                         read and do), MixAnalysis (what analyze_mix measures in an offline render), Service
                         (on/off, message thread), BridgeMain (LatheMCP, stdio <-> Lathe), Notation (the
                         note notation write_notes and get_notes use: parse and format, docs/notation.md), SessionTool
-                        (the launch_view tool: the Launch view's grid)
+                        (the launch_view tool: the Launch view's grid), RangeTool (the range tool: select, cut, copy,
+                        paste, delete and bounce a range of bars)
   Cloud/                cloud sharing: CloudClient (sign-in, API, uploads), Revisions (local history,
                         snapshots, push / pull), ProjectDiff (change summaries)
   Patcher/              Lathe Patcher: Updater.* (GitHub lookup, download, verify, swap in place) + its window

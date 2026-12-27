@@ -389,6 +389,120 @@ std::set<int> pointsIn (const AutoLane& lane, double from, double to)
 }
 
 //==============================================================================
+// Ranges
+std::vector<AutoPoint> pointsOver (const AutoLane& lane, double from, double to)
+{
+    std::vector<AutoPoint> out;
+    if (lane.points.empty() || to <= from)
+        return out;
+
+    // The segment's shape at a beat: the point before it's.
+    auto shapeAt = [&] (double beat, AutoShape& shape, float& tension)
+    {
+        shape = AutoShape::linear;
+        tension = 0.0f;
+        for (auto& p : lane.points)
+        {
+            if (p.beat > beat)
+                break;
+            shape = p.shape;
+            tension = p.tension;
+        }
+    };
+
+    bool atFrom = false, atTo = false;
+    for (auto& p : lane.points)
+    {
+        atFrom = atFrom || exactlyEqual (p.beat, from);
+        atTo = atTo || exactlyEqual (p.beat, to);
+    }
+    if (! atFrom)
+    {
+        AutoPoint p { from, lane.valueAt (from), AutoShape::linear, 0.0f };
+        shapeAt (from, p.shape, p.tension);
+        out.push_back (p);
+    }
+    for (auto& p : lane.points)
+        if (p.beat >= from && p.beat <= to)
+            out.push_back (p);
+    if (! atTo)
+        out.push_back ({ to, lane.valueAt (to), AutoShape::linear, 0.0f });
+    for (auto& p : out)
+        p.beat -= from;
+    return out;
+}
+
+namespace
+{
+    /** The part of a region from `at` on, its waveform staying where it was. */
+    LfoRegion lfoFrom (const LfoRegion& r, double at, double beatsPerBar, double tempo)
+    {
+        auto right = r;
+        if (at > r.start)
+        {
+            const double cycles = (at - r.start) / lfoPeriodBeats (r, beatsPerBar, tempo) + r.phase;
+            right.phase = (float) (cycles - std::floor (cycles));
+            if (right.phase >= 1.0f)
+                right.phase = 0.0f;
+            right.start = at;
+        }
+        return right;
+    }
+}
+
+std::vector<LfoRegion> lfosOver (const AutoLane& lane, double from, double to, double beatsPerBar, double tempo)
+{
+    std::vector<LfoRegion> out;
+    for (auto& r : lane.lfos)
+    {
+        if (r.end <= from || r.start >= to)
+            continue;
+        auto part = lfoFrom (r, from, beatsPerBar, tempo);
+        part.end = jmin (part.end, to);
+        if (part.end - part.start < kLfoMinBeats - 1.0e-9)
+            continue;
+        part.start -= from;
+        part.end -= from;
+        out.push_back (part);
+    }
+    return out;
+}
+
+bool cutLfos (AutoLane& lane, double from, double to, double beatsPerBar, double tempo)
+{
+    bool changed = false;
+    std::vector<LfoRegion> kept;
+    for (auto& r : lane.lfos)
+    {
+        if (r.end <= from || r.start >= to)
+        {
+            kept.push_back (r);
+            continue;
+        }
+        changed = true;
+        if (r.start < from)
+        {
+            auto left = r;
+            left.end = from;
+            if (left.end - left.start >= kLfoMinBeats - 1.0e-9)
+                kept.push_back (left);
+        }
+        if (r.end > to)
+        {
+            auto right = lfoFrom (r, to, beatsPerBar, tempo);
+            if (right.end - right.start >= kLfoMinBeats - 1.0e-9)
+                kept.push_back (right);
+        }
+    }
+    if (changed)
+    {
+        lane.lfos = kept;
+        sortLfos (lane);
+    }
+    return changed;
+}
+
+//==============================================================================
 // LFO regions
 String lfoShapeId (LfoShape s)
 {

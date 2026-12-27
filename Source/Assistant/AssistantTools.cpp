@@ -146,6 +146,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return session (args, status);
     if (name == "controller_map")
         return controllerMap (args, status);
+    if (name == "range")
+        return rangeTool (args, status);
 
     return toolText ("Unknown tool: " + name, true);
 }
@@ -4391,6 +4393,11 @@ DrumSampler* drumSamplerOn (Track& t, const var& key, std::shared_ptr<PluginSlot
     return nullptr;
 }
 } // namespace
+
+int padFromKey (const var& key, String& error)
+{
+    return padFrom (key, error);
+}
 
 var Tools::describeDrumSampler (const DrumSampler& dconst) const
 {

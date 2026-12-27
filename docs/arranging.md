@@ -36,8 +36,47 @@ A clip is a stretch of audio or notes on a track. Recording makes one, so does i
 
 - **Click** a clip to select it.
 - **Cmd/Ctrl-click** or **Shift-click** adds a clip to the selection, or takes it out.
-- **Drag on empty lane space** to draw a box around clips. Drag to an edge of the arrangement and it scrolls, so the box can reach clips you can't see yet. Hold Cmd/Ctrl or Shift to add to what's selected.
 - **Cmd/Ctrl+A** selects every clip.
+- Dragging on empty lane space, or on a clip below its title bar, selects a [range of bars](#selecting-a-range) instead of clips.
+
+### Selecting a range
+
+A range is a stretch of bars on one or more tracks: everything in it, whole clips or parts of them, their automation and [LFO regions](automation.md#lfo-regions), can be cut, copied, pasted, deleted or [bounced to a sampler](#bounce-a-range-to-a-sampler) at once.
+
+![A range of two bars across the Drums and Bass tracks.](https://getlathe.app/img/daw/daw-range.jpg)
+
+- **Drag across empty lane space**, or across a clip below its title bar, to select a range. It snaps to the grid (hold **Alt** to place it freely). Drag up or down to take in more tracks; drag to an edge and the arrangement scrolls.
+- **Shift-drag** (or Shift-click) stretches the range to where you are.
+- A clip still moves by its **title bar**, and trims by its edges, as before. **Click** a clip's body without dragging to select the clip.
+- **Esc**, or a click anywhere, lets go of the range.
+
+With a range selected, the usual keys act on it:
+
+| | |
+|---|---|
+| Cmd/Ctrl+C | Copy the range |
+| Cmd/Ctrl+X | Cut it: what's in it goes, clips across its edges are cut there, and the space stays empty |
+| Cmd/Ctrl+V | Paste a copied range at the range's start (or, with no range, at the start marker), going down from the top selected track. It replaces what was there for its length, then the start marker moves to its end, so pasting again puts the next copy right after. |
+| Cmd/Ctrl+D | Duplicate the range right after itself, and select the copy |
+| Cmd/Ctrl+E | Split the clips at the range's edges |
+| Delete | Empty the range |
+
+Right-click inside the range for the same, plus the bounces below. Each is one undo step.
+
+Automation goes with the range: a cut leaves the lane holding its value at the edges, and a paste writes the copied ride in and then goes back to what the lane was doing. Tracks paste onto tracks of the same kind (audio onto audio, MIDI onto MIDI); a send or plug-in lane pastes only where that send or plug-in is, and Lathe says which lanes it left out.
+
+### A range inside a clip
+
+The [piano roll](midi.md#selecting) and the [Drum Sequencer](midi.md#the-drum-sequencer) have ranges too: drag along the **ruler** to select some beats (Shift-drag stretches it, a click without a drag still moves the start marker). Cut, copy, paste, duplicate, split (Cmd/Ctrl+E) and Delete then act on every note in that stretch, cutting notes across its edges in two. A pasted stretch replaces the notes where it lands, and stays inside the clip.
+
+### Bounce a range to a sampler
+
+Right-click inside a range and pick **Bounce to Drum Sampler Pad** or **Bounce to Keys Sampler** (also in Edit > **Bounce Range to Sampler...**). Lathe plays the range offline, with every effect, and writes it to a WAV in the song's Audio folder: one track on its own, or the mix of the tracks you selected. Then it puts it on:
+
+- a [Drum Sampler](devices.md#drum-sampler) pad: its first empty pad or the pad you pick, on any track with a Drum Sampler, or on a new Drum Sampler track;
+- or a [Keys Sampler](devices.md#keys-sampler), on any track with one or a new Keys Sampler track, to play it across the keys.
+
+The sample is the range exactly, silence and all, so a one-bar range is a one-bar loop. A pad takes up to 30 seconds, the Keys Sampler up to 60; a longer range is refused before anything plays. Undo takes the sample (and any new track) away in one step.
 
 ### Moving and trimming
 

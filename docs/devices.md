@@ -67,7 +67,7 @@ It plays the usual drum notes:
 
 Sixteen pads, one sample each: put your own kick, snare and hats on a MIDI track.
 
-- **Load a sample:** drop a WAV, AIFF, FLAC, MP3 or Ogg file from the Finder or Explorer onto a pad. Drop several and they fill the pads after it. Dropped on the Drum Sampler's card in the device panel, or on its track in the arrangement, they go onto the next empty pads.
+- **Load a sample:** drop a WAV, AIFF, FLAC, MP3 or Ogg file from the Finder or Explorer onto a pad. Drop several and they fill the pads after it. Dropped on the Drum Sampler's card in the device panel, or on its track in the arrangement, they go onto the next empty pads. Or [bounce a range](arranging.md#bounce-a-range-to-a-sampler) of bars from your song onto a pad.
 - **Click a pad** to hear it: harder at the top of the pad, softer at the bottom. Each pad shows its note, its sample's name and a small waveform, and lights up when it plays.
 - **Right-click a pad** for **Load Sample** (or **Replace Sample**), **Clear**, **Show in Finder** (or Explorer), **Copy** and **Paste**. Copy and Paste work between Drum Samplers too.
 - **Drum Sequencer** at the top (or right-click a pad > **Show in Drum Sequencer**) opens the track's drum part as steps, at the picked pad's row. Its rows are the pads, named after their samples: see [The Drum Sequencer](midi.md#the-drum-sequencer).
@@ -108,7 +108,7 @@ The General MIDI kit's other drums play the nearest pad: 43, 47 and 50 the toms,
 
 One sample, played across the keyboard: a piano note, a choir "ah", a bass you recorded, a synth you sampled. Each note plays the sample faster or slower, from its **root note** (the note it plays as recorded).
 
-- **Load a sample:** drop a WAV, AIFF, FLAC, MP3 or Ogg file from the Finder or Explorer onto the Keys Sampler, its card in the device panel, or its track in the arrangement. Or click **Load Sample...**.
+- **Load a sample:** drop a WAV, AIFF, FLAC, MP3 or Ogg file from the Finder or Explorer onto the Keys Sampler, its card in the device panel, or its track in the arrangement. Or click **Load Sample...**, or [bounce a range](arranging.md#bounce-a-range-to-a-sampler) of bars from your song into it.
 - **The root** is guessed from the sample's pitch when it loads, using the [Tuner](#the-tuner)'s pitch detection, and the panel says what it heard. A sample with no one clear pitch (noise, a chord) starts at C3. Change it with the **Root** knob, or right-click a key > **Make ... the Root**. Right-click the waveform > **Guess the Root Again** listens again.
 - **The keyboard** under the waveform shows the root (the dot) and the keys it plays, brighter. Click a key to hear it: harder at the bottom of the key. Right-click a key to make it the root, the lowest key or the highest key.
 - **The waveform** shows Start and End (the white lines) and the loop (shaded, with its crossfade). Drag a line to move it.

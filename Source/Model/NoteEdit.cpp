@@ -306,4 +306,107 @@ Selection notesOfPitch (const Notes& notes, int pitch)
             s.insert (i);
     return s;
 }
+
+//==============================================================================
+Notes copyRange (const Notes& notes, double from, double to)
+{
+    Notes out;
+    if (to <= from)
+        return out;
+    for (auto n : notes)
+    {
+        const double end = n.start + n.length;
+        if (end <= from + 1.0e-9 || n.start >= to - 1.0e-9)
+            continue;
+        const double s = jmax (n.start, from), e = jmin (end, to);
+        n.start = s - from;
+        n.length = e - s;
+        out.push_back (n);
+    }
+    std::stable_sort (out.begin(), out.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
+    return out;
+}
+
+bool eraseRange (Notes& notes, double from, double to)
+{
+    if (to <= from)
+        return false;
+    bool changed = false;
+    Notes kept;
+    for (auto& n : notes)
+    {
+        const double end = n.start + n.length;
+        if (end <= from + 1.0e-9 || n.start >= to - 1.0e-9)
+        {
+            kept.push_back (n);
+            continue;
+        }
+        changed = true;
+        if (n.start < from - 1.0e-9)
+        {
+            auto left = n;
+            left.length = from - n.start;
+            kept.push_back (left);
+        }
+        if (end > to + 1.0e-9)
+        {
+            auto right = n;
+            right.start = to;
+            right.length = end - to;
+            kept.push_back (right);
+        }
+    }
+    if (changed)
+        notes = kept;
+    return changed;
+}
+
+Selection pasteRange (Notes& notes, const Notes& block, double length, double at, double clipLength)
+{
+    at = jmax (0.0, at);
+    eraseRange (notes, at, at + length);
+    Selection added;
+    for (auto n : block)
+    {
+        n.start += at;
+        if (n.start >= clipLength - 1.0e-9)
+            continue;
+        n.length = jmin (n.length, clipLength - n.start);
+        notes.push_back (n);
+        added.insert ((int) notes.size() - 1);
+    }
+    return added;
+}
+
+int splitAt (Notes& notes, double beat)
+{
+    int cut = 0;
+    const auto count = notes.size();
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto& n = notes[i];
+        if (n.start < beat - 1.0e-9 && n.start + n.length > beat + 1.0e-9)
+        {
+            auto right = n;
+            right.start = beat;
+            right.length = n.start + n.length - beat;
+            n.length = beat - n.start;
+            notes.push_back (right);
+            ++cut;
+        }
+    }
+    return cut;
+}
+
+Selection notesInRange (const Notes& notes, double from, double to)
+{
+    Selection s;
+    for (int i = 0; i < (int) notes.size(); ++i)
+    {
+        const auto& n = notes[(size_t) i];
+        if (n.start < to - 1.0e-9 && n.start + n.length > from + 1.0e-9)
+            s.insert (i);
+    }
+    return s;
+}
 } // namespace lathe::noteedit

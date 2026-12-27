@@ -12,7 +12,7 @@ To get notes onto a track you can record them ([Recording](recording.md#midi)), 
 
 ## The piano roll
 
-Double-click a MIDI clip (or right-click it > **Edit notes...**) to open it. **Escape** closes it. The menu in its toolbar switches between the **Piano Roll** and the [Drum Sequencer](#the-drum-sequencer); Lathe remembers which one for each track, and saves it with the song.
+Double-click a MIDI clip (or right-click it > **Edit notes...**) to open it. **Escape** closes it (or, with a [range](arranging.md#a-range-inside-a-clip) selected, lets go of the range first). The menu in its toolbar switches between the **Piano Roll** and the [Drum Sequencer](#the-drum-sequencer); Lathe remembers which one for each track, and saves it with the song.
 
 ![The piano roll on the lead line, with the keyboard on the left, the notes in the middle and the velocity lane underneath.](https://getlathe.app/img/daw/daw-pianoroll.jpg)
 
@@ -34,6 +34,7 @@ A new note is as long as the last one you drew or resized (one grid step at firs
 | Drag on empty space | Select the notes in the box (with Shift, add them) |
 | Click a key on the keyboard | Hear it and select every note of that pitch (with Shift, add them) |
 | Cmd/Ctrl+A | Select every note in the clip |
+| Drag along the ruler | Select a stretch of beats, to cut, copy, paste or delete everything in it ([a range inside a clip](arranging.md#a-range-inside-a-clip)) |
 
 Selected notes are lit with a light outline, and the rest dim a little.
 
@@ -114,7 +115,7 @@ It edits the same notes as the piano roll, so you can switch back and forth and 
 | The number on a row | Its length in steps. Pick a shorter one to make that drum repeat on its own (below). |
 | Right-click a row | Hear it, mute or solo it, put it on every beat, clear it, roll it sparse, medium or busy, or set the chance of every hit |
 | The lane at the bottom | **Velocity**: drag up and down, or across, to set how hard the picked row's hits play. **Chance**: the same, for how likely each one is to play. |
-| The ruler | Click to move the start marker |
+| The ruler | Click to move the start marker. Drag along it to select some steps, then cut, copy, paste or delete them ([a range inside a clip](arranging.md#a-range-inside-a-clip)). |
 | Cmd/Ctrl+scroll | Wider or narrower steps |
 
 **Chance.** A hit with a chance under 100% plays only some of the times it comes round, rolled afresh each time, so a part keeps changing a little as it loops. Those hits are paler, with a dashed edge and their chance written in. Each repeat rolls on its own, so a 50% hat in a clip that loops plays different hats each time round.

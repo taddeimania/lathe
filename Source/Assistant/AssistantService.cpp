@@ -13,6 +13,11 @@ Service::Service (AppContext& c) : ctx (c), tools (c.edit, c.engine)
     tools.showStatus = [this] (const String& s) { ctx.showStatus (s); };
     tools.compare = ctx.compare;
     tools.surfaces = ctx.surfaces;
+    // The range tool works on the arrangement's range and shares the person's range clipboard.
+    tools.rangeHooks.selected = [this] { return ctx.range; };
+    tools.rangeHooks.select = [this] (const Edit::TimeRange& r) { ctx.setRange (r); };
+    tools.rangeHooks.clipboard = &ctx.rangeClipboard;
+    tools.rangeHooks.clipboardChanged = [this] { ctx.rangeClipboardChanged(); };
     if (ctx.settings.getBoolValue ("assistantOn", false))
         if (auto r = setOn (true); r.failed())
             ctx.showStatus ("AI assistant connection: " + r.getErrorMessage());

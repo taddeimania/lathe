@@ -8,6 +8,10 @@ namespace lathe::devices { class DrumSampler; class KeysSampler; }
 
 namespace lathe::assistant
 {
+/** A Drum Sampler pad from what the assistant said (1-16, "kick", "C1", a note number): 0-based,
+    or -1 with `error`. */
+int padFromKey (const var&, String& error);
+
 //==============================================================================
 /** What the AI assistant tools do, against the open project. Message thread only.
 
@@ -57,6 +61,18 @@ public:
     };
     ProjectHooks project;
 
+    /** Range selection (the range tool, RangeTool.cpp): the arrangement's selected range and the
+        range clipboard the person's Cut, Copy and Paste use. The app sets them; unset (tests), the
+        tool keeps its own range and clipboard. */
+    struct RangeHooks
+    {
+        std::function<Edit::TimeRange()> selected;              // the range selected now (empty: none)
+        std::function<void (const Edit::TimeRange&)> select;    // shows one; an empty one deselects
+        Edit::RangeBlock* clipboard = nullptr;
+        std::function<void()> clipboardChanged;                 // after copy or cut
+    };
+    RangeHooks rangeHooks;
+
     /** How edit_session loads a plug-in. The app's own loader; tests put in their own. */
     std::function<std::shared_ptr<PluginSlot> (const PluginDescription&, String& error)> loadPlugin;
     /** How duplicate_track makes the copy's plug-ins, from their saved settings. Tests put in their own. */
@@ -66,6 +82,10 @@ public:
     var describeSession() const;
     var describeTrack (const Track&) const;
     StringArray findProblems() const;
+    /** The range selected now (the app's, or the tool's own), and what's on the range clipboard. */
+    Edit::TimeRange currentRange() const;
+    var describeRange (const Edit::TimeRange&) const;
+    var describeClipboard() const;
     /** By id, or by name (any case); also "Master" and returns. */
     std::shared_ptr<Track> findTrack (const var& nameOrId) const;
 
@@ -142,6 +162,14 @@ private:
     var songMappingsAction (const var& args, String& status);
     /** The open song's song mappings, for controller_map and describe_session. */
     var songMappingsSummary() const;
+    /** Range selection (RangeTool.cpp): select, copy, cut, delete, paste, bounce to a sampler. */
+    var rangeTool (const var& args, String& status);
+    /** The range a call means (tracks, from_bar, to_bar, else the selection's); empty with `error`. */
+    Edit::TimeRange rangeFrom (const var& args, String& error) const;
+    void showRange (const Edit::TimeRange&);
+    Edit::RangeBlock& rangeClipboard();
+    Edit::TimeRange ownRange;
+    Edit::RangeBlock ownClipboard;
 
     /** The installed plug-in a name means: exact name first, then a unique partial match.
         Sets `error` (naming the candidates when it's ambiguous) and returns nothing otherwise. */

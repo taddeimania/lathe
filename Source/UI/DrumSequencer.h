@@ -120,7 +120,17 @@ private:
     Label title, info;
     ScrollBar hbar { false }, vbar { true };
 
-    enum class Mode { none, paint, velocity, ruler, audition } mode = Mode::none;
+    enum class Mode { none, paint, velocity, ruler, rulerPress, range, audition } mode = Mode::none;
+    // A range of the clip (docs/arranging.md, "A range inside a clip"): drag along the ruler, on
+    // the steps; Shift extends it. Cut, copy, paste, duplicate, delete and split act on it, and it
+    // shares its clipboard with the piano roll (AppContext::noteRangeClipboard).
+    double rangeFrom = 0.0, rangeTo = 0.0, rangeAnchor = 0.0;   // beats in the clip
+    bool hasRange() const noexcept   { return rangeTo > rangeFrom + 1.0e-9; }
+    void clearRange();
+    void paintRange (Graphics&);
+    /** Handles Cmd/Ctrl+X, C, V, D, E and Delete for the range (or a copied one). */
+    bool rangeKey (const KeyPress&);
+    double rulerBeat (float x) const;   // the step boundary nearest x, in beats, within the clip
     bool paintOn = true, dragChanged = false;
     bool chanceLane = false;   // the lane at the bottom sets chance, not velocity
     int paintLane = -1, lastPaintStep = -1, auditionPitch = -1, auditionTrack = -1, dropLane = -1;

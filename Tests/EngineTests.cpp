@@ -4536,6 +4536,58 @@ void sessionTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, con
     }
 
     //==========================================================================
+    // Save As, missing files and templates: a file only a launch clip uses counts too.
+    {
+        Edit e;
+        newEdit (e);
+        e.workDir = dir.getChildFile ("Launch Files Old");
+        e.getAudioDir().createDirectory();
+        const std::vector<float> wave ((size_t) bar, 0.25f);
+        const auto arrFile = writeSampleWav (e.getAudioDir().getChildFile ("arrangement.wav"), wave);
+        const auto slotFile = writeSampleWav (e.getAudioDir().getChildFile ("launch only.wav"), wave);
+        auto t = e.addTrack (TrackKind::audio, "Loops");
+        t->input.channel = -1;
+        Clip arr = audioClip (arrFile, 4.0);
+        arr.id = e.newId();
+        arr.start = 16.0;
+        t->clips.push_back (arr);
+        e.setSlotClip (*t, 2, audioClip (slotFile, 4.0));
+        auto keys = e.addTrack (TrackKind::midi, "Keys");
+        e.setSlotClip (*keys, 0, midiClip (4.0, {}));
+        check (e.audioFilesUsed() == std::vector<File> { arrFile, slotFile }, "the audio a song uses includes its launch clips' files (and no MIDI clips)");
+
+        // A template has no folder of its own, so a song made from it finds the audio by its full path.
+        Edit fromTemplate;
+        fromTemplate.loadFrom (JSON::parse (JSON::toString (e.toVar (true))), File(), noPlugins);
+        auto* tc = fromTemplate.slotClip (*fromTemplate.tracks[0], 2);
+        check (tc != nullptr && tc->file == slotFile && fromTemplate.tracks[0]->clips.empty(), "a song made from a template finds its launch clips' audio");
+
+        // What Save As does: copy each file, point the song at the copies, save in the new folder.
+        const auto newDir = dir.getChildFile ("Launch Files New");
+        newDir.getChildFile ("Audio").createDirectory();
+        std::map<String, File> moved;
+        for (auto& f : e.audioFilesUsed())
+        {
+            const auto to = newDir.getChildFile ("Audio").getChildFile (f.getFileName());
+            f.copyFileTo (to);
+            moved[f.getFullPathName()] = to;
+        }
+        e.relinkAudioFiles (moved);
+        e.workDir = newDir;
+        check (t->clips[0].file == newDir.getChildFile ("Audio/arrangement.wav") && e.slotClip (*t, 2)->file == newDir.getChildFile ("Audio/launch only.wav"),
+               "after Save As, arrangement and launch clips use the copies");
+        const auto saved = e.toVar (false);
+        check (saved["tracks"][0]["slots"][0]["clip"]["file"].toString() == "Audio/launch only.wav", "and the launch clip's path is saved relative to the new folder");
+
+        dir.getChildFile ("Launch Files Old").deleteRecursively();
+        Edit back;
+        back.loadFrom (JSON::parse (JSON::toString (saved)), newDir, noPlugins);
+        back.sampleRate = 48000.0;
+        const auto played = run (back, 256, bar, [&] (Engine& eng, int64 done) { if (done == 0) eng.launchSlot (back.tracks[0]->id, 2); });
+        check (std::abs (played.l[(size_t) bar / 2]) > 0.01f, "so it still plays with the old project gone");
+    }
+
+    //==========================================================================
     // Snapshot rebuilds don't interrupt what plays (and moving its scene keeps it playing).
     {
         Edit e;
@@ -5379,6 +5431,141 @@ void launchRecordingTests (PluginHost& host, AudioPool& pool, PropertiesFile& pr
         check (sameSamples (performances[i].out.l, performances[i + 3].out.l) && sameSamples (replays[i].out.l, replays[i + 3].out.l)
                    && performances[i].notes == performances[i + 3].notes,
                "1 and 4 threads record and play back bit for bit the same (blocks of " + String (i == 0 ? 64 : i == 1 ? 256 : 997) + ")");
+
+    //==========================================================================
+    // A count-in: what's launched while it clicks waits, then plays and is recorded from the downbeat.
+    {
+        const int block = 256;
+        Edit e;
+        makeMidiSong (e);
+        e.insertMarker = 0.0;
+        const int keys = e.tracks[0]->id, bass = e.tracks[1]->id;
+        Engine eng (host, pool, props);
+        eng.setProcessingThreads (1);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, block);
+        eng.audioDeviceAboutToStart (&dev);
+        for (auto& t : e.allTracks())
+            for (auto& p : t->plugins)
+                eng.prepareSlot (*p);
+        eng.rebuild();
+        eng.countInBars = 1;
+        const int barBlocks = (int) (bar / block);
+        auto clipsNamed = [&e] (int track, const String& name)
+        {
+            std::vector<Clip> found;
+            for (auto& c : e.tracks[(size_t) track]->clips)
+                if (c.name == name)
+                    found.push_back (c);
+            return found;
+        };
+
+        eng.toggleRecord();
+        runCallbacks (eng, barBlocks / 2);
+        eng.launchSlot (bass, 0);
+        eng.launchSlot (keys, 2);
+        eng.launchSlot (keys, 0);     // a change of mind: the last one counts
+        runCallbacks (eng, 1);
+        check (eng.isCountingIn() && ! eng.isPlaying() && ! eng.isRecording(), "launching during the count-in doesn't start the song early");
+        check (eng.getSessionStatus (bass).queued == 0 && eng.getSessionStatus (keys).queued == 0 && eng.getSessionStatus (bass).playing == -1,
+               "...the clips show as waiting to launch");
+        eng.play();
+        runCallbacks (eng, 1);
+        check (eng.isCountingIn() && ! eng.isPlaying(), "Play during the count-in leaves it counting");
+        for (int i = 0; i < barBlocks && eng.isCountingIn(); ++i)
+            runCallbacks (eng, 1);
+        runCallbacks (eng, 1);
+        check (eng.isRecording() && eng.isPlaying() && ! eng.isCountingIn(), "recording starts when the count-in ends");
+        check (eng.getSessionStatus (bass).playing == 0 && eng.getSessionStatus (keys).playing == 0, "...and the clips start with it");
+        runCallbacks (eng, 2 * barBlocks);
+        eng.stop();
+        runCallbacks (eng, 2);
+        const auto line = clipsNamed (1, "Line"), a = clipsNamed (0, "A");
+        check (line.size() == 1 && line[0].start == 0.0 && ! line[0].notes.empty() && line[0].notes[0].start == 0.0,
+               "a clip launched during the count-in is on the arrangement, from the downbeat");
+        check (a.size() == 1 && a[0].start == 0.0 && clipsNamed (0, "C").empty(), "...and so is the last one launched on the other track");
+        e.undo();
+        eng.rebuild();
+
+        // A scene, with one track's clip stopped again before the downbeat.
+        eng.toggleRecord();
+        runCallbacks (eng, 20);
+        eng.launchScene (0);
+        eng.stopTrackClips (keys);
+        runCallbacks (eng, 1);
+        check (eng.isCountingIn() && eng.getSessionStatus (bass).queued == 0 && eng.getSessionStatus (keys).queued == -1,
+               "a scene waits for the count-in too, and a track can be stopped again meanwhile");
+        runCallbacks (eng, barBlocks);
+        check (eng.isRecording() && eng.getSessionStatus (bass).playing == 0 && eng.getSessionStatus (keys).playing == -1, "...and plays without it");
+        eng.stop();
+        runCallbacks (eng, 2);
+        check (clipsNamed (1, "Line").size() == 1 && clipsNamed (0, "A").empty(), "...and is recorded without it");
+        e.undo();
+        eng.rebuild();
+
+        // Cancelling the count-in forgets what was waiting: it doesn't start with the next Play.
+        for (int how = 0; how < 3; ++how)
+        {
+            const String by = how == 0 ? "Stop" : how == 1 ? "Record again" : "Space";
+            eng.toggleRecord();
+            runCallbacks (eng, 20);
+            eng.launchSlot (bass, 0);
+            if (how != 1)
+                runCallbacks (eng, 1);   // (with Record again it's still on its way to the audio thread)
+            if (how == 0)      eng.stop();
+            else if (how == 1) eng.toggleRecord();
+            else               eng.togglePlay();
+            runCallbacks (eng, 2);
+            check (! eng.isCountingIn() && ! eng.isRecording() && ! eng.isPlaying() && eng.getSessionStatus (bass).queued == -1,
+                   by + " cancels the count-in and the clip waiting for it");
+            eng.play();
+            runCallbacks (eng, 4);
+            check (eng.isPlaying() && ! eng.isRecording() && eng.getSessionStatus (bass).playing == -1 && ! eng.getSessionStatus (bass).overriding,
+                   "...so the next Play plays the arrangement");
+            eng.stop();
+            runCallbacks (eng, 2);
+        }
+        check (clipsNamed (1, "Line").empty(), "nothing was recorded by the cancelled ones");
+
+        // Stop All during the count-in calls off the launches before it, not the ones after.
+        eng.toggleRecord();
+        runCallbacks (eng, 20);
+        eng.launchScene (0);
+        eng.stopAllClips();
+        eng.launchSlot (keys, 1);
+        runCallbacks (eng, 1);
+        check (eng.isCountingIn() && eng.getSessionStatus (bass).queued == -1 && eng.getSessionStatus (keys).queued == 1,
+               "Stop All during the count-in calls off what was waiting");
+        eng.stop();
+        runCallbacks (eng, 2);
+
+        // An empty slot on an armed track: the slot's recording waits for the downbeat too.
+        e.tracks[1]->arm = true;
+        eng.rebuild();
+        eng.toggleRecord();
+        runCallbacks (eng, 20);
+        eng.launchSlot (bass, 1);
+        runCallbacks (eng, 1);
+        check (eng.isCountingIn() && eng.getSessionStatus (bass).queued == 1 && eng.getSessionStatus (bass).recordQueued,
+               "recording into a slot waits for the count-in");
+        for (int i = 0; i < barBlocks && eng.isCountingIn(); ++i)
+            runCallbacks (eng, 1);
+        runCallbacks (eng, 1);
+        check (eng.isRecording() && eng.getSessionStatus (bass).recording == 1, "...and starts with the recording");
+        eng.stop();
+        runCallbacks (eng, 2);
+        eng.finishSlotRecordings();
+        e.tracks[1]->arm = false;
+        eng.rebuild();
+
+        // Another song opened during the count-in: it's cancelled, not carried over.
+        eng.toggleRecord();
+        eng.launchSlot (bass, 0);
+        runCallbacks (eng, 2);
+        eng.setEdit (nullptr);
+        check (! eng.isCountingIn(), "closing the song cancels the count-in");
+        eng.audioDeviceStopped();
+    }
 
     //==========================================================================
     // Audio: a loop's passes (clips that join with no fade), a switch to a warped clip, a stop in the
@@ -7095,6 +7282,280 @@ void controllerMapTests (PluginHost& host, AudioPool& pool, PropertiesFile& prop
     mapping::launchpadFaderTests (host, pool, props);
     mapping::launchpadLiveTests (host, pool, props);
     mapping::toolTests (host, pool, props);
+}
+
+/** Range selection (0.29.0): copy, cut, delete and paste a range of bars on tracks (clips and
+    automation), inside a clip's notes, the range tool, and bouncing a range onto a sampler. */
+void rangeTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    std::cout << "Range selection" << std::endl;
+    auto near = [] (double a, double b, double tol = 1.0e-6) { return std::abs (a - b) <= tol; };
+    const auto rdir = dir.getChildFile ("range");
+    rdir.createDirectory();
+    devices::drumSamplerHooks() = {};
+    devices::keysSamplerHooks() = {};
+
+    // The model: clips cut at the edges, automation with them.
+    {
+        Edit e;
+        e.workDir = rdir.getChildFile ("model");
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;   // 24000 samples a beat
+        auto a = e.addTrack (TrackKind::audio, "Guitar");
+        auto b = e.addTrack (TrackKind::midi, "Bass");
+        auto c = e.addTrack (TrackKind::audio, "Vox");
+        auto ret = e.addTrack (TrackKind::bus, "Verb");
+        Clip ac;
+        ac.id = e.newId();
+        ac.kind = ClipKind::audio;
+        ac.file = rdir.getChildFile ("guitar.wav");
+        ac.start = 0.0;
+        ac.length = 16.0;
+        a->clips.push_back (ac);
+        Clip mc;
+        mc.id = e.newId();
+        mc.kind = ClipKind::midi;
+        mc.start = 2.0;
+        mc.length = 8.0;
+        mc.notes = { { 40, 0.0, 1.0, 0.8f }, { 43, 3.5, 1.0, 0.7f }, { 45, 5.0, 0.5, 0.6f } };   // song beats 2, 5.5-6.5 (across 6), 7
+        b->clips.push_back (mc);
+        auto& vol = e.laneFor (*a, AutoTarget::volume());
+        vol.points = { { 0.0, -6.0f, AutoShape::linear, 0.0f }, { 6.0, 0.0f, AutoShape::linear, 0.0f }, { 12.0, -12.0f, AutoShape::linear, 0.0f } };
+        a->getSend (ret->id, true)->levelDb = -6.0f;
+        auto& send = e.laneFor (*a, AutoTarget::send (ret->uid));
+        send.points = { { 0.0, -10.0f, AutoShape::linear, 0.0f }, { 8.0, -20.0f, AutoShape::linear, 0.0f } };
+        e.commitUndoStep();
+        e.clearUndo();
+
+        const Edit::TimeRange r { 4.0, 8.0, { a->id, b->id } };
+        auto block = e.copyRange (r);
+        check (block.parts.size() == 2 && near (block.length, 4.0) && block.parts[0].clips.size() == 1 && block.parts[1].clips.size() == 1
+                   && block.parts[1].trackOffset == 1,
+               "copy: a part per track, its clips cut to the range");
+        const auto& pa = block.parts[0].clips[0];
+        check (near (pa.start, 0.0) && near (pa.length, 4.0) && pa.sourceOffset == 4 * 24000 && pa.file == ac.file,
+               "an audio clip's part starts at the range's start and plays the same audio (offset " + String (pa.sourceOffset) + ")");
+        const auto& pm = block.parts[1].clips[0];
+        check (near (pm.start, 0.0) && near (pm.length, 4.0) && pm.notes.size() == 2 && near (pm.notes[0].start, 1.5) && near (pm.notes[0].length, 1.0)
+                   && near (pm.notes[1].start, 3.0) && pm.notes[1].pitch == 45,
+               "a MIDI clip's part keeps the notes in the range, where they were");
+        check (block.numLanes() == 2 && block.parts[0].lanes[0].points.size() == 3 && near (block.parts[0].lanes[0].points[1].beat, 2.0)
+                   && near (block.parts[0].lanes[0].points[0].value, -2.0f, 1.0e-3) && near (block.parts[0].lanes[0].points[2].value, -4.0f, 1.0e-3),
+               "the lanes come with it: the points in the range and the line's value at both edges");
+
+        e.commitUndoStep();
+        check (e.deleteRange (r), "delete changes the song");
+        e.changed();
+        e.commitUndoStep();
+        check (a->clips.size() == 2 && near (a->clips[0].end(), 4.0) && near (a->clips[1].start, 8.0) && a->clips[1].sourceOffset == 8 * 24000,
+               "delete splits a clip across the range at both edges and leaves a gap");
+        check (b->clips.size() == 2 && near (b->clips[0].end(), 4.0) && near (b->clips[1].start, 8.0) && b->clips[1].notes.empty()
+                   && b->clips[0].notes.size() == 1,
+               "a MIDI clip too: the notes in the range go");
+        auto* lane = Edit::findLane (*a, AutoTarget::volume());
+        check (near (lane->valueAt (3.0), -3.0f, 1.0e-3) && near (lane->valueAt (9.0), -6.0f, 1.0e-3) && automation::pointsIn (*lane, 4.5, 7.5).empty(),
+               "the lane's points in the range go; before and after it plays as it did");
+        check (c->clips.empty() && e.getDoneSteps().size() == 1, "tracks outside the range aren't touched; it's one undo step");
+        e.undo();
+        check (a->clips.size() == 1 && b->clips.size() == 1 && Edit::findLane (*a, AutoTarget::volume())->points.size() == 3, "undo puts it all back");
+        e.redo();
+
+        // Paste the copy at beat 20, from the top track.
+        e.commitUndoStep();
+        auto pasted = e.pasteRange (block, 0, 20.0);
+        e.changed();
+        e.commitUndoStep();
+        check (pasted.clips.size() == 2 && pasted.lanes == 2 && pasted.skippedParts == 0 && pasted.trackIds == std::set<int> { a->id, b->id },
+               "paste puts every part on its track");
+        const Clip* g = nullptr;
+        for (auto& x : a->clips)
+            if (near (x.start, 20.0))
+                g = &x;
+        check (g != nullptr && near (g->length, 4.0) && g->sourceOffset == 4 * 24000, "the audio part lands at the paste point, playing the same audio");
+        lane = Edit::findLane (*a, AutoTarget::volume());
+        check (near (lane->valueAt (22.0), 0.0f, 1.0e-3) && near (lane->valueAt (20.0), -2.0f, 1.0e-3) && near (lane->valueAt (23.9999), -4.0f, 1.0e-2)
+                   && near (lane->valueAt (14.0), -12.0f, 1.0e-3) && near (lane->valueAt (30.0), -12.0f, 1.0e-3),
+               "the pasted lane plays what was copied there, and the rest of the lane as before");
+
+        // Pasting over something replaces it.
+        e.commitUndoStep();
+        pasted = e.pasteRange (block, 0, 0.0);
+        e.changed();
+        check (near (a->clips.front().start, 0.0) && near (a->clips.front().length, 4.0) && a->clips.front().sourceOffset == 4 * 24000,
+               "pasting over clips replaces what's in the span");
+        e.undo();
+
+        // On tracks of another kind, parts are left out; a send the track doesn't have is left out.
+        pasted = e.pasteRange (block, 1, 40.0);
+        check (pasted.skippedParts == 2 && pasted.trackIds.empty(), "parts go only on tracks of their kind (audio, MIDI)");
+        Edit::RangeBlock one;
+        one.length = 4.0;
+        one.parts.push_back (block.parts[0]);
+        pasted = e.pasteRange (one, 2, 40.0);
+        check (pasted.trackIds == std::set<int> { c->id } && pasted.lanes == 1 && pasted.skippedLanes.size() == 1 && pasted.skippedLanes[0].contains ("Send"),
+               "a send lane for a return the track doesn't send to is left out: " + pasted.skippedLanes.joinIntoString (", "));
+        e.discardUncommitted();
+
+        // LFO regions: cut at the edges, the waveform staying where it was.
+        auto& pan = e.laneFor (*c, AutoTarget::pan());
+        pan.points = { { 0.0, 0.0f, AutoShape::linear, 0.0f } };
+        auto lfo = automation::defaultLfo (pan.target, 2.25, 10.0);
+        lfo.rate = "1/4";
+        lfo.depth = 0.8f;
+        automation::addLfo (pan, lfo, e.beatsPerBar(), e.tempo);
+        std::vector<float> before;
+        for (int i = 0; i < 20; ++i)
+            before.push_back (pan.playedAt (8.0 + 0.1 * i, e.beatsPerBar(), e.tempo));
+        const Edit::TimeRange lr { 4.0, 8.0, { c->id } };
+        const auto lblock = e.copyRange (lr);
+        check (lblock.parts[0].lanes.size() == 1 && lblock.parts[0].lanes[0].lfos.size() == 1 && near (lblock.parts[0].lanes[0].lfos[0].start, 0.0)
+                   && near (lblock.parts[0].lanes[0].lfos[0].end, 4.0),
+               "an LFO region over the range is copied, cut to it");
+        std::vector<float> copied;
+        for (int i = 0; i < 40; ++i)
+            copied.push_back (pan.playedAt (4.0 + 0.1 * i, e.beatsPerBar(), e.tempo));
+        e.deleteRange (lr);
+        auto* pl = Edit::findLane (*c, AutoTarget::pan());
+        bool same = pl->lfos.size() == 2 && near (pl->lfos[0].end, 4.0) && near (pl->lfos[1].start, 8.0);
+        for (size_t i = 0; same && i < before.size(); ++i)
+            same = near (pl->playedAt (8.0 + 0.1 * (double) i, e.beatsPerBar(), e.tempo), before[i], 1.0e-4);
+        check (same, "delete cuts an LFO region at the range's edges, and what's left plays as it did");
+        e.pasteRange (lblock, 2, 20.0);
+        pl = Edit::findLane (*c, AutoTarget::pan());
+        same = true;
+        for (size_t i = 1; same && i < copied.size(); ++i)
+            same = near (pl->playedAt (20.0 + 0.1 * (double) i, e.beatsPerBar(), e.tempo), copied[i], 1.0e-4);
+        check (same, "a pasted LFO region plays what was copied, waveform and all");
+        e.discardUncommitted();
+    }
+
+    // Inside a clip: the piano roll's and Drum Sequencer's range.
+    {
+        namespace ne = noteedit;
+        ne::Notes n { { 60, 0.0, 1.0, 0.8f }, { 62, 1.5, 1.0, 0.8f }, { 64, 2.0, 4.0, 0.8f, 0.5f } };
+        const auto copied = ne::copyRange (n, 1.0, 3.0);
+        check (copied.size() == 2 && near (copied[0].start, 0.5) && near (copied[0].length, 1.0) && near (copied[1].start, 1.0)
+                   && near (copied[1].length, 1.0) && near (copied[1].chance, 0.5f),
+               "copyRange: the notes in it, cut at the edges, from the range's start");
+        auto erased = n;
+        check (ne::eraseRange (erased, 1.0, 3.0) && erased.size() == 2 && near (erased[1].start, 3.0) && near (erased[1].length, 3.0),
+               "eraseRange: notes in it go, a note across the edge is cut there");
+        auto across = ne::Notes { { 60, 0.0, 8.0, 0.8f } };
+        ne::eraseRange (across, 2.0, 4.0);
+        check (across.size() == 2 && near (across[0].length, 2.0) && near (across[1].start, 4.0) && near (across[1].length, 4.0),
+               "a note across both edges becomes two");
+        auto pastedNotes = n;
+        const auto added = ne::pasteRange (pastedNotes, copied, 2.0, 4.0, 5.5);
+        bool fits = added.size() == 2;
+        for (int i : added)
+            fits = fits && pastedNotes[(size_t) i].start >= 4.0 && pastedNotes[(size_t) i].start + pastedNotes[(size_t) i].length <= 5.5 + 1.0e-9;
+        check (fits && ne::notesInRange (pastedNotes, 4.0, 6.0).size() == 2, "pasteRange replaces the span with the block, kept inside the clip");
+        auto split = ne::Notes { { 60, 0.0, 4.0, 0.8f }, { 62, 2.0, 1.0, 0.8f } };
+        check (ne::splitAt (split, 2.0) == 1 && split.size() == 3 && ne::notesInRange (split, 0.0, 2.0).size() == 1
+                   && ne::notesInRange (split, 2.0, 4.0).size() == 2,
+               "splitAt cuts the notes across the beat, leaves one starting there alone");
+    }
+
+    // The range tool and bouncing to a sampler.
+    {
+        Edit e;
+        e.workDir = rdir.getChildFile ("tool");
+        e.projectFile = e.workDir.getChildFile ("Song.lathe");
+        e.sampleRate = 48000.0;
+        e.tempo = 120.0;
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 512);
+        eng.audioDeviceAboutToStart (&dev);
+        const auto kickWav = writeSampleWav (rdir.getChildFile ("In/Kick.wav"), std::vector<float> (4800, 0.25f));
+        const auto* info = [] { for (auto& i : devices::all()) if (i.id == "drumsampler") return &i; return (const devices::Info*) nullptr; }();
+        String err;
+        auto slot = eng.makeSlot (devices::describe (*info), {}, err);
+        auto drums = e.addTrack (TrackKind::midi, "Drums");
+        insertPluginAt (*drums, -1, slot);
+        auto* d = dynamic_cast<devices::DrumSampler*> (slot->instance.get());
+        d->loadPad (0, kickWav);
+        d->edited ("Kick");
+        Clip mc;
+        mc.id = e.newId();
+        mc.kind = ClipKind::midi;
+        mc.start = 0.0;
+        mc.length = 16.0;
+        for (int beat = 0; beat < 16; beat += 4)
+            mc.notes.push_back ({ 36, (double) beat, 0.25, 1.0f });
+        drums->clips.push_back (mc);
+        auto other = e.addTrack (TrackKind::midi, "Other");
+        eng.prepareSlot (*slot);
+        eng.rebuild();
+        e.commitUndoStep();
+        e.clearUndo();
+
+        assistant::Tools tools (e, eng);
+        String status;
+        auto text = [] (const var& res) { return res["content"][0]["text"].toString(); };
+        auto call = [&] (const String& json) { return tools.call ("range", JSON::parse (json), status); };
+
+        auto res = call (R"({"action":"get"})");
+        check (! (bool) res["isError"] && JSON::parse (text (res))["selected_range"]["selected"].equals (false), "get: no range at first");
+        check ((bool) call (R"({"action":"cut"})")["isError"], "cut with no range given or selected says so");
+        res = call (R"({"action":"select","tracks":["Drums"],"from_bar":2,"to_bar":3})");
+        check (! (bool) res["isError"] && near (tools.currentRange().from, 4.0) && near (tools.currentRange().to, 8.0) && ! e.canUndo(),
+               "select shows a range (not an undo step): " + text (res));
+        res = call (R"({"action":"get"})");
+        const auto got = JSON::parse (text (res));
+        check (near ((double) got["selected_range"]["from_bar"], 2.0) && got["selected_range"]["tracks"][0]["clips"][0]["in_range"].toString().startsWith ("part"),
+               "get reads it back, with the clips in it");
+        res = call (R"({"action":"copy"})");
+        check (! (bool) res["isError"] && tools.describeClipboard()["tracks"].size() == 1 && ! e.canUndo(), "copy: the selected range onto the clipboard, no undo step");
+        res = call (R"({"action":"cut","tracks":["Drums"],"from_bar":3,"to_bar":4})");
+        check (! (bool) res["isError"] && drums->clips.size() == 2 && e.getDoneSteps().size() == 1 && e.getDoneSteps().back().byAssistant
+                   && e.getDoneSteps().back().label.startsWith ("Cut bar 3 on"),
+               "cut takes the range out, one undo step by the assistant: " + text (res));
+        res = call (R"({"action":"paste","at_bar":9,"track":"Drums"})");
+        check (! (bool) res["isError"] && drums->clips.size() == 3 && e.getDoneSteps().size() == 2, "paste: one undo step: " + text (res));
+        check (near (e.insertMarker, 9.0 * e.beatsPerBar()) && tools.currentRange().isEmpty(),
+               "after a paste the start marker sits where the pasted bar ends, and nothing is selected");
+        check ((bool) call (R"({"action":"paste","track":"Nope"})")["isError"], "paste on a track that isn't there is refused");
+        res = call (R"({"action":"delete","tracks":["all"],"from_bar":9,"to_bar":10})");
+        check (! (bool) res["isError"] && drums->clips.size() == 2 && e.getDoneSteps().size() == 3, "delete on all tracks: " + text (res));
+        check (assistant::SessionWatch::changesSong ("range", JSON::parse (R"({"action":"paste"})"))
+                   && ! assistant::SessionWatch::changesSong ("range", JSON::parse (R"({"action":"copy"})")),
+               "cut, delete, paste and bounce change the song; get, select and copy don't");
+        e.undo();
+        e.undo();
+        e.undo();
+
+        res = call (R"({"action":"bounce","tracks":["Drums"],"from_bar":1,"to_bar":17,"to_track":"new"})");
+        check ((bool) res["isError"] && text (res).contains ("30 seconds"), "a range longer than a pad takes is refused: " + text (res));
+        res = call (R"({"action":"bounce","tracks":["Drums"],"from_bar":1,"to_bar":3,"to_track":"Other"})");
+        check ((bool) res["isError"], "a track with no sampler is refused");
+        const int depth = e.getUndoDepth();
+        res = call (R"({"action":"bounce","tracks":["Drums"],"from_bar":1,"to_bar":3,"to_track":"Drums","pad":"snare"})");
+        check (! (bool) res["isError"] && d->sampleOn (1) != nullptr, "bounce onto a pad of a Drum Sampler: " + text (res));
+        if (auto s = d->sampleOn (1))
+        {
+            check (s->length() == 8 * 24000 && s->audio.getNumChannels() == 2, "the sample is exactly the range (" + String (s->length()) + " samples)");
+            check (std::abs (s->audio.getSample (0, 100)) > 0.05f && std::abs (s->audio.getSample (0, 6000)) < 1.0e-4f
+                       && std::abs (s->audio.getSample (0, 4 * 24000 + 100)) > 0.05f,
+                   "it's what the track plays there: kicks on beats 1 and 3");
+            check (d->fileOn (1).getParentDirectory() == e.getAudioDir() && d->fileOn (1).getFileName().startsWith ("Drums bar"),
+                   "the WAV is in the project's Audio folder: " + d->fileOn (1).getFileName());
+        }
+        check (e.getUndoDepth() == depth + 1 && e.getDoneSteps().back().label.contains ("Snare"), "a bounce is one undo step");
+        e.undo();
+        check (d->sampleOn (1) == nullptr, "undo takes the sample off the pad");
+
+        const int tracksBefore = (int) e.tracks.size();
+        res = call (R"({"action":"bounce","tracks":["Drums"],"from_bar":1,"to_bar":2,"to_track":"new","sampler":"keys"})");
+        check (! (bool) res["isError"] && (int) e.tracks.size() == tracksBefore + 1 && e.tracks[1]->name == "Keys Sampler"
+                   && bounce::hasKeysSampler (*e.tracks[1]),
+               "to_track new makes a track with the sampler, under the range: " + text (res));
+        e.undo();
+        check ((int) e.tracks.size() == tracksBefore, "undo takes the new track away");
+
+        eng.audioDeviceStopped();
+        eng.setEdit (nullptr);
+    }
 }
 
 int main (int argc, char** argv)
@@ -13903,7 +14364,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 31 && listed["id"].toString() == "a", "tools/list has the thirty-one tools (controller_map is the newest)");
+        check (listed["result"]["tools"].size() == 32 && listed["id"].toString() == "a", "tools/list has the thirty-two tools (range is the newest)");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);
@@ -14695,6 +15156,7 @@ int main (int argc, char** argv)
     controlSurfaceTests (host, pool, props);
     launchInputTests (host, pool, props);
     controllerMapTests (host, pool, props);
+    rangeTests (host, pool, props, dir);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

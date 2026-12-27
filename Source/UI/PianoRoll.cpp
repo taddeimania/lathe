@@ -128,6 +128,7 @@ void PianoRoll::setClip (int newTrackId, int newClipId)
     if (changedClip)
     {
         selected.clear();
+        rangeFrom = rangeTo = 0.0;
         scrollBeat = 0.0;
         centreOnNotes();
     }
@@ -651,6 +652,8 @@ void PianoRoll::paint (Graphics& g)
             g.drawLine (Line<float> (dragStart.toFloat(), dragNow.toFloat()), 1.5f);
         }
     }
+
+    paintRange (g);
 }
 
 void PianoRoll::resized()
@@ -764,10 +767,32 @@ void PianoRoll::mouseDown (const MouseEvent& e)
 
     if (rulerArea().contains (p))
     {
-        mode = std::abs ((float) p.x - beatToX (c->length)) <= 5.0f ? Mode::clipEnd : inSession() ? Mode::none : Mode::marker;
+        if (std::abs ((float) p.x - beatToX (c->length)) <= 5.0f)
+        {
+            mode = Mode::clipEnd;
+            mouseDrag (e);
+            return;
+        }
+        // A click moves the start marker; a drag along the ruler selects a range of the clip, and
+        // Shift extends the one there is.
+        const double beat = jlimit (0.0, c->length, snap (xToBeat ((float) p.x), e.mods.isCommandDown()));
+        if (e.mods.isShiftDown() && hasRange())
+        {
+            rangeAnchor = std::abs (beat - rangeFrom) < std::abs (beat - rangeTo) ? rangeTo : rangeFrom;
+            mode = Mode::range;
+            mouseDrag (e);
+            return;
+        }
+        rangeAnchor = beat;
+        if (hasRange())
+            clearRange();
+        mode = inSession() ? Mode::rulerPress : Mode::marker;
         mouseDrag (e);
         return;
     }
+
+    if (hasRange())
+        clearRange();   // a click on the notes: back to notes
 
     if (velocityArea().contains (p))
     {
@@ -908,6 +933,17 @@ void PianoRoll::mouseDrag (const MouseEvent& e)
     const bool noSnap = e.mods.isCommandDown();
     const double minLength = noSnap || ! snapping() ? 0.01 : gridStep() * 0.5;
 
+    if ((mode == Mode::marker || mode == Mode::rulerPress) && e.getDistanceFromDragStart() >= 4)
+        mode = Mode::range;
+    if (mode == Mode::range)
+    {
+        const double beat = jlimit (0.0, c->length, snap (xToBeat ((float) e.x), noSnap));
+        rangeFrom = jmin (rangeAnchor, beat);
+        rangeTo = jmax (rangeAnchor, beat);
+        showInfo (hasRange() ? "Range " + rangeText() + ": cut, copy, paste or delete it (Cmd/Ctrl+X, C, V, Delete)" : String());
+        repaint();
+        return;
+    }
     if (mode == Mode::marker)
     {
         const double beat = jmax (-c->start, snap (xToBeat ((float) e.x), noSnap));
@@ -1096,7 +1132,7 @@ Point<int> PianoRoll::autoScrollSpeed() const
     // Which ways this drag scrolls: notes and the box both ways; the ruler and the velocity line
     // only along time; the keyboard only up and down.
     const bool across = mode == Mode::move || mode == Mode::resizeEnd || mode == Mode::resizeStart || mode == Mode::draw
-                     || mode == Mode::marquee || mode == Mode::velocityLine || mode == Mode::clipEnd || mode == Mode::marker;
+                     || mode == Mode::marquee || mode == Mode::velocityLine || mode == Mode::clipEnd || mode == Mode::marker || mode == Mode::range;
     const bool upDown = mode == Mode::move || mode == Mode::draw || mode == Mode::marquee || mode == Mode::keyboard;
 
     // Starts a little inside the edge, and goes faster the further past it the mouse is.
@@ -1211,20 +1247,68 @@ bool PianoRoll::editsNotes() const
     return isShowing() && hasKeyboardFocus (true) && hasClip();
 }
 
+void PianoRoll::clearRange()
+{
+    rangeFrom = rangeTo = 0.0;
+    repaint();
+}
+
+String PianoRoll::rangeText() const
+{
+    return positionName (rangeFrom) + " to " + positionName (rangeTo);
+}
+
+void PianoRoll::paintRange (Graphics& g)
+{
+    if (! hasRange() || getClip() == nullptr)
+        return;
+    const float x1 = beatToX (rangeFrom), x2 = beatToX (rangeTo);
+    auto band = [&] (Rectangle<int> area, float alpha)
+    {
+        Graphics::ScopedSaveState s (g);
+        g.reduceClipRegion (area);
+        const Rectangle<float> r (x1, (float) area.getY(), jmax (1.0f, x2 - x1), (float) area.getHeight());
+        g.setColour (theme::accent.withAlpha (alpha));
+        g.fillRect (r);
+        g.setColour (theme::accent.withAlpha (0.9f));
+        g.fillRect (r.withWidth (1.5f));
+        g.fillRect (r.withX (r.getRight() - 1.5f).withWidth (1.5f));
+    };
+    band (rulerArea(), 0.45f);
+    band (gridArea(), 0.14f);
+    band (velocityArea(), 0.10f);
+}
+
 void PianoRoll::copyNotes()
 {
     auto* c = getClip();
+    if (c != nullptr && hasRange())
+    {
+        ctx.noteRangeClipboard = { noteedit::copyRange (c->notes, rangeFrom, rangeTo), rangeTo - rangeFrom };
+        ctx.showStatus ("Copied " + rangeText() + " (" + plural ((int) ctx.noteRangeClipboard.notes.size(), "note")
+                        + "). Select a range or move the start marker, then paste.");
+        return;
+    }
     if (c == nullptr || selected.empty())
     {
         ctx.showStatus ("Select some notes to copy.");
         return;
     }
     clipboard() = noteedit::copy (c->notes, selected);
+    ctx.noteRangeClipboard = {};
     ctx.showStatus ("Copied " + plural ((int) selected.size(), "note") + ".");
 }
 
 void PianoRoll::cutNotes()
 {
+    if (hasRange())
+    {
+        copyNotes();
+        const double from = rangeFrom, to = rangeTo;
+        selected.clear();
+        editNotes ("Cut " + rangeText() + ".", [from, to] (Clip& c) { noteedit::eraseRange (c.notes, from, to); });
+        return;
+    }
     if (selected.empty())
     {
         ctx.showStatus ("Select some notes to cut.");
@@ -1239,6 +1323,29 @@ void PianoRoll::cutNotes()
 void PianoRoll::pasteNotes()
 {
     auto* c = getClip();
+    if (c != nullptr && ! ctx.noteRangeClipboard.empty())
+    {
+        // A copied range replaces as much of the clip at the range's start (else the start marker,
+        // else the clip's start).
+        double at = hasRange() ? rangeFrom : startMarkerBeat();
+        if (at < 0.0 || at >= c->length)
+            at = 0.0;
+        const auto block = ctx.noteRangeClipboard;
+        noteedit::Selection added;
+        editNotes ({}, [&] (Clip& clip) { added = noteedit::pasteRange (clip.notes, block.notes, block.length, at, clip.length); });
+        selected = added;
+        const double end = jmin (c->length, at + block.length);
+        ctx.showStatus ("Pasted a range at " + positionName (at) + (at + block.length > c->length + 1.0e-9 ? " (cut off at the clip's end)." : "."));
+        rangeFrom = rangeTo = 0.0;
+        if (! ctx.engine.isPlaying() && ! inSession())
+        {
+            ctx.edit.insertMarker = c->start + end;   // pasting again goes after it
+            ctx.engine.seekTo (ctx.edit.insertMarker);
+            ctx.edit.sendChangeMessage();
+        }
+        repaint();
+        return;
+    }
     if (c == nullptr || clipboard().empty())
         return;
 
@@ -1279,6 +1386,22 @@ void PianoRoll::pasteNotes()
 
 void PianoRoll::duplicateNotes()
 {
+    if (auto* c = getClip(); c != nullptr && hasRange())
+    {
+        // A copy of the range right after it, which becomes the range.
+        const double from = rangeFrom, to = rangeTo, length = to - from;
+        if (to >= c->length - 1.0e-9)
+        {
+            ctx.showStatus ("No room after the range before the clip's end.");
+            return;
+        }
+        const auto block = noteedit::copyRange (c->notes, from, to);
+        editNotes ({}, [&] (Clip& clip) { selected = noteedit::pasteRange (clip.notes, block, length, to, clip.length); });
+        rangeFrom = to;
+        rangeTo = jmin (c->length, to + length);
+        repaint();
+        return;
+    }
     if (selected.empty())
     {
         ctx.showStatus ("Select some notes to duplicate.");
@@ -1299,6 +1422,13 @@ void PianoRoll::duplicateNotes()
 
 void PianoRoll::deleteNotes()
 {
+    if (hasRange())
+    {
+        const double from = rangeFrom, to = rangeTo;
+        selected.clear();
+        editNotes ("Deleted the notes in " + rangeText() + ".", [from, to] (Clip& c) { noteedit::eraseRange (c.notes, from, to); });
+        return;
+    }
     if (selected.empty())
         return;
     const auto sel = selected;
@@ -1310,6 +1440,7 @@ void PianoRoll::selectAllNotes()
 {
     if (auto* c = getClip())
     {
+        rangeFrom = rangeTo = 0.0;
         selected.clear();
         for (int i = 0; i < (int) c->notes.size(); ++i)
             selected.insert (i);
@@ -1319,6 +1450,15 @@ void PianoRoll::selectAllNotes()
 
 void PianoRoll::splitNotes()
 {
+    if (hasRange())
+    {
+        // The notes across the range's edges, cut there.
+        const double from = rangeFrom, to = rangeTo;
+        int cut = 0;
+        editNotes ({}, [&] (Clip& clip) { cut = noteedit::splitAt (clip.notes, from) + noteedit::splitAt (clip.notes, to); });
+        ctx.showStatus (cut == 0 ? String ("No note crosses the range's edges.") : "Split " + plural (cut, "note") + " at the range's edges.");
+        return;
+    }
     if (selected.empty())
     {
         ctx.showStatus ("Select the notes to split.");
@@ -1478,6 +1618,11 @@ bool PianoRoll::keyPressed (const KeyPress& k)
     if (k == KeyPress::deleteKey || k == KeyPress::backspaceKey)
     {
         deleteNotes();
+        return true;
+    }
+    if (k == KeyPress::escapeKey && hasRange())
+    {
+        clearRange();
         return true;
     }
 

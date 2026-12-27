@@ -776,6 +776,11 @@ public:
     bool hasLfoRegions() const;
     /** Every track, return and the master, in that order. */
     std::vector<std::shared_ptr<Track>> allTracks() const;
+    /** Every audio file the song uses, once per use: arrangement clips, launch clips and the
+        samples plug-ins play (Model/PluginFiles.h). Save As copies these. */
+    std::vector<File> audioFilesUsed() const;
+    /** The song's audio moved (Save As copied it): full path before -> where it is now. */
+    void relinkAudioFiles (const std::map<String, File>& moved);
     /** After editing lanes: an undo step (once it settles), and the engine plays the new lanes
         without a full rebuild. */
     void automationChanged()   { dirty = true; needsAutomationUpdate = true; sendChangeMessage(); scheduleUndoStep(); }
@@ -819,6 +824,73 @@ public:
     /** Splits a clip in two. Returns the new right-hand clip's id, or -1. */
     int splitClip (Track&, int clipId, double atBeat);
     void trimClipStart (Clip&, double newStart);
+    /** A copy of the part of a clip from `from` to `to` (song beats), with the same id; nothing
+        if the clip isn't in there. */
+    std::optional<Clip> clipPart (const Clip&, double from, double to);
+
+    // --- range selection (Model/Range.cpp; docs/arranging.md, "Selecting a range")
+    /** A stretch of time on some tracks: the clips in it, whole or in part, and the tracks'
+        automation over it (points and LFO regions). What's cut, copied, deleted or bounced. */
+    struct TimeRange
+    {
+        double from = 0.0, to = 0.0;   // beats
+        std::set<int> trackIds;        // audio and MIDI tracks
+        bool isEmpty() const noexcept   { return to <= from + 1.0e-9 || trackIds.empty(); }
+        double length() const noexcept  { return to - from; }
+        bool operator== (const TimeRange& o) const noexcept
+        {
+            return exactlyEqual (from, o.from) && exactlyEqual (to, o.to) && trackIds == o.trackIds;
+        }
+    };
+    /** One track's share of a copied range: beats count from the range's start. */
+    struct RangePart
+    {
+        int trackOffset = 0;            // tracks below the range's first track (gaps kept)
+        TrackKind kind = TrackKind::audio;
+        String trackName;
+        std::vector<Clip> clips;        // cut at the edges
+        /** Its automation over the range: each lane's points (pointsOver) and LFO regions (lfosOver). */
+        std::vector<AutoLane> lanes;
+        /** For each lane driving a plug-in parameter: the plug-in's identifier, so pasting on
+            another track can find the same plug-in there. */
+        std::vector<String> lanePlugins;
+    };
+    /** A copied range: what Cut and Copy put on the clipboard and Paste puts back. */
+    struct RangeBlock
+    {
+        double length = 0.0;
+        std::vector<RangePart> parts;
+        bool empty() const noexcept   { return parts.empty(); }
+        int numClips() const;
+        int numLanes() const;
+    };
+    /** The range's tracks in the song's order (ids that are gone, returns and the master left out). */
+    std::vector<std::shared_ptr<Track>> rangeTracks (const TimeRange&) const;
+    /** What's in a range, cut at its edges (the song isn't changed). Empty if it has no tracks. */
+    RangeBlock copyRange (const TimeRange&);
+    /** Takes out everything in a range: clips in it go, clips across an edge are split there,
+        lane points in it go (each lane keeping its values at both edges) and LFO regions are cut
+        at the edges. Nothing moves up to fill the gap. Returns whether anything changed. Call
+        changed() after. */
+    bool deleteRange (const TimeRange&);
+    /** What a paste did. */
+    struct PasteResult
+    {
+        std::set<int> trackIds;               // the tracks pasted on
+        std::set<std::pair<int, int>> clips;  // (track id, clip id) of the pasted clips
+        int lanes = 0;                        // lanes pasted
+        int skippedParts = 0;                 // tracks of the block with no track of their kind to go on
+        StringArray skippedLanes;             // "Bass: Poly Synth: Cutoff" (the track has no such control)
+        double from = 0.0, to = 0.0;          // the span pasted over, beats
+    };
+    /** Pastes a block at `beat`, its first track on the track at index `topTrack` in `tracks` and
+        the rest the same number of tracks below. A part goes only on a track of its kind (audio
+        or MIDI). On each track it lands on, what was in the block's span is replaced: clips there
+        are cleared (split at the edges), and each lane the part carries replaces that lane over
+        the span (the lane is made if need be). A lane for a control the track doesn't have (a
+        plug-in that isn't on it, a send to a return it doesn't send to) is left out. Call
+        changed() after. */
+    PasteResult pasteRange (const RangeBlock&, int topTrack, double beat);
 
     // --- change notification
     /** Call after a change the engine must see (tracks, clips, routing, plug-ins).
@@ -898,7 +970,7 @@ public:
     // (PluginFactory, which makes plug-in slots from saved state, is declared with the tracks above.)
 
     /** Serialises the project. Templates leave out arrangement clips and the playhead (they keep
-        launch clips and scenes). */
+        launch clips and scenes, with full paths to their audio: a new song has no folder yet). */
     var toVar (bool asTemplate) const;
     /** Loads from a parsed project file. baseDir resolves relative audio paths. */
     Result loadFrom (const var& data, const File& baseDir, const PluginFactory& makePlugin);
@@ -926,7 +998,7 @@ private:
     var trackToVar (const Track&, bool asTemplate) const;
     void removeEmptyGroups();
     std::shared_ptr<Track> trackFromVar (const var&, const File& baseDir, const PluginFactory&);
-    var clipToVar (const Clip&) const;
+    var clipToVar (const Clip&, bool fullPaths = false) const;
     Clip clipFromVar (const var&, const File& baseDir) const;
     Colour nextColour();
 

@@ -24,7 +24,11 @@ public:
     // The Edit menu's note commands, while the piano roll has the keyboard focus.
     bool editsNotes() const;
     int numSelectedNotes() const        { return (int) selected.size(); }
-    static bool canPasteNotes()         { return ! clipboard().empty(); }
+    bool canPasteNotes() const          { return ! clipboard().empty() || ! ctx.noteRangeClipboard.empty(); }
+    /** A range of the clip (docs/arranging.md, "A range inside a clip"): drag along the ruler; Shift
+        extends it. While there is one, Cut, Copy, Paste, Duplicate, Delete and Split act on it. */
+    bool hasRange() const noexcept      { return rangeTo > rangeFrom + 1.0e-9; }
+    void clearRange();
     void cutNotes();
     void copyNotes();
     void pasteNotes();
@@ -111,7 +115,10 @@ private:
     ScrollBar hbar { false }, vbar { true };
 
     std::set<int> selected;
-    enum class Mode { none, move, resizeEnd, resizeStart, draw, marquee, velocity, velocityLine, keyboard, clipEnd, marker } mode = Mode::none;
+    enum class Mode { none, move, resizeEnd, resizeStart, draw, marquee, velocity, velocityLine, keyboard, clipEnd, marker, rulerPress, range } mode = Mode::none;
+    double rangeFrom = 0.0, rangeTo = 0.0, rangeAnchor = 0.0;   // beats in the clip
+    String rangeText() const;   // "1.2.1 to 2.1.1"
+    void paintRange (Graphics&);
     int heardPitch = -1, heardTrack = -1, dragNote = -1;
     std::vector<Note> dragOriginal;
     double dragOriginalLength = 0.0;

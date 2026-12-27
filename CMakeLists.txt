@@ -185,6 +185,7 @@ target_sources(Lathe PRIVATE
     Source/Main.cpp
     Source/Model/Edit.cpp
     Source/Model/Session.cpp
+    Source/Model/Range.cpp
     Source/Control/ControlMap.cpp
     Source/Control/ControlSurfaces.cpp
     Source/Control/BuiltinMaps.cpp
@@ -252,6 +253,7 @@ target_sources(Lathe PRIVATE
     Source/Assistant/AssistantTools.cpp
     Source/Assistant/SessionTool.cpp
     Source/Assistant/ControllerTool.cpp
+    Source/Assistant/RangeTool.cpp
     Source/Assistant/Notation.cpp
     Source/Assistant/MixAnalysis.cpp
     Source/Compare/Compare.cpp
@@ -427,6 +429,7 @@ if(LATHE_BUILD_TESTS)
         Source/Assistant/AssistantTools.cpp
         Source/Assistant/SessionTool.cpp
         Source/Assistant/ControllerTool.cpp
+        Source/Assistant/RangeTool.cpp
     Source/Assistant/Notation.cpp
         Source/Assistant/AssistantService.cpp
         Source/Assistant/MixAnalysis.cpp
@@ -435,6 +438,7 @@ if(LATHE_BUILD_TESTS)
         Source/Assistant/SessionWatch.cpp
         Source/Model/Edit.cpp
         Source/Model/Session.cpp
+        Source/Model/Range.cpp
         Source/Control/ControlMap.cpp
         Source/Control/ControlSurfaces.cpp
         Source/Control/BuiltinMaps.cpp

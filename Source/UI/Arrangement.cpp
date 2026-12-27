@@ -7,6 +7,7 @@
 #include "../Model/AudioToMidi.h"
 #include "../Devices/Sampler.h"
 #include "../Devices/KeysSampler.h"
+#include "../Engine/Bounce.h"
 #include <set>
 
 namespace lathe
@@ -1043,13 +1044,21 @@ public:
         for (auto& mark : noteMarks())
             drawNoteMark (g, mark);
 
-        // box selection
-        if (! marquee.isEmpty())
+        // the range selection, over the clips it holds
+        if (! ctx.range.isEmpty())
         {
-            g.setColour (theme::accent.withAlpha (0.08f));
-            g.fillRect (marquee);
-            g.setColour (theme::accent.withAlpha (0.7f));
-            g.drawRect (marquee, 1.0f);
+            const float x1 = owner.beatToX (ctx.range.from), x2 = owner.beatToX (ctx.range.to);
+            for (int i = 0; i < (int) edit.tracks.size(); ++i)
+            {
+                if (! owner.isTrackShown (i) || ctx.range.trackIds.count (edit.tracks[(size_t) i]->id) == 0)
+                    continue;
+                const Rectangle<float> r (x1, (float) owner.trackTop (i), jmax (1.0f, x2 - x1), (float) theme::trackHeight - 1.0f);
+                g.setColour (theme::accent.withAlpha (0.22f));
+                g.fillRect (r);
+                g.setColour (theme::accent.withAlpha (0.9f));
+                g.fillRect (r.withWidth (1.5f));
+                g.fillRect (r.withX (r.getRight() - 1.5f).withWidth (1.5f));
+            }
         }
 
         // start marker and playhead
@@ -1085,27 +1094,71 @@ public:
         g.drawRect (outline, 1.5f);
     }
 
-    /** The box from where the drag started (a beat and a place in the track list) to the pointer,
-        and the clips it touches, selected (plus what was selected already when adding). */
-    void updateMarquee()
+    /** Starts drawing a range at the pointer (on the track at trackIndex), or with Shift and a
+        range already there, extends that one to the pointer. */
+    void startRange (const MouseEvent& e, int trackIndex)
     {
-        const Point<float> anchor (owner.beatToX (drag.anchorBeat), drag.anchorContentY - (float) owner.scrollY);
-        auto pointer = drag.pointer;
-        pointer.x = jlimit (0.0f, (float) getWidth(), pointer.x);
-        pointer.y = jlimit (0.0f, (float) getHeight(), pointer.y);
-        marquee = Rectangle<float> (anchor, pointer);
-        auto picked = drag.baseSelection;
-        for (int i = 0; i < (int) ctx.edit.tracks.size(); ++i)
+        const double beat = jmax (0.0, owner.snap (owner.xToBeat (e.position.x), e.mods.isAltDown()));
+        drag.mode = Drag::range;
+        drag.pointer = e.position;
+        drag.noSnap = e.mods.isAltDown();
+        drag.lastTrack = trackIndex;
+        const auto& r = ctx.range;
+        if (e.mods.isShiftDown() && ! r.isEmpty())
         {
-            if (! owner.isTrackShown (i))
-                continue;
-            auto& t = *ctx.edit.tracks[(size_t) i];
-            for (auto& c : t.clips)
-                if (clipBounds (i, c).intersects (marquee))
-                    picked.insert ({ t.id, c.id });
+            // Keep the far edge and the far track; move the near ones to the pointer.
+            drag.anchorBeat = std::abs (beat - r.from) < std::abs (beat - r.to) ? r.to : r.from;
+            int lo = -1, hi = -1;
+            for (int i = 0; i < (int) ctx.edit.tracks.size(); ++i)
+                if (r.trackIds.count (ctx.edit.tracks[(size_t) i]->id) > 0)
+                {
+                    lo = lo < 0 ? i : lo;
+                    hi = i;
+                }
+            drag.anchorTrack = lo < 0 ? trackIndex : std::abs (trackIndex - lo) > std::abs (trackIndex - hi) ? lo : hi;
+            drag.started = true;
+            updateRange();
+            return;
         }
-        ctx.setClipSelection (picked);
+        drag.anchorBeat = beat;
+        drag.anchorTrack = trackIndex;
+        if (! r.isEmpty())
+            ctx.setRange ({});
+    }
+
+    /** The range from where the drag started (a snapped beat and a track) to the pointer. */
+    void updateRange()
+    {
+        const auto pointer = drag.pointer;
+        const int over = owner.trackIndexAtY (roundToInt (jlimit (0.0f, (float) getHeight() - 1.0f, pointer.y)));
+        if (over >= 0 && owner.isTrackShown (over))
+            drag.lastTrack = over;
+        const double beat = jmax (0.0, owner.snap (owner.xToBeat (jlimit (0.0f, (float) getWidth(), pointer.x)), drag.noSnap));
+        Edit::TimeRange r;
+        r.from = jmin (drag.anchorBeat, beat);
+        r.to = jmax (drag.anchorBeat, beat);
+        for (int i = jmin (drag.anchorTrack, drag.lastTrack); i <= jmax (drag.anchorTrack, drag.lastTrack); ++i)
+            if (owner.isTrackShown (i) && ctx.edit.tracks[(size_t) i]->holdsClips())
+                r.trackIds.insert (ctx.edit.tracks[(size_t) i]->id);
+        if (! (r == ctx.range))
+            ctx.setRange (r);
         repaint();
+    }
+
+    /** Is a point (track and beat) inside the selected range? */
+    bool inRange (int trackIndex, double beat) const
+    {
+        const auto& r = ctx.range;
+        return ! r.isEmpty() && isPositiveAndBelow (trackIndex, (int) ctx.edit.tracks.size())
+            && r.trackIds.count (ctx.edit.tracks[(size_t) trackIndex]->id) > 0 && beat >= r.from && beat < r.to;
+    }
+
+    /** A clip's title bar: dragging there moves it (the body under it draws a range). */
+    bool onTitleBar (int trackIndex, int clipId, Point<float> p) const
+    {
+        if (auto* clip = ctx.edit.tracks[(size_t) trackIndex]->findClip (clipId))
+            return p.y < clipBounds (trackIndex, *clip).getY() + 14.0f;
+        return false;
     }
 
     /** How fast to scroll (pixels a second, x and y) for a pointer near or past the edges while
@@ -1121,7 +1174,7 @@ public:
 
     void timerCallback() override
     {
-        if (drag.mode != Drag::marquee)
+        if (drag.mode != Drag::range)
         {
             stopTimer();
             return;
@@ -1140,7 +1193,7 @@ public:
         if (v.y != 0.0f)
             owner.vbar.setCurrentRangeStart (jmax (0.0, owner.vbar.getCurrentRangeStart() + v.y * dt));
         if (! exactlyEqual (beforeBeats, owner.scrollBeats) || beforeY != owner.scrollY)
-            updateMarquee();
+            updateRange();
     }
 
     /** Moves every clip in drag.group by what the pointer moved: in time by the grabbed clip's
@@ -1452,8 +1505,10 @@ public:
                 return;
             }
         auto h = hitTestClip (e.getPosition());
+        // A clip moves by its title bar; its body (like empty space) draws a range.
         setMouseCursor (h.zone == Hit::left || h.zone == Hit::right ? MouseCursor::LeftRightResizeCursor
-                        : h.zone == Hit::body ? MouseCursor::DraggingHandCursor : MouseCursor::NormalCursor);
+                        : h.zone == Hit::body && onTitleBar (h.trackIndex, h.clipId, e.position) ? MouseCursor::DraggingHandCursor
+                        : h.trackIndex >= 0 ? MouseCursor::IBeamCursor : MouseCursor::NormalCursor);
     }
 
     void mouseDown (const MouseEvent& e) override
@@ -1497,33 +1552,54 @@ public:
 
         auto track = ctx.edit.tracks[(size_t) h.trackIndex];
 
+        // Right-click in the range: its menu (Cut, Copy, Bounce...).
+        if (e.mods.isPopupMenu() && inRange (h.trackIndex, owner.xToBeat (e.position.x)))
+        {
+            owner.showRangeMenu (clickScreen);
+            return;
+        }
+
         const bool adding = (e.mods.isCommandDown() || e.mods.isShiftDown()) && ! e.mods.isPopupMenu();
+        const bool extending = e.mods.isShiftDown() && ! e.mods.isCommandDown() && ! ctx.range.isEmpty();
 
         if (h.clipId < 0)
         {
             // Click: set the start marker here (where Play starts and Paste goes).
-            // Drag: draw a box to select clips; with Cmd/Ctrl or Shift it adds to the selection.
+            // Drag: draw a range of bars, on this track and any the pointer goes over; Shift
+            // extends the range there is.
             ctx.selectTrack (track->id);
-            drag.baseSelection = adding ? ctx.selection.clips : std::set<std::pair<int, int>>();
-            if (! adding)
-                ctx.clearClipSelection();
-            ctx.edit.insertMarker = jmax (0.0, owner.snap (owner.xToBeat ((float) e.x), e.mods.isAltDown()));
-            ctx.engine.seekTo (ctx.edit.insertMarker);
-            ctx.edit.sendChangeMessage();
-            if (e.mods.isPopupMenu())
-                showLaneMenu (track);
-            else
+            if (! extending)
             {
-                drag.mode = Drag::marquee;
-                drag.anchor = e.position;
-                // Kept as a beat and a place in the whole track list, so the box stays put while
-                // the view scrolls under it.
-                drag.anchorBeat = owner.xToBeat (e.position.x);
-                drag.anchorContentY = e.position.y + (float) owner.scrollY;
+                ctx.clearClipSelection();
+                ctx.edit.insertMarker = jmax (0.0, owner.snap (owner.xToBeat ((float) e.x), e.mods.isAltDown()));
+                ctx.engine.seekTo (ctx.edit.insertMarker);
+                ctx.edit.sendChangeMessage();
             }
+            if (e.mods.isPopupMenu())
+            {
+                ctx.setRange ({});
+                showLaneMenu (track);
+            }
+            else
+                startRange (e, h.trackIndex);
             owner.repaint();
             return;
         }
+
+        // A clip's body (under its title bar), as on empty space: a click selects the clip, a
+        // drag draws a range inside it and across others. Shift extends the range.
+        if (h.zone == Hit::body && ! e.mods.isCommandDown() && ! e.mods.isPopupMenu() && ! onTitleBar (h.trackIndex, h.clipId, e.position)
+            && (! e.mods.isShiftDown() || extending))
+        {
+            drag.trackId = track->id;
+            drag.clipId = h.clipId;
+            startRange (e, h.trackIndex);
+            owner.repaint();
+            return;
+        }
+
+        if (! ctx.range.isEmpty())
+            ctx.setRange ({});
 
         if (adding)
         {
@@ -1589,11 +1665,14 @@ public:
             return;
         }
 
-        if (drag.mode == Drag::marquee)
+        if (drag.mode == Drag::range)
         {
+            if (! drag.started)
+                ctx.clearClipSelection();   // the range holds the clips now
             drag.started = true;
             drag.pointer = e.position;
-            updateMarquee();
+            drag.noSnap = e.mods.isAltDown();
+            updateRange();
             // Near or past an edge: keep scrolling that way while the button is down.
             if (edgeSpeed (drag.pointer).isOrigin())
                 stopTimer();
@@ -1693,12 +1772,19 @@ public:
             return;
         }
 
-        if (drag.mode == Drag::marquee)
+        if (drag.mode == Drag::range)
         {
             stopTimer();
-            marquee = {};
+            const auto d = drag;
             drag = {};
-            repaint();
+            if (! d.started)
+            {
+                // A click, not a drag: no range; on a clip's body it selects the clip.
+                ctx.setRange ({});
+                if (d.clipId >= 0)
+                    ctx.selectClip (d.trackId, d.clipId);
+            }
+            owner.repaint();
             return;
         }
 
@@ -2028,7 +2114,7 @@ private:
 
     struct Drag
     {
-        enum Mode { none, move, trimStart, trimEnd, marquee, note } mode = none;
+        enum Mode { none, move, trimStart, trimEnd, range, note } mode = none;
         String noteId;                                    // note: the comment being dragged,
         Rectangle<float> noteArea;                        //   its bubble when grabbed,
         double noteBeat = 0.0;                            //   and where it would go
@@ -2038,18 +2124,16 @@ private:
         Clip original;
         double grabBeat = 0.0;
         bool started = false;
-        Point<float> anchor;                              // marquee
-        double anchorBeat = 0.0;                          // marquee: where it started, in the song
-        float anchorContentY = 0.0f;                      //   and in the whole track list
+        double anchorBeat = 0.0;                          // range: where it started (snapped),
+        int anchorTrack = -1, lastTrack = -1;             //   the track it started on and the one it's over,
         Point<float> pointer;                             //   where the pointer is now
-        std::set<std::pair<int, int>> baseSelection;      // marquee with Cmd/Ctrl or Shift adds to this
+        bool noSnap = false;                              //   Alt held
         // Moving several selected clips together.
         struct Moving { int clipId; int originalTrackIndex; int trackIndex; Clip original; };
         std::vector<Moving> group;
         int grabTrackIndex = -1;
         bool selectOnlyOnUp = false;                      // clicked one of several selected clips
     };
-    Rectangle<float> marquee;
     double clickBeat = 0.0;               // where the last click was (for "Add Comment Here")
     Rectangle<int> clickScreen;
 
@@ -2212,6 +2296,15 @@ void ArrangementView::updateLaneViews()
 
 void ArrangementView::refresh()
 {
+    // Tracks that went (deleted, undone, another song) leave the range.
+    if (! ctx.range.trackIds.empty())
+    {
+        auto r = ctx.range;
+        for (auto it = r.trackIds.begin(); it != r.trackIds.end();)
+            it = ctx.edit.findTrack (*it) == nullptr ? r.trackIds.erase (it) : std::next (it);
+        if (r.trackIds.size() != ctx.range.trackIds.size())
+            ctx.range = r.trackIds.empty() ? Edit::TimeRange() : r;
+    }
     const auto sig = structureSignature();
     if (sig != signature)
     {
@@ -2610,6 +2703,8 @@ int ArrangementView::placeClips (const std::vector<Edit::SessionItem>& clips, do
 
 bool ArrangementView::deleteSelectedClip()
 {
+    if (hasRange())
+        return deleteRange();
     const auto selected = getSelectedClips();
     if (selected.empty())
         return false;
@@ -2632,6 +2727,25 @@ bool ArrangementView::deleteSelectedClip()
 
 void ArrangementView::duplicateSelectedClip()
 {
+    if (hasRange())
+    {
+        // A range: a copy of it right after it (clips and automation), which becomes the range.
+        const auto r = ctx.range;
+        const auto block = ctx.edit.copyRange (r);
+        int top = -1;
+        for (int i = (int) ctx.edit.tracks.size(); --i >= 0;)
+            if (r.trackIds.count (ctx.edit.tracks[(size_t) i]->id) > 0)
+                top = i;
+        if (block.empty() || top < 0)
+            return;
+        ctx.edit.commitUndoStep();
+        const auto result = ctx.edit.pasteRange (block, top, r.to);
+        ctx.edit.labelNextStep ("Duplicated " + describeRange(), false);
+        ctx.edit.changed();
+        ctx.edit.commitUndoStep();
+        ctx.setRange ({ result.from, result.to, r.trackIds });
+        return;
+    }
     double end = 0.0;
     int top = 0;
     const auto block = gatherSelection (end, top);
@@ -2645,6 +2759,8 @@ void ArrangementView::duplicateSelectedClip()
 
 bool ArrangementView::copySelectedClips()
 {
+    if (hasRange())
+        return copyRange();
     double end = 0.0;
     int top = 0;
     auto block = gatherSelection (end, top);
@@ -2652,6 +2768,7 @@ bool ArrangementView::copySelectedClips()
         return false;
 
     ctx.clipboard = std::move (block);
+    ctx.rangeClipboard = {};
     ctx.showStatus (ctx.clipboard.size() == 1 ? String ("Copied 1 clip. Click where it should go, here or in the Launch view, and paste (Cmd/Ctrl+V).")
                                           : "Copied " + String ((int) ctx.clipboard.size()) + " clips. Click where they should go, here or in the Launch view, and paste (Cmd/Ctrl+V).");
     return true;
@@ -2659,6 +2776,8 @@ bool ArrangementView::copySelectedClips()
 
 bool ArrangementView::cutSelectedClips()
 {
+    if (hasRange())
+        return cutRange();
     if (! copySelectedClips())
         return false;
     deleteSelectedClip();
@@ -2668,6 +2787,11 @@ bool ArrangementView::cutSelectedClips()
 
 void ArrangementView::pasteClips()
 {
+    if (! ctx.rangeClipboard.empty())
+    {
+        pasteRange();
+        return;
+    }
     if (ctx.clipboard.empty())
     {
         ctx.showStatus ("Nothing to paste. Select a clip and copy it first (Cmd/Ctrl+C).");
@@ -2893,12 +3017,327 @@ void ArrangementView::applyJoins (const std::vector<JoinPlan>& plans, const std:
 
 void ArrangementView::selectAllClips()
 {
+    clearRange();
     std::set<std::pair<int, int>> all;
     for (auto& t : ctx.edit.tracks)
         for (auto& c : t->clips)
             all.insert ({ t->id, c.id });
     ctx.setClipSelection (all);
     repaint();
+}
+
+//==============================================================================
+// Range selection
+String ArrangementView::describeRange() const
+{
+    const auto& r = ctx.range;
+    const auto list = ctx.edit.rangeTracks (r);
+    const String on = list.size() == 1 ? "\"" + list.front()->name + "\"" : String ((int) list.size()) + " tracks";
+    return bounce::barsText (ctx.edit, r.from, r.to) + " on " + on;
+}
+
+void ArrangementView::clearRange()
+{
+    if (hasRange())
+        ctx.setRange ({});
+    repaint();
+}
+
+bool ArrangementView::copyRange()
+{
+    if (! hasRange())
+        return false;
+    ctx.rangeClipboard = ctx.edit.copyRange (ctx.range);
+    ctx.rangeClipboardChanged();
+    const auto& b = ctx.rangeClipboard;
+    ctx.showStatus ("Copied " + describeRange() + " (" + String (b.numClips()) + (b.numClips() == 1 ? " clip" : " clips")
+                    + (b.numLanes() > 0 ? ", " + String (b.numLanes()) + (b.numLanes() == 1 ? " automation lane" : " automation lanes") : String())
+                    + "). Select where it should go and paste (Cmd/Ctrl+V).");
+    return true;
+}
+
+bool ArrangementView::deleteRange()
+{
+    if (! hasRange())
+        return false;
+    const auto words = describeRange();
+    ctx.edit.commitUndoStep();
+    if (! ctx.edit.deleteRange (ctx.range))
+    {
+        ctx.showStatus ("There's nothing in " + words + " to delete.");
+        return true;
+    }
+    ctx.edit.labelNextStep ("Deleted " + words, false);
+    ctx.edit.changed();
+    ctx.edit.commitUndoStep();
+    repaint();
+    return true;
+}
+
+bool ArrangementView::cutRange()
+{
+    if (! copyRange())
+        return false;
+    const auto words = describeRange();
+    ctx.edit.commitUndoStep();
+    if (ctx.edit.deleteRange (ctx.range))
+    {
+        ctx.edit.labelNextStep ("Cut " + words, false);
+        ctx.edit.changed();
+        ctx.edit.commitUndoStep();
+    }
+    ctx.showStatus ("Cut " + words + ". Select where it should go and paste (Cmd/Ctrl+V).");
+    repaint();
+    return true;
+}
+
+void ArrangementView::pasteRange()
+{
+    const auto& block = ctx.rangeClipboard;
+    if (block.empty())
+        return;
+    // At the range's start, from its first track; else at the start marker, from the selected track.
+    double at = ctx.edit.insertMarker;
+    int top = -1;
+    if (hasRange())
+    {
+        at = ctx.range.from;
+        for (int i = (int) ctx.edit.tracks.size(); --i >= 0;)
+            if (ctx.range.trackIds.count (ctx.edit.tracks[(size_t) i]->id) > 0)
+                top = i;
+    }
+    else
+        for (int i = 0; i < (int) ctx.edit.tracks.size(); ++i)
+            if (ctx.edit.tracks[(size_t) i]->id == ctx.selection.trackId)
+                top = i;
+    if (top < 0)
+    {
+        ctx.showStatus ("Click a track to choose where to paste.");
+        return;
+    }
+
+    ctx.edit.commitUndoStep();
+    const auto result = ctx.edit.pasteRange (block, top, at);
+    if (result.trackIds.empty())
+    {
+        ctx.edit.discardUncommitted();
+        const String kind = block.parts.front().kind == TrackKind::midi ? "MIDI" : "audio";
+        ctx.showStatus ("That range is on " + kind + " tracks: paste it on " + (kind == "MIDI" ? String ("a MIDI") : String ("an audio")) + " track.");
+        return;
+    }
+    const auto bpb = ctx.edit.beatsPerBar();
+    const auto bar = String (1.0 + at / bpb, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+    ctx.edit.labelNextStep ("Pasted a range at bar " + bar, false);
+    // The start marker goes past it, so pasting again lines up after it.
+    ctx.range = {};
+    ctx.edit.insertMarker = result.to;
+    if (! ctx.engine.isPlaying())
+        ctx.engine.seekTo (ctx.edit.insertMarker);
+    ctx.edit.changed();
+    ctx.edit.commitUndoStep();
+    ctx.setClipSelection (result.clips);
+
+    String note;
+    if (result.skippedParts > 0)
+        note << " " << result.skippedParts << (result.skippedParts == 1 ? " track" : " tracks") << " of it had no track of the same kind (audio or MIDI) to go on.";
+    if (! result.skippedLanes.isEmpty())
+        note << " Left out (the track has no such control): " << result.skippedLanes.joinIntoString (", ") << ".";
+    ctx.showStatus ("Pasted at bar " + bar + "." + note);
+    repaint();
+}
+
+void ArrangementView::splitAtRange()
+{
+    if (! hasRange())
+        return;
+    const auto r = ctx.range;
+    ctx.edit.commitUndoStep();
+    int splits = 0;
+    for (auto& t : ctx.edit.rangeTracks (r))
+        for (const double at : { r.from, r.to })
+        {
+            std::vector<int> ids;
+            for (auto& c : t->clips)
+                if (at > c.start + 1.0e-6 && at < c.end() - 1.0e-6)
+                    ids.push_back (c.id);
+            for (int id : ids)
+                splits += ctx.edit.splitClip (*t, id, at) >= 0 ? 1 : 0;
+        }
+    if (splits == 0)
+    {
+        ctx.showStatus ("No clip crosses the range's edges, so there's nothing to split.");
+        return;
+    }
+    ctx.edit.labelNextStep ("Split clips at " + describeRange(), false);
+    ctx.edit.changed();
+    ctx.edit.commitUndoStep();
+    repaint();
+}
+
+namespace
+{
+/** Bounce to a sampler: the render off the message thread, with a progress bar and Cancel. */
+class RangeBounceThread : public ThreadWithProgressWindow
+{
+public:
+    using Done = std::function<void (bounce::Bounced)>;
+    RangeBounceThread (Engine& e, bounce::RangePlan p, File f, Done d)
+        : ThreadWithProgressWindow ("Bouncing " + p.name + "...", true, true, 10000, "Cancel"),
+          engine (e), plan (std::move (p)), folder (std::move (f)), done (std::move (d)) {}
+
+    void run() override
+    {
+        result = bounce::renderRange (engine, plan, folder, [this] (double p)
+        {
+            setProgress (p);
+            return ! threadShouldExit();
+        });
+    }
+
+    void threadComplete (bool) override
+    {
+        done (std::move (result));
+        MessageManager::callAsync ([this] { delete this; });
+    }
+
+private:
+    Engine& engine;
+    bounce::RangePlan plan;
+    File folder;
+    Done done;
+    bounce::Bounced result;
+};
+}
+
+void ArrangementView::bounceRange (int trackId, bool newTrack, bool keys, int pad)
+{
+    if (! hasRange())
+        return;
+    namespace smp = devices::sampler;
+    const auto& limits = keys ? devices::keys::kLimits : smp::kPadLimits;
+    const auto range = ctx.range;
+    const auto plan = bounce::planRange (ctx.edit, range, ctx.engine.getSampleRate(), limits.maxSeconds, limits.maxBytes,
+                                         String (limits.takes) + " " + limits.verb);
+    if (plan.problem.isNotEmpty())
+    {
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, "Can't bounce " + describeRange(), plan.problem);
+        return;
+    }
+    if (ctx.engine.isRecording())
+    {
+        ctx.showStatus ("Stop recording first, then bounce.");
+        return;
+    }
+    if (ctx.engine.isPlaying())
+        ctx.engine.stop();
+    ctx.edit.ensureWorkDir();
+
+    bounce::SamplerTarget target;
+    target.trackId = trackId;
+    target.newTrack = newTrack;
+    target.keys = keys;
+    target.pad = pad;
+    const int lastTrack = ctx.edit.rangeTracks (range).back()->id;
+    auto* context = &ctx;
+    Component::SafePointer<ArrangementView> self (this);
+    auto* thread = new RangeBounceThread (ctx.engine, plan, ctx.edit.getAudioDir(), [context, plan, target, lastTrack, self] (bounce::Bounced r)
+    {
+        if (r.error.isNotEmpty())
+        {
+            if (r.cancelled)
+                context->showStatus (r.error);
+            else
+                AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, "Couldn't bounce " + plan.name, r.error);
+            return;
+        }
+        auto& edit = context->edit;
+        auto& engine = context->engine;
+        edit.commitUndoStep();
+        const auto loaded = bounce::loadOntoSampler (edit, r.file, plan.name, target,
+                                                     [&engine] (const PluginDescription& d, String& error) { return engine.makeSlot (d, {}, error); },
+                                                     lastTrack);
+        if (loaded.error.isNotEmpty())
+        {
+            edit.discardUncommitted();
+            AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, "Couldn't bounce " + plan.name, loaded.error);
+            return;
+        }
+        edit.labelNextStep (loaded.label, false);
+        edit.changed();
+        edit.commitUndoStep();
+        if (target.newTrack)
+            context->selectTrack (loaded.trackId);
+        context->showStatus (loaded.said);
+        if (self != nullptr)
+            self->repaint();
+    });
+    thread->launchThread();
+}
+
+void ArrangementView::showRangeMenu (Rectangle<int> screenArea)
+{
+    if (! hasRange())
+        return;
+    namespace smp = devices::sampler;
+    const String cmd = SystemStats::getOperatingSystemType() & SystemStats::MacOSX ? "Cmd+" : "Ctrl+";
+    PopupMenu m;
+    m.addSectionHeader (describeRange().replaceSection (0, 1, "B"));
+    auto add = [&m] (const String& text, const String& keys, bool enabled, std::function<void()> action)
+    {
+        PopupMenu::Item i (text);
+        i.shortcutKeyDescription = keys;
+        i.isEnabled = enabled;
+        i.action = std::move (action);
+        m.addItem (i);
+    };
+    add ("Cut", cmd + "X", true, [this] { cutRange(); });
+    add ("Copy", cmd + "C", true, [this] { copyRange(); });
+    add ("Paste", cmd + "V", ! ctx.rangeClipboard.empty(), [this] { pasteRange(); });
+    add ("Duplicate", cmd + "D", true, [this] { duplicateSelectedClip(); });
+    add ("Delete", "Delete", true, [this] { deleteRange(); });
+    add ("Split Clips at Range Edges", cmd + "E", true, [this] { splitAtRange(); });
+    m.addSeparator();
+
+    // Bounce: onto a pad of any track's Drum Sampler, or into a Keys Sampler, or a new track with one.
+    PopupMenu drum, keys;
+    for (auto& t : ctx.edit.tracks)
+    {
+        const int id = t->id;
+        if (bounce::hasDrumSampler (*t))
+        {
+            devices::DrumSampler* d = nullptr;
+            for (auto& p : t->plugins)
+                if (auto* x = dynamic_cast<devices::DrumSampler*> (p->instance.get()))
+                    d = d != nullptr ? d : x;
+            PopupMenu pads;
+            const int empty = d->nextEmptyPad (0);
+            pads.addItem (PopupMenu::Item (empty >= 0 ? "First Empty Pad (" + String (smp::pads()[(size_t) empty].label) + ")" : String ("First Empty Pad"))
+                              .setEnabled (empty >= 0).setAction ([this, id] { bounceRange (id, false, false, -1); }));
+            pads.addSeparator();
+            for (int pad = 0; pad < smp::kNumPads; ++pad)
+            {
+                const auto file = d->fileOn (pad);
+                String text = String (pad + 1) + "  " + smp::pads()[(size_t) pad].label;
+                if (file != File())
+                    text << "  (replaces " << file.getFileNameWithoutExtension() << ")";
+                pads.addItem (PopupMenu::Item (text).setAction ([this, id, pad] { bounceRange (id, false, false, pad); }));
+            }
+            drum.addSubMenu (t->name, pads);
+        }
+        if (bounce::hasKeysSampler (*t))
+            keys.addItem (PopupMenu::Item (t->name).setAction ([this, id] { bounceRange (id, false, true, -1); }));
+    }
+    if (drum.getNumItems() > 0)
+        drum.addSeparator();
+    drum.addItem (PopupMenu::Item ("New Drum Sampler Track").setAction ([this] { bounceRange (-1, true, false, -1); }));
+    if (keys.getNumItems() > 0)
+        keys.addSeparator();
+    keys.addItem (PopupMenu::Item ("New Keys Sampler Track").setAction ([this] { bounceRange (-1, true, true, -1); }));
+    m.addSubMenu ("Bounce to Drum Sampler Pad", drum);
+    m.addSubMenu ("Bounce to Keys Sampler", keys);
+    m.addSeparator();
+    add ("Deselect Range", "Esc", true, [this] { clearRange(); });
+    m.showMenuAsync (PopupMenu::Options().withTargetScreenArea (screenArea));
 }
 
 void ArrangementView::copySelectedToSession()
@@ -2986,6 +3425,11 @@ void ArrangementView::itemDropped (const SourceDetails& d)
 
 void ArrangementView::splitSelectedClip()
 {
+    if (hasRange())
+    {
+        splitAtRange();
+        return;
+    }
     const double at = ctx.edit.insertMarker;
     std::vector<std::pair<std::shared_ptr<Track>, int>> targets;   // ids: splitting adds clips
     for (auto& s : getSelectedClips())

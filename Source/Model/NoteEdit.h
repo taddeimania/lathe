@@ -83,5 +83,20 @@ namespace noteedit
 
     /** Every note of a pitch. */
     Selection notesOfPitch (const Notes&, int pitch);
+
+    // --- a range of time inside a clip (the piano roll's and Drum Sequencer's range selection;
+    // docs/arranging.md, "Selecting a range"). Beats count from the clip's start.
+    /** The notes from `from` to `to`, cut at the edges, moved so `from` is beat 0. */
+    Notes copyRange (const Notes&, double from, double to);
+    /** Takes the notes out of `from`..`to`: notes in it go, notes across an edge are cut there (a
+        note across both becomes two). Returns whether any changed. */
+    bool eraseRange (Notes&, double from, double to);
+    /** Replaces `at`..`at + length` with a copied range: erases it, then adds the block's notes
+        (ones that would start at or after `clipLength` are left out). Returns the new notes' indices. */
+    Selection pasteRange (Notes&, const Notes& block, double length, double at, double clipLength);
+    /** Cuts the notes that cross a beat in two there. Returns how many were cut. */
+    int splitAt (Notes&, double beat);
+    /** The notes that sound in `from`..`to` (start before `to`, end after `from`). */
+    Selection notesInRange (const Notes&, double from, double to);
 } // namespace noteedit
 } // namespace lathe

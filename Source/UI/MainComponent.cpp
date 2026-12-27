@@ -12,7 +12,6 @@
 #include "../Devices/Device.h"
 #include "../Devices/Sampler.h"
 #include "../Devices/KeysSampler.h"
-#include "../Model/PluginFiles.h"
 #include "../Demo/DemoSong.h"
 #include "../Demo/Welcome.h"
 #include "../Cloud/Milestones.h"
@@ -32,6 +31,7 @@ namespace menu
     {
         newProject = 1, open, save, saveAs, saveTemplate, importAudio, exportAudio, showFolder, quit, openWelcome, importMidi, exportMidi, importFolder,
         undo = 100, redo, undoHistory, compareMixes, deleteClip, duplicate, split, cutClips, copyClips, pasteClips, joinClips, selectAllClips, rename,
+        bounceRange, deselectRange,
         addAudio = 200, addMidi, addReturn, deleteTrack, groupTracks, ungroupTracks,
         showArrangement = 300, showSession, showMixer, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong,
         settings = 400, scan, metronome, browser, checkUpdates, autoUpdates, assistant,
@@ -790,7 +790,7 @@ void MainComponent::newProject (const File& templateFile, bool blank)
 {
     if (stillOpening())
         return;
-    if (engine.isPlaying())
+    if (engine.isPlaying() || engine.isCountingIn())
         engine.stop();
 
     edit.reset();
@@ -896,7 +896,7 @@ bool MainComponent::readProject (const File& readFrom, var& data)
 
 void MainComponent::matchProjectRate (const var& data)
 {
-    if (engine.isPlaying())
+    if (engine.isPlaying() || engine.isCountingIn())
         engine.stop();
 
     // Match the device to the project's sample rate, if the interface can do it.
@@ -986,17 +986,9 @@ void MainComponent::finishLoading (const File& file, const var& data, const Edit
         cloud->projectChanged();
 
     int missingAudio = 0;
-    for (auto& t : edit.tracks)
-    {
-        for (auto& c : t->clips)
-            if (c.kind == ClipKind::audio && ! c.file.existsAsFile())
-                ++missingAudio;
-        for (auto& p : t->plugins)
-            if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
-                for (auto& f : u->audioFiles())
-                    if (! f.existsAsFile())
-                        ++missingAudio;
-    }
+    for (auto& f : edit.audioFilesUsed())
+        if (! f.existsAsFile())
+            ++missingAudio;
 
     StringArray problems;
     if (! missing.isEmpty())
@@ -1148,17 +1140,8 @@ void MainComponent::saveTo (const File& chosen, std::function<void (bool)> done,
         taken.insert (dest.getFullPathName());
         copies.push_back ({ file, dest });
     };
-    for (auto& t : edit.allTracks())
-    {
-        for (auto& c : t->clips)
-            if (c.kind == ClipKind::audio)
-                plan (c.file);
-        // Samples a plug-in plays (a Drum Sampler's pads) come along too.
-        for (auto& p : t->plugins)
-            if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
-                for (auto& f : u->audioFiles())
-                    plan (f);
-    }
+    for (auto& f : edit.audioFilesUsed())   // arrangement and launch clips, and plug-ins' samples
+        plan (f);
     if (! copies.empty())
         audioDir.createDirectory();
 
@@ -1194,16 +1177,7 @@ void MainComponent::saveTo (const File& chosen, std::function<void (bool)> done,
             else
                 ++failures;
         }
-        for (auto& t : self->edit.allTracks())
-        {
-            for (auto& c : t->clips)
-                if (c.kind == ClipKind::audio)
-                    if (auto it = moved.find (c.file.getFullPathName()); it != moved.end())
-                        c.file = it->second;
-            for (auto& p : t->plugins)
-                if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
-                    u->relinkAudioFiles (moved);
-        }
+        self->edit.relinkAudioFiles (moved);
 
         self->edit.projectFile = newFile;
         self->edit.workDir = folder;
@@ -2100,15 +2074,16 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
         if (pianoRollShown && pianoRoll.editsNotes())
         {
             // The piano roll has the keys: the same commands act on its notes.
-            const bool anyNotes = pianoRoll.numSelectedNotes() > 0;
-            item (menu::cutClips, "Cut Notes", cmd + "X", anyNotes);
-            item (menu::copyClips, "Copy Notes", cmd + "C", anyNotes);
-            item (menu::pasteClips, "Paste Notes", cmd + "V", PianoRoll::canPasteNotes());
-            item (menu::duplicate, "Duplicate Notes", cmd + "D", anyNotes);
+            const bool range = pianoRoll.hasRange();
+            const bool anyNotes = pianoRoll.numSelectedNotes() > 0 || range;
+            item (menu::cutClips, range ? "Cut Range" : "Cut Notes", cmd + "X", anyNotes);
+            item (menu::copyClips, range ? "Copy Range" : "Copy Notes", cmd + "C", anyNotes);
+            item (menu::pasteClips, ctx.noteRangeClipboard.empty() ? "Paste Notes" : "Paste Range", cmd + "V", pianoRoll.canPasteNotes());
+            item (menu::duplicate, range ? "Duplicate Range" : "Duplicate Notes", cmd + "D", anyNotes);
             m.addSeparator();
             item (menu::joinClips, "Glue Notes", cmd + "J", pianoRoll.numSelectedNotes() > 1);
-            item (menu::split, "Split Notes at Grid", cmd + "E", anyNotes);
-            item (menu::deleteClip, "Delete Notes", "Delete", anyNotes);
+            item (menu::split, range ? "Split Notes at Range Edges" : "Split Notes at Grid", cmd + "E", anyNotes);
+            item (menu::deleteClip, range ? "Delete Range" : "Delete Notes", "Delete", anyNotes);
             m.addSeparator();
             item (menu::selectAllClips, "Select All Notes", cmd + "A", true);
             return m;
@@ -2126,6 +2101,22 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
             item (menu::deleteClip, "Delete " + c, "Delete", n > 0);
             m.addSeparator();
             item (menu::selectAllClips, "Select All Launch Clips", cmd + "A", true);
+            return m;
+        }
+        if (arrangement.hasRange())
+        {
+            // A range of bars: the commands act on it (docs/arranging.md, "Selecting a range").
+            item (menu::cutClips, "Cut Range", cmd + "X", true);
+            item (menu::copyClips, "Copy Range", cmd + "C", true);
+            item (menu::pasteClips, ctx.rangeClipboard.empty() ? "Paste at Range Start" : "Paste Range at Range Start", cmd + "V", arrangement.canPaste());
+            m.addSeparator();
+            item (menu::duplicate, "Duplicate Range", cmd + "D", true);
+            item (menu::split, "Split Clips at Range Edges", cmd + "E", true);
+            item (menu::deleteClip, "Delete Range", "Delete", true);
+            item (menu::bounceRange, "Bounce Range to Sampler...", {}, true);
+            m.addSeparator();
+            item (menu::deselectRange, "Deselect Range", "Esc", true);
+            item (menu::selectAllClips, "Select All Clips", cmd + "A", true);
             return m;
         }
         const int numClips = arrangement.numSelectedClips();
@@ -2316,6 +2307,11 @@ void MainComponent::menuItemSelected (int id, int)
                                      },
                                      [this] (const String& st) { setStatus (st); });
             break;
+        case menu::bounceRange:
+            if (! sessionShown && ! onNotes && arrangement.hasRange())
+                arrangement.showRangeMenu (arrangement.screenAreaFor (*ctx.range.trackIds.begin(), ctx.range.from));
+            break;
+        case menu::deselectRange: arrangement.clearRange(); break;
         case menu::deleteClip:    if (onNotes) pianoRoll.deleteNotes();    else if (sessionShown) session.deleteSelected(); else arrangement.deleteSelectedClip(); break;
         case menu::duplicate:     if (onNotes) pianoRoll.duplicateNotes(); else if (sessionShown) session.duplicateSelected(); else arrangement.duplicateSelectedClip(); break;
         case menu::split:         if (onNotes) pianoRoll.splitNotes(); else if (sessionShown) break; else arrangement.splitSelectedClip(); break;
@@ -2518,6 +2514,11 @@ bool MainComponent::keyPressed (const KeyPress& k)
 
     if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey)
         return sessionShown ? session.deleteSelected() : arrangement.deleteSelectedClip();
+    if (code == KeyPress::escapeKey && ! sessionShown && ! mixerShown && arrangement.hasRange())
+    {
+        arrangement.clearRange();
+        return true;
+    }
 
     if (is ('r')) { transport.record(); return true; }
     if (is ('c')) { engine.metronomeOn = ! engine.metronomeOn.load(); settings.setValue ("metronome", engine.metronomeOn.load()); return true; }
@@ -3099,6 +3100,20 @@ void MainComponent::runDawShots (const File& outDir, const File& work, const Fil
                             if (saveShot (self->arrangement, run->outDir.getChildFile ("daw-key-lane.jpg"),
                                           { 0, 0, jmin (self->arrangement.getWidth(), 900), theme::rulerHeight + theme::keyLaneHeight + 140 }))
                                 run->written.add ("daw-key-lane.jpg");
+                            {
+                                // A range of bars across two tracks (docs/arranging.md, "Selecting a range").
+                                Edit::TimeRange r;
+                                r.from = 2.0 * self->edit.beatsPerBar();
+                                r.to = 4.0 * self->edit.beatsPerBar();
+                                for (size_t i = 0; i < self->edit.tracks.size() && r.trackIds.size() < 2; ++i)
+                                    r.trackIds.insert (self->edit.tracks[i]->id);
+                                self->ctx.setRange (r);
+                                self->arrangement.refresh();
+                                if (saveShot (self->arrangement, run->outDir.getChildFile ("daw-range.jpg"),
+                                              { 0, 0, jmin (self->arrangement.getWidth(), 900), theme::rulerHeight + theme::keyLaneHeight + 260 }))
+                                    run->written.add ("daw-range.jpg");
+                                self->ctx.setRange ({});
+                            }
                             PlayAlongWindow::closeIfOpen();
                             self->edit.keys.clear();
                             for (auto& t : self->edit.tracks)

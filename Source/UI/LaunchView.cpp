@@ -1201,6 +1201,7 @@ bool LaunchView::copySelected()
     if (items.empty())
         return false;
     ctx.clipboard = std::move (items);
+    ctx.rangeClipboard = {};
     ctx.showStatus ("Copied " + plural ((int) ctx.clipboard.size(), "clip") + ". Click a slot and paste, or paste on the arrangement.");
     return true;
 }

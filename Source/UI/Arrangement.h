@@ -49,7 +49,26 @@ public:
     /** Copies the selected clips into the Launch view: each track's go down its first free rows. */
     void copySelectedToSession();
     int numSelectedClips() const;
-    bool canPaste() const   { return ! ctx.clipboard.empty(); }
+    bool canPaste() const   { return ! ctx.clipboard.empty() || ! ctx.rangeClipboard.empty(); }
+
+    // range selection (docs/arranging.md, "Selecting a range"): drag across bars on one or more
+    // tracks (on empty space or a clip's body); Shift extends it. With a range, Cut, Copy, Delete
+    // and Split act on it, and Paste of a copied range goes to its start.
+    bool hasRange() const noexcept   { return ! ctx.range.isEmpty(); }
+    void clearRange();
+    bool copyRange();
+    bool cutRange();
+    bool deleteRange();
+    /** Pastes the range clipboard at the selected range's start (else the start marker), from its
+        first track (else the selected track) down. */
+    void pasteRange();
+    /** Splits the clips in the range at its edges, so each piece can be moved on its own. */
+    void splitAtRange();
+    /** The range's menu: Cut, Copy, Paste, Delete, Split, and Bounce to a Drum Sampler pad or the
+        Keys Sampler (a track that has one, or a new track). screenArea: where to show it. */
+    void showRangeMenu (Rectangle<int> screenArea);
+    /** "Bars 5-6 on Drums" for the menus and status. */
+    String describeRange() const;
     /** One file of an import: the track it went on, or why it didn't. */
     struct ImportedFile
     {
@@ -160,6 +179,9 @@ private:
     /** The selected clips that still exist, in track order then time order. */
     std::vector<SelectedClip> getSelectedClips() const;
     std::vector<Edit::SessionItem> gatherSelection (double& blockEnd, int& topTrack) const;
+    /** Renders the range and loads it onto a sampler (Bounce to Drum Sampler / Keys Sampler), off
+        the message thread with a progress bar, then one undo step. */
+    void bounceRange (int trackId, bool newTrack, bool keys, int pad);
     /** Places copies at a beat, from a track index down. Returns how many couldn't be placed. */
     int placeClips (const std::vector<Edit::SessionItem>&, double atBeat, int topTrackIndex);
 

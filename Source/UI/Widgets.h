@@ -43,6 +43,35 @@ struct AppContext
         int groupId = -1;                      // the group clicked last
     } selection;
     std::vector<Edit::SessionItem> clipboard;  // copied clips: the arrangement and the Launch view share them
+    /** The arrangement's range selection (docs/arranging.md, "Selecting a range"): bars on some
+        tracks, with the clips and automation in them. Empty: none. Not saved, not undone. */
+    Edit::TimeRange range;
+    /** A copied or cut range (clips cut at its edges, and automation): Paste in the arrangement
+        puts it back while it's there. Copying clips the usual way empties it. The clips also go
+        on `clipboard`, so the Launch view can paste them. */
+    Edit::RangeBlock rangeClipboard;
+    /** A range copied or cut inside a clip, in the piano roll or the Drum Sequencer (notes cut at
+        its edges, from its start): either editor pastes it. Copying notes the usual way empties it. */
+    struct NoteRange
+    {
+        std::vector<Note> notes;
+        double length = 0.0;   // beats
+        bool empty() const noexcept   { return length <= 0.0; }
+    };
+    NoteRange noteRangeClipboard;
+    /** After rangeClipboard changes: its clips onto `clipboard` too. */
+    void rangeClipboardChanged()
+    {
+        clipboard.clear();
+        for (auto& p : rangeClipboard.parts)
+            for (size_t i = 0; i < p.clips.size(); ++i)   // in the Launch view, a track's clips go down its rows
+                clipboard.push_back ({ p.clips[i], p.trackOffset, (int) i, p.kind });
+    }
+    void setRange (Edit::TimeRange r)
+    {
+        range = std::move (r);
+        if (selectionChanged) selectionChanged();
+    }
     std::shared_ptr<ClipDrag> clipDrag;        // while clips are dragged between slots or views
 
     std::function<void()> selectionChanged;

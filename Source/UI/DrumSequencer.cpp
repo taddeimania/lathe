@@ -1,4 +1,5 @@
 #include "DrumSequencer.h"
+#include "../Model/NoteEdit.h"
 #include "../Devices/Sampler.h"
 
 namespace lathe
@@ -139,6 +140,7 @@ void DrumSequencer::setClip (int newTrackId, int newClipId)
     clipId = newClipId;
     if (changedClip)
     {
+        rangeFrom = rangeTo = 0.0;
         scrollX = 0;
         laneSignature = {};
     }
@@ -658,6 +660,8 @@ void DrumSequencer::paint (Graphics& g)
             g.fillEllipse (x - 3.0f, (float) vel.getBottom() - 3.0f - h - 3.0f, 6.0f, 6.0f);
         }
     }
+
+    paintRange (g);
 }
 
 void DrumSequencer::resized()
@@ -766,6 +770,8 @@ void DrumSequencer::mouseDown (const MouseEvent& e)
     dragChanged = false;
     mode = Mode::none;
     const int lane = yToLane (p.y);
+    if (hasRange() && ! rulerArea().contains (p))
+        clearRange();
 
     if (lane >= 0 && p.x < headerWidth)
     {
@@ -837,10 +843,23 @@ void DrumSequencer::mouseDown (const MouseEvent& e)
 
     if (rulerArea().contains (p))
     {
-        if (auto t = getTrack(); t != nullptr && t->isSlotClip (clipId))
-            return;   // the start marker is in the song; a launch clip isn't
-        mode = Mode::ruler;
+        // A click moves the start marker; a drag along the ruler selects a range of steps, and
+        // Shift extends the one there is.
+        const double beat = rulerBeat ((float) p.x);
+        if (e.mods.isShiftDown() && hasRange())
+        {
+            rangeAnchor = std::abs (beat - rangeFrom) < std::abs (beat - rangeTo) ? rangeTo : rangeFrom;
+            mode = Mode::range;
+            mouseDrag (e);
+            return;
+        }
+        rangeAnchor = beat;
+        if (hasRange())
+            clearRange();
+        // The start marker is in the song; a launch clip isn't.
+        mode = getTrack() != nullptr && getTrack()->isSlotClip (clipId) ? Mode::rulerPress : Mode::ruler;
         mouseDrag (e);
+        return;
     }
 }
 
@@ -856,6 +875,8 @@ void DrumSequencer::mouseDrag (const MouseEvent& e)
         startTimerHz (60);
     const auto p = e.getPosition();
     const double step = stepBeats();
+    if ((mode == Mode::ruler || mode == Mode::rulerPress) && e.getDistanceFromDragStart() >= 4)
+        mode = Mode::range;
 
     if (mode == Mode::paint)
     {
@@ -903,6 +924,16 @@ void DrumSequencer::mouseDrag (const MouseEvent& e)
         showInfo (lanes[(size_t) focusedLane].name + " at " + positionName (k)
                   + (chanceLane ? ": chance " + String (roundToInt (v * 100.0f)) + "%" : ": velocity " + String (roundToInt (v * 127.0f))));
     }
+    else if (mode == Mode::range)
+    {
+        const double beat = rulerBeat ((float) p.x);
+        rangeFrom = jmin (rangeAnchor, beat);
+        rangeTo = jmax (rangeAnchor, beat);
+        if (hasRange())
+            showInfo ("Range " + positionName (roundToInt (rangeFrom / step)) + " to " + positionName (roundToInt (rangeTo / step))
+                      + ": cut, copy, paste or delete it (Cmd/Ctrl+X, C, V, Delete)");
+        repaint();
+    }
     else if (mode == Mode::ruler)
     {
         // The start marker, on a step.
@@ -937,7 +968,7 @@ Point<int> DrumSequencer::autoScrollSpeed() const
     if (lastDrag == nullptr)
         return {};
     // Painting hits scrolls both ways; velocity, chance and the ruler only along time.
-    const bool across = mode == Mode::paint || mode == Mode::velocity || mode == Mode::ruler;
+    const bool across = mode == Mode::paint || mode == Mode::velocity || mode == Mode::ruler || mode == Mode::range;
     const bool upDown = mode == Mode::paint;
     constexpr int edge = 16;
     auto speed = [] (int past) { return past <= 0 ? 0 : jmin (48, 2 + past / 2); };
@@ -1004,9 +1035,14 @@ bool DrumSequencer::keyPressed (const KeyPress& k)
 {
     if (k == KeyPress::escapeKey)
     {
-        if (onClose) onClose();
+        if (hasRange())
+            clearRange();
+        else if (onClose)
+            onClose();
         return true;
     }
+    if (rangeKey (k))
+        return true;
     if (k.getKeyCode() == KeyPress::upKey || k.getKeyCode() == KeyPress::downKey)
     {
         if (lanes.empty())
@@ -1021,6 +1057,122 @@ bool DrumSequencer::keyPressed (const KeyPress& k)
         return true;
     }
     return false;
+}
+
+//==============================================================================
+double DrumSequencer::rulerBeat (float x) const
+{
+    auto* c = const_cast<DrumSequencer*> (this)->getClip();
+    const double step = stepBeats();
+    const int k = jlimit (0, jmax (0, numSteps()), xToStep (x + cellW * 0.5f));
+    return c != nullptr ? jmin (c->length, k * step) : k * step;
+}
+
+void DrumSequencer::clearRange()
+{
+    rangeFrom = rangeTo = 0.0;
+    repaint();
+}
+
+void DrumSequencer::paintRange (Graphics& g)
+{
+    if (! hasRange() || getClip() == nullptr)
+        return;
+    const float x1 = beatToX (rangeFrom), x2 = beatToX (rangeTo);
+    auto band = [&] (Rectangle<int> area, float alpha)
+    {
+        Graphics::ScopedSaveState s (g);
+        g.reduceClipRegion (area);
+        const Rectangle<float> r (x1, (float) area.getY(), jmax (1.0f, x2 - x1), (float) area.getHeight());
+        g.setColour (theme::accent.withAlpha (alpha));
+        g.fillRect (r);
+        g.setColour (theme::accent.withAlpha (0.9f));
+        g.fillRect (r.withWidth (1.5f));
+        g.fillRect (r.withX (r.getRight() - 1.5f).withWidth (1.5f));
+    };
+    band (rulerArea(), 0.45f);
+    band (gridArea(), 0.14f);
+}
+
+bool DrumSequencer::rangeKey (const KeyPress& k)
+{
+    auto* c = getClip();
+    if (c == nullptr)
+        return false;
+    const auto mods = k.getModifiers();
+    auto letter = [&] (juce_wchar ch)
+    {
+        const auto code = k.getKeyCode();
+        return CharacterFunctions::toLowerCase (k.getTextCharacter()) == ch
+            || (code > 0 && code < 256 && CharacterFunctions::toLowerCase ((juce_wchar) code) == ch);
+    };
+    const bool cmd = mods.isCommandDown() && ! mods.isAltDown();
+    const bool del = (k.getKeyCode() == KeyPress::deleteKey || k.getKeyCode() == KeyPress::backspaceKey) && ! mods.isAnyModifierKeyDown();
+    const bool paste = cmd && letter ('v') && ! ctx.noteRangeClipboard.empty();
+    if (! paste && (! hasRange() || ! (del || (cmd && (letter ('c') || letter ('x') || letter ('d') || letter ('e'))))))
+        return false;
+
+    const double step = stepBeats();
+    const auto words = [&] { return positionName (roundToInt (rangeFrom / step)) + " to " + positionName (roundToInt (rangeTo / step)); };
+    auto edit = [&] (const String& said, const std::function<void (Clip&)>& fn)
+    {
+        ctx.edit.beginClipEdit();
+        fn (*c);
+        ctx.edit.changed();
+        rebuildLanes();
+        if (said.isNotEmpty())
+            ctx.showStatus (said);
+        repaint();
+    };
+    const double from = rangeFrom, to = rangeTo;
+
+    if (paste)
+    {
+        // At the range's start, else the start marker, else the clip's start.
+        double at = hasRange() ? from : ctx.edit.insertMarker - c->start;
+        if (getTrack() != nullptr && getTrack()->isSlotClip (clipId) && ! hasRange())
+            at = 0.0;
+        if (at < 0.0 || at >= c->length)
+            at = 0.0;
+        at = std::round (at / step) * step;
+        const auto block = ctx.noteRangeClipboard;
+        edit ("Pasted a range at " + positionName (roundToInt (at / step)) + ".",
+              [&] (Clip& clip) { noteedit::pasteRange (clip.notes, block.notes, block.length, at, clip.length); });
+        rangeFrom = rangeTo = 0.0;
+        return true;
+    }
+    if (cmd && (letter ('c') || letter ('x')))
+    {
+        ctx.noteRangeClipboard = { noteedit::copyRange (c->notes, from, to), to - from };
+        if (letter ('c'))
+        {
+            ctx.showStatus ("Copied " + words() + ". Select a range or move the start marker, then paste.");
+            return true;
+        }
+        edit ("Cut " + words() + ".", [&] (Clip& clip) { noteedit::eraseRange (clip.notes, from, to); });
+        return true;
+    }
+    if (cmd && letter ('d'))
+    {
+        if (to >= c->length - 1.0e-9)
+        {
+            ctx.showStatus ("No room after the range before the clip's end.");
+            return true;
+        }
+        const auto block = noteedit::copyRange (c->notes, from, to);
+        edit ({}, [&] (Clip& clip) { noteedit::pasteRange (clip.notes, block, to - from, to, clip.length); });
+        rangeFrom = to;
+        rangeTo = jmin (c->length, to + (to - from));
+        repaint();
+        return true;
+    }
+    if (cmd && letter ('e'))
+    {
+        edit ("Split the hits across the range's edges.", [&] (Clip& clip) { noteedit::splitAt (clip.notes, from); noteedit::splitAt (clip.notes, to); });
+        return true;
+    }
+    edit ("Deleted " + words() + ".", [&] (Clip& clip) { noteedit::eraseRange (clip.notes, from, to); });
+    return true;
 }
 
 //==============================================================================

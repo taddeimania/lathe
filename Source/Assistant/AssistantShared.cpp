@@ -922,6 +922,46 @@ var toolDefinitions()
                          false));
     }
 
+    {
+        auto any = [] (const char* description)
+        {
+            return object ({ { "type", var (Array<var> { "string", "integer" }) }, { "description", description } });
+        };
+        tools.add (tool ("range", "Select, cut, copy, paste, delete or bounce a range of bars",
+                         "Range selection in Lathe's arrangement (docs/arranging.md, \"Selecting a range\"), as the person does it by "
+                         "dragging across bars on one or more tracks: a stretch of bars on some audio and MIDI tracks, holding the clips "
+                         "in it (clips across its edges count in part) and the tracks' automation over it (points and LFO regions). "
+                         "Actions: get (the range selected in Lathe now, what's in it, and what's on the range clipboard), select (shows "
+                         "a range in Lathe: tracks, from_bar, to_bar; not an undo step), clear (deselects), copy (to the range "
+                         "clipboard, which the person's Cmd/Ctrl+V pastes too), cut (copy, then delete), delete (takes everything in "
+                         "the range out: clips there go, clips across an edge are split there, lane points there go with each lane "
+                         "keeping its values at both edges, LFO regions are cut at the edges; nothing moves up to fill the gap), paste "
+                         "(the range clipboard at at_bar, default the selected range's start, else the start marker; its first track "
+                         "onto `track`, default the selected range's first track, and the rest below it, each on a track of the same "
+                         "kind; what was in those bars on those tracks is replaced, clips and the lanes the clipboard carries; a lane "
+                         "for a control the track doesn't have is left out; afterwards the start marker sits at the pasted span's end, so the "
+                         "next paste lines up after it, and nothing is selected) and bounce (renders what the range's tracks play over it, "
+                         "as heard with just those tracks soloed, into a WAV in the project's Audio folder, exactly the range's length, "
+                         "and loads it on a Drum Sampler pad or into a Keys Sampler: to_track with the sampler, or \"new\" for a new "
+                         "MIDI track with one; sampler drum or keys; pad, default the first empty one. Drum Sampler pads take up to 30 "
+                         "seconds or 25 MB, the Keys Sampler up to 60 seconds or 50 MB). Every action but get and select works on the "
+                         "range given (tracks, from_bar, to_bar), or on the one selected in Lathe. Cut, delete, paste and bounce are "
+                         "one undo step each.",
+                         schema ({ { "action", prop ("string", "get (default), select, clear, copy, cut, delete, paste or bounce") },
+                                   { "tracks", object ({ { "type", "array" }, { "items", any ("A track: name or id") },
+                                                         { "description", "The range's tracks (audio or MIDI; names or ids), or [\"all\"]. "
+                                                                          "Default: the range selected in Lathe" } }) },
+                                   { "from_bar", prop ("number", "Where the range starts (1-based; 5.5 is half way through bar 5)") },
+                                   { "to_bar", prop ("number", "Where it ends: from_bar 5, to_bar 7 is two bars") },
+                                   { "at_bar", prop ("number", "paste: where the clipboard's start goes") },
+                                   { "track", any ("paste: the track the clipboard's first track goes on") },
+                                   { "to_track", any ("bounce: the track with the sampler, or \"new\" for a new MIDI track with one") },
+                                   { "sampler", prop ("string", "bounce: drum or keys (default: whichever is on to_track; drum for \"new\")") },
+                                   { "pad", any ("bounce onto a Drum Sampler: 1 to 16 or a drum name like \"kick\" (default: the first empty pad)") } },
+                                 {}),
+                         false));
+    }
+
     tools.add (tool ("measure_performance", "Measure CPU use",
                      "Plays part of the project for real and times every audio block, the way a CPU meter does: mean, "
                      "99th-percentile and peak load (share of each block's deadline; over 100% is a dropout), blocks that "

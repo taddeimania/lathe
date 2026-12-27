@@ -176,6 +176,19 @@ namespace automation
     /** The point indices between two beats (inclusive). */
     std::set<int> pointsIn (const AutoLane&, double from, double to);
 
+    // --- ranges (range selection: copy, cut, paste; docs/arranging.md, "Selecting a range")
+    /** The lane's drawn line from `from` to `to` as points, beats counted from `from`: its points
+        in there, plus a point at each edge holding the line's value there (unless a point sits
+        right on it), so replaceRange puts it back exactly. Empty when the lane has no points. */
+    std::vector<AutoPoint> pointsOver (const AutoLane&, double from, double to);
+    /** The LFO regions over `from`..`to`, cut at the edges and moved to count from `from`; a cut
+        start keeps its waveform where it was (its phase moves on). */
+    std::vector<LfoRegion> lfosOver (const AutoLane&, double from, double to, double beatsPerBar, double tempo);
+    /** Takes the LFO regions out of `from`..`to`: ones inside go, ones across an edge are cut
+        there (a region across both becomes two), their waveforms staying where they were.
+        Returns whether any changed. */
+    bool cutLfos (AutoLane&, double from, double to, double beatsPerBar, double tempo);
+
     // --- LFO regions (all keep them in order and apart)
     /** "sine", "triangle", "saw_up", "saw_down", "square", "random", "smooth_random"; and back
         (false if it isn't one). */
