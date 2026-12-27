@@ -58,9 +58,11 @@ public:
     void updateAutomation();
 
     // --- transport (message thread)
+    /** Nothing during a count-in: the song starts when it ends. */
     void play();
     void stop();
-    void togglePlay()                  { if (isPlaying()) stop(); else play(); }
+    /** During a count-in it cancels it, as Stop does. */
+    void togglePlay()                  { if (isPlaying() || isCountingIn()) stop(); else play(); }
     void toggleRecord();
     bool isPlaying() const noexcept    { return playing.load(); }
     bool isRecording() const noexcept  { return recording.load(); }
@@ -104,7 +106,8 @@ public:
     /** Launches the clip in a slot (row 0-based) at its quantize point; launching a playing clip
         starts it again there. An empty slot stops the track, or on an armed track records into
         it (launching it again stops the recording at the next quantize point, and the take loops
-        from there). Recording needs the take file opened on the message thread: from another
+        from there). During a count-in it waits, and starts on the downbeat with the recording
+        (so does a scene). Recording needs the take file opened on the message thread: from another
         thread, an empty slot is handed to the message thread. */
     void launchSlot (int trackId, int row);
     /** Launches every track's clip in the row; tracks with an empty slot there stop. */
@@ -454,6 +457,8 @@ private:
     SpinLock sessionPushLock;
     std::array<SessionCommand, 256> sessionPending;   // audio thread
     int sessionPendingCount = 0;
+    void takeSessionCommands();      // sessionFifo -> sessionPending (audio thread, or with graphLock held)
+    void dropWaitingLaunches (int before);   // the launches among sessionPending's first `before` (the same)
     int64 sessionClock = 0;          // audio thread: samples the transport has rolled (session time)
     bool sessionWasRolling = false;
     struct SessionCell;
@@ -497,6 +502,7 @@ private:
     // count-in: samples of click left before recording starts (set on the message thread,
     // counted down and finished by the audio thread)
     std::atomic<int64> countInLeft { 0 };
+    bool cancelCountIn();            // and what was launched during it; false if there was none
     int64 countInTotal = 0;
     double countInSamplesPerClick = 0.0;
     int64 countInClickPos = -1;      // audio thread: where in the count-in this block's click is

@@ -614,7 +614,8 @@ var Tools::session (const var& args, String& status)
             const bool wasPlaying = engine.isPlaying();
             engine.launchScene (row);
             status = "AI assistant: launched " + edit.sceneName (row);
-            return toolText ("Launched scene " + String (row + 1) + " " + q (edit.sceneName (row)) + (wasPlaying ? ": it lands on the next " + qName
+            return toolText ("Launched scene " + String (row + 1) + " " + q (edit.sceneName (row)) + (engine.isCountingIn() ? String (": it starts when the count-in ends")
+                             : wasPlaying ? ": it lands on the next " + qName
                              : ": the transport started and it plays right away") + ". Tracks with an empty slot in that row stop." + recorded);
         }
         if (what == "slot")
@@ -636,7 +637,8 @@ var Tools::session (const var& args, String& status)
             const auto lq = c->launch.quantize == LaunchQuantize::song ? edit.launchQuantize : c->launch.quantize;
             status = "AI assistant: launched " + q (c->name) + " on " + q (t->name);
             return toolText ("Launched " + q (c->name) + " (scene " + String (row + 1) + ") on " + q (t->name)
-                             + (! wasPlaying ? ": the transport started and it plays right away."
+                             + (engine.isCountingIn() ? ": it starts when the count-in ends."
+                                : ! wasPlaying ? ": the transport started and it plays right away."
                                 : lq == LaunchQuantize::none ? ": it plays right away." : ": it lands on the next " + session::quantizeName (lq) + ".")
                              + " " + session::describeFollow (c->launch, c->length, edit.beatsPerBar()) + recorded);
         }

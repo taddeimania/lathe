@@ -1872,7 +1872,7 @@ void Engine::rebuild()
 
 void Engine::setEdit (Edit* e)
 {
-    if (recording)
+    if (cancelCountIn() || recording)
         finishRecording();
 
     playing = false;
@@ -1983,11 +1983,23 @@ double Engine::getAutoStopBeats() const
 
 void Engine::play()
 {
-    if (edit == nullptr || playing)
+    // During a count-in the audio thread starts the song, on the downbeat with the recording.
+    if (edit == nullptr || playing || isCountingIn())
         return;
 
     seekTo (edit->insertMarker);
     playing = true;
+}
+
+bool Engine::cancelCountIn()
+{
+    const ScopedLock sl (graphLock);   // the audio callback holds it while it runs
+    if (countInLeft.exchange (0) <= 0)
+        return false;
+    // What was launched meanwhile was waiting for the downbeat: it mustn't start with the next Play.
+    takeSessionCommands();
+    dropWaitingLaunches (sessionPendingCount);
+    return true;
 }
 
 void Engine::stop()
@@ -1997,10 +2009,8 @@ void Engine::stop()
 
     clearAutoStop();
 
-    if (recording || isCountingIn())
+    if (const bool wasCounting = cancelCountIn(); wasCounting || recording)
     {
-        const bool wasCounting = isCountingIn();
-        countInLeft = 0;
         finishRecording();
         if (wasCounting)
             return;   // stopped during the count-in: nothing was playing
@@ -2023,11 +2033,8 @@ void Engine::stop()
 
 void Engine::toggleRecord()
 {
-    if (recording || isCountingIn())
-    {
-        countInLeft = 0;     // (pressed again during the count-in: cancel it)
+    if (cancelCountIn() || recording)   // (pressed again during the count-in: cancel it)
         finishRecording();
-    }
     else
         startRecording();
 }
@@ -2563,12 +2570,7 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
     }
 
     // Session commands (launches, stops), for advanceSession.
-    if (const int ready = sessionFifo.getNumReady(); ready > 0)
-    {
-        const int room = (int) sessionPending.size() - sessionPendingCount;
-        const auto scope = sessionFifo.read (jmin (ready, room));
-        scope.forEach ([this] (int index) { sessionPending[(size_t) sessionPendingCount++] = sessionQueue[(size_t) index]; });
-    }
+    takeSessionCommands();
 
     // Notes to hear (the piano roll), for this block.
     previewCount = 0;
@@ -3819,6 +3821,30 @@ void Engine::pushSessionCommand (const SessionCommand& c)
     scope.forEach ([this, &c] (int index) { sessionQueue[(size_t) index] = c; });
 }
 
+void Engine::takeSessionCommands()
+{
+    if (const int ready = sessionFifo.getNumReady(); ready > 0)
+    {
+        const int room = (int) sessionPending.size() - sessionPendingCount;
+        const auto scope = sessionFifo.read (jmin (ready, room));
+        scope.forEach ([this] (int index) { sessionPending[(size_t) sessionPendingCount++] = sessionQueue[(size_t) index]; });
+    }
+}
+
+void Engine::dropWaitingLaunches (int before)
+{
+    int kept = 0;
+    for (int i = 0; i < sessionPendingCount; ++i)
+    {
+        const auto c = sessionPending[(size_t) i];
+        if (i >= before || (c.type != cmdLaunchSlot && c.type != cmdLaunchScene))
+            sessionPending[(size_t) kept++] = c;
+        else if (c.take != nullptr)
+            c.take->state = SlotTake::cancelled;
+    }
+    sessionPendingCount = kept;
+}
+
 namespace
 {
     bool onMessageThread()
@@ -3842,7 +3868,7 @@ void Engine::launchSlot (int trackId, int row)
                 if ((sessionCells[(size_t) i].filled[(size_t) row / 64].load() >> (row % 64)) & 1)
                 {
                     pushSessionCommand ({ cmdLaunchSlot, trackId, row, nullptr });
-                    if (! playing.load())
+                    if (! playing.load() && ! isCountingIn())
                         MessageManager::callAsync ([this] { if (edit != nullptr && ! playing) play(); });
                     return;
                 }
@@ -3874,7 +3900,7 @@ void Engine::launchScene (int row)
     if (row < 0 || row >= Edit::kMaxScenes)
         return;
     pushSessionCommand ({ cmdLaunchScene, -1, row, nullptr });
-    if (! playing.load())
+    if (! playing.load() && ! isCountingIn())
     {
         if (onMessageThread())
             play();
@@ -4107,13 +4133,21 @@ void Engine::advanceSession (RenderGraph& g, int64 pos, int len, bool rolling)
         }
 
     // Commands: while rolling, all of them; while stopped, the ones that need no transport (a
-    // launch waits for the transport launchSlot started).
+    // launch waits for the transport launchSlot started, or for the end of the count-in). A track's
+    // stop goes after the launches before it; Stop All and Back to Arrangement call them all off.
+    if (! rolling)
+        for (int i = sessionPendingCount; --i >= 0;)
+            if (const int type = sessionPending[(size_t) i].type; type == cmdBack || type == cmdStopAll)
+            {
+                dropWaitingLaunches (i);
+                break;
+            }
     {
         int kept = 0;
         for (int i = 0; i < sessionPendingCount; ++i)
         {
             const auto& c = sessionPending[(size_t) i];
-            if (rolling || c.type == cmdBack || c.type == cmdStopAll || c.type == cmdStopTrack)
+            if (rolling || c.type == cmdBack || c.type == cmdStopAll || (c.type == cmdStopTrack && kept == 0))
                 applySessionCommand (g, c, pos, started);
             else
                 sessionPending[(size_t) kept++] = c;
@@ -4397,9 +4431,22 @@ void Engine::advanceSession (RenderGraph& g, int64 pos, int len, bool rolling)
         const auto& s = g.tracks[i].session;
         auto& cell = sessionCells[(size_t) i];
         cell.playing.store (s.playing, std::memory_order_relaxed);
-        cell.queued.store (s.queued >= 0 ? s.queued : -1, std::memory_order_relaxed);
+        int queued = s.queued >= 0 ? s.queued : -1;
+        bool queuedRecord = s.queuedRecord;
+        // Launched during a count-in: waiting for the downbeat.
+        for (int k = 0; k < sessionPendingCount; ++k)
+        {
+            const auto& c = sessionPending[(size_t) k];
+            if (c.type != cmdLaunchScene && c.trackId != g.tracks[i].track->id)
+                continue;
+            const auto& slots = g.tracks[i].slots;
+            const bool filled = c.type != cmdStopTrack && c.row >= 0 && c.row < (int) slots.size() && slots[(size_t) c.row].filled;
+            queuedRecord = ! filled && c.take != nullptr;
+            queued = filled || queuedRecord ? c.row : -1;
+        }
+        cell.queued.store (queued, std::memory_order_relaxed);
         cell.stopQueued.store (s.queued == kQueuedStop, std::memory_order_relaxed);
-        cell.recordQueued.store (s.queuedRecord, std::memory_order_relaxed);
+        cell.recordQueued.store (queuedRecord, std::memory_order_relaxed);
         cell.recording.store (s.take != nullptr && s.recStart >= 0 && s.recStopAt < 0 ? s.recRow : -1, std::memory_order_relaxed);
         cell.overriding.store (s.overriding, std::memory_order_relaxed);
         double beats = 0.0;

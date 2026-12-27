@@ -19,7 +19,7 @@ In a song with [launch clips](launch.md), recording also writes what you launch 
 
 Click the arrow next to **Click** (or right-click the record button) and choose 1, 2 or 4 bars. When it's on, the record button shows the number of bars.
 
-Pressing record from a stop then clicks that many bars and records from the downbeat. The count-in clicks with an accent on each downbeat, whether or not the metronome is on. The counter shows the beats left, and armed inputs are monitored, so you can play along. Stop (or record again) during the count-in cancels it.
+Pressing record from a stop then clicks that many bars and records from the downbeat. The count-in clicks with an accent on each downbeat, whether or not the metronome is on. The counter shows the beats left, and armed inputs are monitored, so you can play along. Launch clips you start during the count-in wait for the downbeat too. Stop, **Space** or record again during the count-in cancels it.
 
 ## Hearing yourself
 
