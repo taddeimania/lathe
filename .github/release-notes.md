@@ -3,6 +3,35 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.29.0
+
+- **Select a range of bars.** Drag across empty lane space, or across a clip below its title bar, to select bars
+  on one or more tracks, snapped to the grid. Shift-drag stretches it; Esc lets go. A clip still moves by its
+  title bar and trims by its edges.
+- **Cut, copy, paste and delete ranges.** Cmd/Ctrl+X, C, V and Delete act on everything in the range: clips
+  are cut at its edges, and automation and LFO regions go with it. A paste replaces what was there, then the
+  start marker moves to its end so the next paste lines up. Cmd/Ctrl+D duplicates the range right after itself,
+  and Cmd/Ctrl+E splits clips at its edges. Each is one undo step.
+- **Ranges inside a clip.** In the piano roll and the Drum Sequencer, drag along the ruler to select some beats,
+  then cut, copy, paste, duplicate, split or delete every note in them.
+- **Bounce a range to a sampler.** Right-click a range > **Bounce to Drum Sampler Pad** or **Bounce to Keys
+  Sampler**. Lathe renders it, one track or the mix of the ones you selected, to a WAV in the song's Audio folder,
+  exactly the range's length, and puts it on a pad (the first empty one, or the one you pick) or into the Keys
+  Sampler, on a track that has one or on a new track.
+- **The assistant** can select, cut, copy, paste, delete and bounce ranges too (`range`).
+- **Dragging on empty space** now selects a range instead of drawing a box around clips. Click, Cmd/Ctrl-click,
+  Shift-click and Cmd/Ctrl+A still select clips.
+- **Fixed: Save As left out launch clips' audio.** A file used only in the Launch view wasn't copied into the new
+  project's Audio folder. The new project went on using the old one's copy, and lost it if that was moved or
+  deleted. To put such a project right, open it and use Save As again.
+- **Fixed: launch clips' audio and sampler samples were missing in songs made from your own templates.** They now
+  play from the song the template was made from, and saving the new song copies them in. Save the template again
+  to fix one made before this version.
+- **Fixed:** the "audio file(s) not found" message when a song opens now counts launch clips too.
+- **Fixed: launching a clip during the count-in stopped the recording from starting.** It now waits, blinking, then
+  starts on the downbeat and is recorded from there. Play during a count-in no longer breaks it either, and Space
+  cancels it, like Stop.
+
 ## New in 0.28.0
 
 - **Make your own controller map.** Any MIDI controller can play Lathe now. In **Settings > Control surfaces**,
