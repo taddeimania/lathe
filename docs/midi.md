@@ -115,7 +115,7 @@ It edits the same notes as the piano roll, so you can switch back and forth and 
 | The number on a row | Its length in steps. Pick a shorter one to make that drum repeat on its own (below). |
 | Right-click a row | Hear it, mute or solo it, put it on every beat, clear it, roll it sparse, medium or busy, or set the chance of every hit |
 | The lane at the bottom | **Velocity**: drag up and down, or across, to set how hard the picked row's hits play. **Chance**: the same, for how likely each one is to play. |
-| The ruler | Click to move the start marker. Drag along it to select some steps, then cut, copy, paste or delete them ([a range inside a clip](arranging.md#a-range-inside-a-clip)). |
+| The ruler | Click to move the start marker. Drag along it to select some steps, then cut, copy, paste or delete them ([a range inside a clip](arranging.md#a-range-inside-a-clip)). With none selected, Delete does nothing. |
 | Cmd/Ctrl+scroll | Wider or narrower steps |
 
 **Chance.** A hit with a chance under 100% plays only some of the times it comes round, rolled afresh each time, so a part keeps changing a little as it loops. Those hits are paler, with a dashed edge and their chance written in. Each repeat rolls on its own, so a 50% hat in a clip that loops plays different hats each time round.

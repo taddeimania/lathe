@@ -7,6 +7,9 @@ a mix and stems. It doesn't try to do everything else.
 
 - **Fixed: undo after Save As went back to the old project's audio.** Undo and redo now keep clips and sampler
   samples on the new project's copies.
+- **Fixed: Delete in the Drum Sequencer could remove the whole clip.** With no steps selected, it now does nothing.
+- **Fixed: clicking the arrangement's ruler kept the selected range**, so a paste went there instead of to the start
+  marker. The click now lets go of the range.
 
 ## New in 0.29.0
 

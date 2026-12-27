@@ -1043,6 +1043,12 @@ bool DrumSequencer::keyPressed (const KeyPress& k)
     }
     if (rangeKey (k))
         return true;
+    if (k.getKeyCode() == KeyPress::deleteKey || k.getKeyCode() == KeyPress::backspaceKey)
+    {
+        // Not passed on: the arrangement would delete the whole clip.
+        ctx.showStatus ("No steps selected. Drag along the ruler to select some, then press Delete.");
+        return true;
+    }
     if (k.getKeyCode() == KeyPress::upKey || k.getKeyCode() == KeyPress::downKey)
     {
         if (lanes.empty())

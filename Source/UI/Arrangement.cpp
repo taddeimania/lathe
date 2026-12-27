@@ -619,6 +619,14 @@ private:
     void placeMarker (const MouseEvent& e)
     {
         auto& edit = owner.ctx.edit;
+        // Lets go of the range, as a click in a lane does, so Paste goes to the marker: on the
+        // range's first track (drawing a range over a clip doesn't select its track).
+        if (owner.hasRange())
+        {
+            if (const auto ranged = edit.rangeTracks (owner.ctx.range); ! ranged.empty())
+                owner.ctx.selectTrack (ranged.front()->id);
+            owner.clearRange();
+        }
         edit.insertMarker = jmax (0.0, owner.snap (owner.xToBeat ((float) e.x), e.mods.isAltDown()));
         owner.ctx.engine.seekTo (edit.insertMarker);
         edit.sendChangeMessage();
