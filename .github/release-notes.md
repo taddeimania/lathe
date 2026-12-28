@@ -3,6 +3,21 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.30.1
+
+Lathe holds on to what you record, whatever happens.
+
+- **Fixed: closing Lathe while it was recording crashed it and lost the take.** The take now goes into the song first,
+  then Lathe asks whether to save. The same goes for opening another song.
+- **A song you never saved survives a crash.** Lathe keeps a copy every minute and after each recording, and offers to
+  recover it the next time it starts.
+- **A crash in the middle of a take doesn't lose it.** Open the song again and choose Recover: audio and MIDI takes come
+  back where you were recording them.
+- **A full disk stops the recording and says so,** and what was recorded up to then is in the song. It used to look as
+  if it was still recording.
+- **New audio tracks only get inputs your interface has.** If an armed track can't record, Lathe says why.
+- **A track can't be deleted while it's recording.** That used to lose the take, and Undo didn't bring it back.
+
 ## New in 0.30.0
 
 - **The tempo can change over the song.** The new Tempo lane sits under the bar numbers (View > Tempo Lane). Click
