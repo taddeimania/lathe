@@ -15,6 +15,15 @@ In a song with [launch clips](launch.md), recording also writes what you launch 
 
 ![Six tracks, each with its input below its name. The Vocal track is armed: its record button is lit.](https://getlathe.app/img/docs/docs-tracks.jpg)
 
+If an armed track won't record, the status bar says why: for example, it's set to input 2 and your interface has only one. New audio tracks take the next input your interface has, and go back to a free one (or input 1) after the last.
+
+## If something goes wrong
+
+- **Closing Lathe, or opening another song, while it records** ends the take and puts it in the song first. Then Lathe asks whether to save.
+- **Lathe or the computer stops in the middle of a take:** open the song again and choose **Recover**. The takes come back where they were being recorded, up to about the last second (MIDI: the last few seconds). They're one undo step. A song you never saved is offered when Lathe starts; see [Saving](project-files.md). Recording into a launch slot isn't covered: its WAV stays in the song's `Audio/` folder.
+- **The disk fills up:** recording stops and Lathe says so. What was recorded up to then is in the song.
+- **Deleting a track that's recording** waits: stop first.
+
 ## Count-in
 
 Click the arrow next to **Click** (or right-click the record button) and choose 1, 2 or 4 bars. When it's on, the record button shows the number of bars.

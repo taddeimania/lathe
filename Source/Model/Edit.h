@@ -652,9 +652,24 @@ public:
         Saving deletes it, and so does choosing not to keep the changes; one left behind means
         Lathe closed without either, and opening the project offers to recover it. */
     static File autosaveFileFor (const File& project)   { return project.getSiblingFile (project.getFileName() + "-autosave"); }
+    /** This song's autosave. One that was never saved has it in its folder in Documents/Lathe/Unsaved
+        (File() until it has one), and starting Lathe offers to recover it. */
+    File autosaveFile() const   { return projectFile != File() ? autosaveFileFor (projectFile) : workDir != File() ? untitledAutosaveIn (workDir) : File(); }
+    static File untitledAutosaveIn (const File& folder)   { return folder.getChildFile ("Untitled.lathe-autosave"); }
+    /** The note of the takes being recorded into `project` ("Song.lathe-takes", Engine/TakeNote.h). */
+    static File takesFileFor (const File& project)   { return project.getSiblingFile (project.getFileName() + "-takes"); }
+    static File untitledTakesIn (const File& folder)   { return folder.getChildFile ("Untitled.lathe-takes"); }
+    File takesFile() const      { return projectFile != File() ? takesFileFor (projectFile) : untitledTakesIn (workDir); }
+    /** The song's changes are saved, or not wanted: its autosave goes, and an unsaved song's
+        folder if there's nothing else in it. */
+    void removeAutosave() const;
     File getExportsDir() const  { return workDir.getChildFile ("Exports"); }
     String getName() const      { return projectFile.existsAsFile() ? projectFile.getFileNameWithoutExtension() : String ("Untitled"); }
     void ensureWorkDir();
+
+    /** How many inputs the interface has, so a new track gets one that's there. The engine's own
+        count (Engine::setEdit); none, or 0: not known. */
+    std::shared_ptr<const std::atomic<int>> interfaceInputs;
 
     // --- structure
     std::shared_ptr<Track> addTrack (TrackKind kind, const String& name = {});

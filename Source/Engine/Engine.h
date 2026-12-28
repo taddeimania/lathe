@@ -69,6 +69,11 @@ public:
     /** During a count-in it cancels it, as Stop does. */
     void togglePlay()                  { if (isPlaying() || isCountingIn()) stop(); else play(); }
     void toggleRecord();
+    /** Ends whatever is being recorded, into launch slots too, and puts it in the song: before the
+        song is closed or replaced. Message thread. */
+    void finishAllRecording();
+    /** A take is being recorded onto this track (or counted in). Message thread. */
+    bool isRecordingOn (int trackId) const;
     bool isPlaying() const noexcept    { return playing.load(); }
     bool isRecording() const noexcept  { return recording.load(); }
     /** Recording, in a song with launch clips: what's launched goes onto the arrangement when
@@ -338,6 +343,14 @@ public:
     std::function<void (const String&)> onStatus;
     std::function<void()> onDeviceChanged;
     std::function<void()> onRecordingFinished;
+    /** A recording has begun and there's a note of it on disk (Edit::takesFile): the song it
+        belongs to should be on disk too. */
+    std::function<void()> onTakesNoted;
+    /** The recording had to stop, and why: the disk is full. `kept`: what was recorded up to then is
+        in the song (false: there was no room for any of it). */
+    std::function<void (const String& why, bool kept)> onRecordingProblem;
+    int64 diskRoomForTests = -1;   // samples a take can write before the disk is "full"
+    void watchTakesForTests()   { watchTakes(); }   // what the timer does, where no messages are pumped
 
     // --- AudioIODeviceCallback
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
@@ -364,6 +377,10 @@ private:
     MidiOutput* getMidiOutput (const String& name);
     void startRecording();
     void finishRecording();
+    void watchTakes();
+    void noteTakes();
+    String missingInput (const Track&) const;
+    static String cantWrite (const File&);
     /** The launch log as spans per track, for Edit::writeLaunchRecording. Message thread. */
     std::vector<Edit::LaunchSpan> launchSpans (const LaunchLog&) const;
     Array<int> latencySignature() const;
@@ -519,6 +536,7 @@ private:
     // device channel maps: device channel index -> callback array index (or -1)
     int inputMap[kMaxChannels] {}, outputMap[kMaxChannels] {};
     int numDeviceInputs = 0, numDeviceOutputs = 0;
+    std::shared_ptr<std::atomic<int>> inputCount = std::make_shared<std::atomic<int>> (0);   // the same, for Edit::interfaceInputs
     int inputLatency = 0, outputLatency = 0;
 
     int graphLatency = 0;

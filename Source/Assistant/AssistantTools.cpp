@@ -2193,6 +2193,7 @@ var Tools::editSession (const var& args, String& status)
             auto t = needTrack();
             if (t == nullptr) return {};
             if (t->isMaster()) { error = "the master can't be removed."; return {}; }
+            if (engine.isRecordingOn (t->id)) { error = quoted (t->name) + " is recording. Stop first, then remove it."; return {}; }
             for (auto& p : t->plugins)
                 p->window.reset();
             const auto name = t->name;
@@ -3476,13 +3477,13 @@ File findByName (const Array<File>& files, const String& wanted, String& error, 
 
 String Tools::settleUnsaved (const var& args, const String& doing)
 {
+    engine.finishAllRecording();   // (into launch slots; the arrangement's was refused already)
     if (! edit.dirty)
         return {};
     const auto choice = args.getProperty ("unsaved", {}).toString().trim().toLowerCase();
     if (choice == "discard")
     {
-        if (edit.projectFile != File())
-            Edit::autosaveFileFor (edit.projectFile).deleteFile();   // or it'd be offered back as if Lathe had crashed
+        edit.removeAutosave();   // or it'd be offered back as if Lathe had crashed
         return {};
     }
     if (choice == "save")

@@ -203,6 +203,7 @@ target_sources(Lathe PRIVATE
     Source/Model/MidiExport.cpp
     Source/Model/AudioToMidi.cpp
     Source/Engine/Bounce.cpp
+    Source/Engine/TakeNote.cpp
     Source/Model/ChannelEq.cpp
     Source/Cloud/CloudClient.cpp
     Source/Cloud/Packing.cpp
@@ -459,6 +460,7 @@ if(LATHE_BUILD_TESTS)
         Source/Model/MidiExport.cpp
         Source/Model/AudioToMidi.cpp
         Source/Engine/Bounce.cpp
+        Source/Engine/TakeNote.cpp
         Source/Model/ChannelEq.cpp
         Source/Cloud/CloudClient.cpp
         Source/Cloud/Packing.cpp

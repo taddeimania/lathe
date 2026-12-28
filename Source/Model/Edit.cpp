@@ -229,6 +229,17 @@ void Edit::ensureWorkDir()
     getAudioDir().createDirectory();
 }
 
+void Edit::removeAutosave() const
+{
+    if (const auto f = autosaveFile(); f != File())
+        f.deleteFile();
+    if (projectFile == File() && workDir != File())
+    {
+        getAudioDir().deleteFile();   // (a folder only goes if it's empty)
+        workDir.deleteFile();
+    }
+}
+
 Colour Edit::nextColour()
 {
     auto& p = getTrackPalette();
@@ -267,6 +278,18 @@ std::shared_ptr<Track> Edit::addTrack (TrackKind kind, const String& name)
                 if (other->isAudio() && other->input.channel >= 0)
                     used = jmax (used, other->input.channel + (other->input.stereo ? 1 : 0));
             t->input.channel = used + 1;
+
+            // Past the last one: the first that's free, or the first when all are taken (a
+            // one-input interface records every track from it).
+            if (const int inputs = interfaceInputs != nullptr ? interfaceInputs->load() : 0; inputs > 0 && t->input.channel >= inputs)
+            {
+                BigInteger taken;
+                for (auto& other : tracks)
+                    if (other->isAudio() && other->input.channel >= 0)
+                        taken.setRange (other->input.channel, other->input.stereo ? 2 : 1, true);
+                const int free = taken.findNextClearBit (0);
+                t->input.channel = free < inputs ? free : 0;
+            }
         }
 
         tracks.push_back (t);

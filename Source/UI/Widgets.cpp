@@ -1174,6 +1174,12 @@ void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> t
         else if (r == 4)
         {
             const auto name = track->name;
+            // Its take would have nowhere to go; Undo waits for the recording to stop too.
+            if (context->engine.isRecordingOn (track->id))
+            {
+                context->showStatus (name + " is recording. Stop first, then delete it.");
+                return;
+            }
             edit.removeTrack (track->id);
             context->showStatus ("Deleted " + name + ". Undo (Cmd/Ctrl+Z) brings it back.");
         }

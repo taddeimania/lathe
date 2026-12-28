@@ -38,6 +38,7 @@ Source/
   UI/TempoLane.*        the Tempo lane under the bar numbers
   UI/ClipTempoPitch.*   the clip menu's Tempo and Pitch panel, Follow Song Tempo, Match Song Key, the clip's title-bar badge
   Engine/Engine.*       audio callback, render snapshot, PDC, recording, metronome, export, launch clips
+  Engine/TakeNote.*     the note of running takes that brings them back after a crash (Song.lathe-takes)
   Engine/Bounce.*       Bounce Group to Audio Track: a group's bus (or its tracks summed) rendered onto a new audio track; Bounce a range
                         to a sampler (planRange, renderRange, loadOntoSampler) onto a Drum Sampler pad or the Keys Sampler
   Engine/Mp3Writer.*    MP3 export through LAME (fetched by CMake, cmake/lame/config.h)

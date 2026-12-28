@@ -3,6 +3,7 @@
 #include "RenderPool.h"
 #include "Stretch.h"
 #include "LiveStretch.h"
+#include "TakeNote.h"
 #include "../Host/RemotePlugin.h"
 #include "../Devices/Device.h"
 #include <bitset>
@@ -392,16 +393,84 @@ namespace
 //==============================================================================
 // Recording
 //==============================================================================
+namespace
+{
+    /** What the disk thread tells the message thread about a take's file. */
+    struct DiskState
+    {
+        std::atomic<bool> failed { false };   // a write didn't work: the disk is full, or gone
+        std::atomic<int64> written { 0 };     // samples
+        int64 room = -1;                      // tests: the disk is full after this many (-1: it isn't)
+    };
+
+    /** The take's WAV writer, noting whether what it's given gets written: JUCE's ThreadedWriter
+        drops that answer, so a full disk would go unnoticed until the take was opened. */
+    struct TakeWriter : public AudioFormatWriter
+    {
+        TakeWriter (std::unique_ptr<AudioFormatWriter> w, std::shared_ptr<DiskState> s)
+            : AudioFormatWriter (nullptr, w->getFormatName(), w->getSampleRate(), (unsigned int) w->getNumChannels(), (unsigned int) w->getBitsPerSample()),
+              writer (std::move (w)), state (std::move (s)) {}
+
+        bool write (const int** data, int numSamples) override
+        {
+            if (state->failed || (state->room >= 0 && state->written + numSamples > state->room) || ! writer->write (data, numSamples))
+            {
+                state->failed = true;
+                return false;
+            }
+            state->written += numSamples;
+            return true;
+        }
+
+        bool flush() override   { return writer->flush(); }
+
+        std::unique_ptr<AudioFormatWriter> writer;
+        std::shared_ptr<DiskState> state;
+    };
+}
+
 struct RecordTake
 {
     std::shared_ptr<Track> track;
     File file;
+    std::shared_ptr<DiskState> disk = std::make_shared<DiskState>();
     std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer;
     int channel = 0;
     bool stereo = false;
     int offset = 0;              // samples to skip at the start (latency)
-    int64 startSample = -1, numSamples = 0;
+    std::atomic<int64> startSample { -1 };   // the message thread notes it while the take runs
+    int64 numSamples = 0;
     bool overflow = false;
+
+    /** Opens the file; false if it can't be made. The header is brought up to date every second,
+        so if Lathe or the computer stops in the middle, the file is good up to then. */
+    bool open (const File& f, double sampleRate, TimeSliceThread& diskThread)
+    {
+        file = f;
+        std::unique_ptr<OutputStream> stream (file.createOutputStream());
+        if (stream == nullptr)
+            return false;
+        WavAudioFormat wav;
+        auto w = wav.createWriterFor (stream, AudioFormatWriterOptions()
+                                                  .withSampleRate (sampleRate)
+                                                  .withNumChannels (stereo ? 2 : 1)
+                                                  .withBitsPerSample (24));
+        if (w == nullptr)
+            return false;
+        writer = std::make_unique<AudioFormatWriter::ThreadedWriter> (new TakeWriter (std::move (w), disk), diskThread, (int) sampleRate * 4);
+        writer->setFlushInterval ((int) sampleRate);
+        return true;
+    }
+
+    /** Closes the file, and makes numSamples what's really in it. */
+    void close()
+    {
+        writer.reset();   // flushes to disk
+        if (disk->failed)
+            numSamples = jmin (numSamples, takes::samplesOnDisk (file));
+        else
+            numSamples = jmin (numSamples, disk->written.load());
+    }
 };
 
 struct MidiTake
@@ -409,7 +478,9 @@ struct MidiTake
     struct Event { int64 sample; uint8 data[3]; uint8 size; double beat = 0.0; /* a slot recording's: from its start */ };
     std::shared_ptr<Track> track;
     std::vector<Event> events;   // reserved up front: the audio thread never reallocates it
-    int64 startSample = -1, endSample = 0;
+    std::atomic<size_t> published { 0 };     // how many of them the message thread can read while it runs
+    std::atomic<int64> startSample { -1 };
+    int64 endSample = 0;
     int64 offset = 0;            // latency to take off: played notes only (generated ones are on time)
     String generatedBy;          // the plug-in whose notes this is, when recorded on its own track
 };
@@ -478,6 +549,8 @@ struct RecordSession
     std::unique_ptr<LaunchLog> launches;   // when the song has launch clips
     int audioOffset = 0;   // samples to skip: input + output + plug-in latency
     int midiOffset = 0;
+    File noteFile;         // the note of these takes on disk (Engine::noteTakes), once there is one
+    uint32 notedAt = 0;
 };
 
 //==============================================================================
@@ -538,7 +611,13 @@ Engine::Engine (PluginHost& h, AudioPool& p, PropertiesFile& settings)
 Engine::~Engine()
 {
     stopTimer();
-    if (recording)
+    // Whoever listened may be gone already: telling a half-closed window crashed Lathe as it quit.
+    onStatus = nullptr;
+    onDeviceChanged = nullptr;
+    onRecordingFinished = nullptr;
+    onTakesNoted = nullptr;
+    onRecordingProblem = nullptr;
+    if (cancelCountIn() || recording)
         finishRecording();
 
     deviceManager.removeAudioCallback (this);
@@ -727,6 +806,7 @@ void Engine::audioDeviceAboutToStart (AudioIODevice* device)
     };
 
     numDeviceInputs = jmin (kMaxChannels, device->getInputChannelNames().size());
+    inputCount->store (numDeviceInputs);
     numDeviceOutputs = jmin (kMaxChannels, device->getOutputChannelNames().size());
     mapChannels (device->getActiveInputChannels(), numDeviceInputs, inputMap);
     mapChannels (device->getActiveOutputChannels(), numDeviceOutputs, outputMap);
@@ -781,6 +861,7 @@ void Engine::timerCallback()
     // A slot recording that's finished goes into the song now, so its loop is heard straight away.
     finishSlotRecordings();
     keepLiveSparesReady (-1, -1, 5);
+    watchTakes();
     if (++timerTicks < 10)
         return;
     timerTicks = 0;
@@ -2099,6 +2180,8 @@ void Engine::setEdit (Edit* e)
         positionSamples = 0;
         positionMap = editMap();
     }
+    if (edit != nullptr)
+        edit->interfaceInputs = inputCount;
     rebuild();
 }
 
@@ -2278,6 +2361,7 @@ void Engine::startRecording()
     auto session = std::make_unique<RecordSession>();
     session->audioOffset = getRecordOffsetSamples();
     session->midiOffset = outputLatency + graphLatency;
+    StringArray skipped;   // why armed tracks won't record
 
     for (auto& t : edit->tracks)
     {
@@ -2300,7 +2384,7 @@ void Engine::startRecording()
                         src = &rt;
                 if (src == nullptr)
                 {
-                    status (t->name + " takes its input from a track that isn't there anymore, so it won't record.");
+                    skipped.add (t->name + " takes its input from a track that isn't there anymore, so it won't record.");
                     continue;
                 }
                 take->stereo = true;
@@ -2310,7 +2394,7 @@ void Engine::startRecording()
             {
                 if (t->input.channel < 0 || t->input.channel >= numDeviceInputs)
                 {
-                    status (t->name + " has no input selected, so it won't record.");
+                    skipped.add (missingInput (*t) + ", so it won't record. Pick another input on the track.");
                     continue;
                 }
                 take->channel = t->input.channel;
@@ -2318,27 +2402,18 @@ void Engine::startRecording()
                 take->offset = session->audioOffset;
             }
 
+            take->disk->room = diskRoomForTests;
             int takeNumber = 1;
             for (auto& c : t->clips)
                 if (c.kind == ClipKind::audio)
                     ++takeNumber;
 
-            take->file = edit->getAudioDir().getNonexistentChildFile (File::createLegalFileName (t->name) + " " + String (takeNumber), ".wav", false);
-
-            std::unique_ptr<OutputStream> stream (take->file.createOutputStream());
-            WavAudioFormat wav;
-            auto writer = stream != nullptr ? wav.createWriterFor (stream, AudioFormatWriterOptions()
-                                                                              .withSampleRate (sr)
-                                                                              .withNumChannels (take->stereo ? 2 : 1)
-                                                                              .withBitsPerSample (24))
-                                            : nullptr;
-            if (writer == nullptr)
+            if (! take->open (edit->getAudioDir().getNonexistentChildFile (File::createLegalFileName (t->name) + " " + String (takeNumber), ".wav", false),
+                              sr, diskThread))
             {
-                status ("Couldn't create " + take->file.getFullPathName());
+                skipped.addIfNotAlreadyThere (cantWrite (take->file) + " So nothing can be recorded there.");
                 continue;
             }
-
-            take->writer = std::make_unique<AudioFormatWriter::ThreadedWriter> (writer.release(), diskThread, (int) sr * 4);
             session->audio.push_back (std::move (take));
         }
         else if (t->isMidi())
@@ -2373,12 +2448,17 @@ void Engine::startRecording()
         // record what's launched on them (or their input, if nothing is), the rest play along.
     }
 
+    if (! skipped.isEmpty())
+        status (skipped.joinIntoString (" "));
     if (session->audio.empty() && session->midi.empty() && session->launches == nullptr)
     {
-        status ("Arm a track to record (the round button on the track).");
+        if (skipped.isEmpty())
+            status ("Arm a track to record (the round button on the track).");
         return;
     }
-    if (session->audio.empty() && session->midi.empty())
+    if (skipped.isEmpty())
+        status ({});   // what the last try said, if it didn't record
+    if (session->audio.empty() && session->midi.empty() && skipped.isEmpty())
         status ("Recording what you launch: the launch clips you play go onto the arrangement.");
 
     {
@@ -2485,7 +2565,7 @@ void Engine::finishRecording()
 
     for (auto& take : session->audio)
     {
-        take->writer.reset();   // flushes to disk
+        take->close();
         if (launchedOn.count (take->track->id) > 0)
         {
             take->file.deleteFile();
@@ -2541,48 +2621,13 @@ void Engine::finishRecording()
         c.start = map.beatAt ((double) clipStart);
         c.length = length;
 
-        // Pair note-ons with note-offs.
-        struct Open { double start = -1.0; float velocity = 0.0f; };
-        Open open[16][128];
-
         auto toBeat = [&] (int64 s) { return jlimit (0.0, length, map.beatsBetween (clipStart, s - take->offset)); };
 
+        std::vector<takes::Event> events;
+        events.reserve (take->events.size());
         for (auto& e : take->events)
-        {
-            const uint8 status = e.data[0];
-            const int ch = status & 0x0f;
-            const int type = status & 0xf0;
-            const double beat = toBeat (e.sample);
-
-            if (type == 0x90 && e.data[2] > 0)
-            {
-                open[ch][e.data[1]] = { beat, e.data[2] / 127.0f };
-            }
-            else if (type == 0x80 || (type == 0x90 && e.data[2] == 0))
-            {
-                auto& o = open[ch][e.data[1]];
-                if (o.start >= 0.0)
-                {
-                    c.notes.push_back ({ (int) e.data[1], o.start, jmax (0.01, beat - o.start), o.velocity });
-                    o.start = -1.0;
-                }
-            }
-            else if (type >= 0xa0 && type <= 0xe0)
-            {
-                MidiEvent me;
-                me.beat = beat;
-                me.size = e.size;
-                std::memcpy (me.data, e.data, 3);
-                c.events.push_back (me);
-            }
-        }
-
-        for (int ch = 0; ch < 16; ++ch)
-            for (int p = 0; p < 128; ++p)
-                if (open[ch][p].start >= 0.0)
-                    c.notes.push_back ({ p, open[ch][p].start, jmax (0.01, length - open[ch][p].start), open[ch][p].velocity });
-
-        std::sort (c.notes.begin(), c.notes.end(), [] (auto& a, auto& b) { return a.start < b.start; });
+            events.push_back ({ toBeat (e.sample), { e.data[0], e.data[1], e.data[2] }, e.size });
+        takes::fillMidiClip (c, events);
 
         edit->clearRange (*take->track, c.start, c.end());
         take->track->clips.push_back (c);
@@ -2649,6 +2694,136 @@ void Engine::finishRecording()
 
     if (onRecordingFinished)
         onRecordingFinished();
+    session->noteFile.deleteFile();   // last: the takes are in the song, and it's been autosaved
+}
+
+String Engine::missingInput (const Track& t) const
+{
+    if (t.input.channel < 0)
+        return t.name + " has no input selected";
+    return t.name + " is set to input " + String (t.input.channel + 1) + ", and your interface has "
+           + (numDeviceInputs <= 0 ? String ("no inputs") : numDeviceInputs == 1 ? String ("only 1") : "only " + String (numDeviceInputs));
+}
+
+String Engine::cantWrite (const File& f)
+{
+    const auto space = f.getParentDirectory().getBytesFreeOnVolume();
+    return space >= 0 && space < 2 * 1024 * 1024 && f.getParentDirectory().exists()
+               ? String ("The disk is full.")
+               : "Lathe can't write to " + f.getParentDirectory().getFullPathName() + ".";
+}
+
+bool Engine::isRecordingOn (int trackId) const
+{
+    if (recordSession != nullptr)
+    {
+        for (auto& t : recordSession->audio) if (t->track->id == trackId) return true;
+        for (auto& t : recordSession->midi)  if (t->track->id == trackId) return true;
+    }
+    for (auto& t : slotTakes)
+        if (t->track != nullptr && t->track->id == trackId && t->state.load() == SlotTake::recording)
+            return true;
+    return false;
+}
+
+void Engine::finishAllRecording()
+{
+    if (isPlaying() && (isRecording() || ! slotTakes.empty()))
+        stop();
+    else if (isRecording() || isCountingIn())
+        stop();
+
+    // Recordings into slots end with the audio thread's next block.
+    if (auto* d = deviceManager.getCurrentAudioDevice(); d != nullptr && d->isPlaying())
+    {
+        const auto running = [this]
+        {
+            for (auto& t : slotTakes)
+                if (const int s = t->state.load(); s != SlotTake::done && s != SlotTake::cancelled)
+                    return true;
+            return false;
+        };
+        for (int i = 0; i < 100 && running(); ++i)
+            Thread::sleep (5);
+    }
+    finishSlotRecordings();
+}
+
+/** While takes run: notices a disk that stopped taking them, and keeps the note of them that
+    brings them back after a crash. */
+void Engine::watchTakes()
+{
+    if (edit == nullptr)
+        return;
+
+    for (auto& t : slotTakes)
+        if (t->audio && t->rec.disk->failed && ! t->rec.overflow && t->state.load() == SlotTake::recording)
+        {
+            t->rec.overflow = true;   // said once
+            const auto why = cantWrite (t->rec.file);
+            const bool kept = t->rec.disk->written > t->offset;
+            stop();
+            if (onRecordingProblem)
+                onRecordingProblem (why, kept);
+            return;
+        }
+
+    if (recordSession == nullptr || ! recording)
+        return;
+
+    for (auto& t : recordSession->audio)
+        if (t->disk->failed)
+        {
+            const auto why = cantWrite (t->file);
+            const auto file = t->file;
+            stop();
+            if (onRecordingProblem)
+                onRecordingProblem (why, file.existsAsFile());   // (one with nothing in it is gone)
+            return;
+        }
+
+    noteTakes();
+}
+
+void Engine::noteTakes()
+{
+    auto& session = *recordSession;
+    const auto now = Time::getMillisecondCounter();
+    // An audio take is in its file; the note only says where it goes. A MIDI take is nowhere else.
+    if (session.noteFile != File() && (session.midi.empty() || now - session.notedAt < 5000))
+        return;
+
+    takes::Note note;
+    for (auto& t : session.audio)
+        if (const auto start = t->startSample.load(); start >= 0)
+            note.audio.push_back ({ t->track->uid, t->track->name, t->file, positionMap.beatAt ((double) start), t->offset });
+    for (auto& t : session.midi)
+    {
+        const auto start = t->startSample.load();
+        if (start < 0)
+            continue;
+        takes::Note::Midi m { t->track->uid, t->track->name, positionMap.beatAt ((double) start), 0.0, {} };
+        m.length = positionMap.beatsBetween (start, positionSamples.load());
+        const auto n = t->published.load (std::memory_order_acquire);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const auto& e = t->events.data()[i];
+            m.events.push_back ({ positionMap.beatsBetween (start, e.sample - t->offset), { e.data[0], e.data[1], e.data[2] }, e.size });
+        }
+        note.midi.push_back (std::move (m));
+    }
+    if (note.isEmpty())
+        return;   // nothing has started yet
+
+    const bool first = session.noteFile == File();
+    session.notedAt = now;
+    const auto file = edit->takesFile();
+    if (! first && session.noteFile != file)
+        session.noteFile.deleteFile();   // saved under another name meanwhile
+    session.noteFile = file;
+    file.replaceWithText (JSON::toString (note.toVar(), true));
+    if (first && onTakesNoted)
+        onTakesNoted();
 }
 
 std::vector<Edit::LaunchSpan> Engine::launchSpans (const LaunchLog& log) const
@@ -3753,7 +3928,10 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
                 data[0] = (uint8) ((data[0] & 0xf0) | (ch - 1));
             rt.midi.addEvent (data, size, s);
             if (inputTake != nullptr && inputTake->events.size() < inputTake->events.capacity())
+            {
                 inputTake->events.push_back ({ pos + s, { data[0], data[1], data[2] }, (uint8) size });
+                inputTake->published.store (inputTake->events.size(), std::memory_order_release);
+            }
             // A slot recording keeps the session clock's time (the clip is cut from it).
             if (slotMidi != nullptr && s >= rt.recFrom && s < rt.recTo && slotMidi->events.size() < slotMidi->events.capacity())
             {
@@ -3815,6 +3993,7 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
                     MidiTake::Event e { pos + meta.samplePosition, { 0, 0, 0 }, (uint8) meta.numBytes };
                     std::memcpy (e.data, meta.data, (size_t) meta.numBytes);
                     take->events.push_back (e);
+                    take->published.store (take->events.size(), std::memory_order_release);
                 }
     };
     if (rt.midiTapAfter < 0)
@@ -5416,7 +5595,7 @@ std::unique_ptr<SlotTake> Engine::makeSlotTake (Track& t, int row)
         {
             if (t.input.channel < 0 || t.input.channel >= numDeviceInputs)
             {
-                status (t.name + " has no input selected, so it can't record into the slot.");
+                status (missingInput (t) + ", so it can't record into the slot. Pick another input on the track.");
                 return {};
             }
             rec.channel = t.input.channel;
@@ -5424,20 +5603,12 @@ std::unique_ptr<SlotTake> Engine::makeSlotTake (Track& t, int row)
             take->offset = getRecordOffsetSamples();
         }
         rec.offset = (int) take->offset;
-        rec.file = edit->getAudioDir().getNonexistentChildFile (File::createLegalFileName (t.name) + " " + edit->sceneName (row), ".wav", false);
-        std::unique_ptr<OutputStream> stream (rec.file.createOutputStream());
-        WavAudioFormat wav;
-        auto writer = stream != nullptr ? wav.createWriterFor (stream, AudioFormatWriterOptions()
-                                                                          .withSampleRate (sr)
-                                                                          .withNumChannels (rec.stereo ? 2 : 1)
-                                                                          .withBitsPerSample (24))
-                                        : nullptr;
-        if (writer == nullptr)
+        if (! rec.open (edit->getAudioDir().getNonexistentChildFile (File::createLegalFileName (t.name) + " " + edit->sceneName (row), ".wav", false),
+                        sr, diskThread))
         {
-            status ("Couldn't create " + rec.file.getFullPathName());
+            status (cantWrite (rec.file) + " So nothing can be recorded there.");
             return {};
         }
-        rec.writer = std::make_unique<AudioFormatWriter::ThreadedWriter> (writer.release(), diskThread, (int) sr * 4);
     }
     else
     {
@@ -5468,7 +5639,7 @@ int Engine::finishSlotRecordings()
             continue;
         }
         if (take.audio && take.rec.writer != nullptr)
-            take.rec.writer.reset();   // flushes to disk
+            take.rec.close();
 
         bool used = false;
         if (state == SlotTake::done && edit != nullptr && take.track != nullptr && edit->findTrack (take.track->id) == take.track)
@@ -5477,7 +5648,9 @@ int Engine::finishSlotRecordings()
             // Audio plays at its own speed, so its length counts at the song's single tempo; notes
             // are where they were played on the beat.
             const double spb = take.audio ? edit->slotSamplesPerBeat ({}, positionMap.getSampleRate()) : positionMap.startSamplesPerBeat();
-            const int64 length = take.stopClock - take.startClock;
+            int64 length = take.stopClock - take.startClock;
+            if (take.audio && take.rec.disk->failed)
+                length = jmin (length, take.rec.numSamples - take.offset);   // the disk filled up: what there is
             if (row >= 0 && length > 0 && edit->slotClip (*take.track, row) == nullptr)
             {
                 Clip c;

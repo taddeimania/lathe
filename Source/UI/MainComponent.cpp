@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "../Engine/TakeNote.h"
 #include "../Engine/Stretch.h"
 #include "AutomationLane.h"
 #include "../Assistant/AssistantService.h"
@@ -344,7 +345,27 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
         }
     }
     engine.onDeviceChanged = [this] { if (surfaces != nullptr) surfaces->refresh(); refreshAll(); };
-    engine.onRecordingFinished = [this] { refreshAll(); milestones::reach (settings, "recorded"); gettingstarted::tick (settings, "recorded"); };
+    engine.onRecordingFinished = [this]
+    {
+        writeAutosave();   // a take is what you'd least like to lose
+        refreshAll();
+        milestones::reach (settings, "recorded");
+        gettingstarted::tick (settings, "recorded");
+    };
+    engine.onTakesNoted = [this]
+    {
+        // The song the takes belong to, if it isn't on disk as it is now.
+        if (edit.dirty || edit.projectFile == File())
+            autosaveNow();
+    };
+    engine.onRecordingProblem = [this] (const String& why, bool kept)
+    {
+        setStatus ("Recording stopped: " + why);
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Recording stopped",
+                                          why + (kept ? "\n\nWhat was recorded up to then is in the song. Make some room before you go on, "
+                                                        "and save the song."
+                                                      : "\n\nNothing could be recorded. Make some room, then try again."));
+    };
 
     host.onFavouritesChanged = [this]
     {
@@ -558,6 +579,10 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
 
 MainComponent::~MainComponent()
 {
+    engine.finishAllRecording();   // while there's still a window to tell (closing asked already; this is for any other way out)
+    engine.onRecordingFinished = nullptr;
+    engine.onTakesNoted = nullptr;
+    engine.onRecordingProblem = nullptr;
     opener.reset();   // plug-ins it loaded go before the host that made them
     UndoHistoryWindow::closeIfOpen();
     PlayAlongWindow::closeIfOpen();
@@ -641,6 +666,82 @@ void MainComponent::startup (const String& commandLine)
         return;
     }
 
+    recoverUnsavedSong ([this] { openLastOrNew(); });
+}
+
+void MainComponent::recoverUnsavedSong (std::function<void()> otherwise)
+{
+    // There's only ever one Lathe, and saving or dropping a song takes its autosave away, so one
+    // that's here was left by a crash. The newest, if there are more.
+    File newest;
+    if (! forScreenshots)
+        for (auto& folder : getUnsavedDir().findChildFiles (File::findDirectories, false))
+            if (const auto f = Edit::untitledAutosaveIn (folder); f.existsAsFile()
+                && (newest == File() || f.getLastModificationTime() > newest.getLastModificationTime()))
+                newest = f;
+    if (newest == File())
+    {
+        otherwise();
+        return;
+    }
+
+    const auto folder = newest.getParentDirectory();
+    const auto note = Edit::untitledTakesIn (folder);
+    const bool recording = note.existsAsFile();
+    auto options = MessageBoxOptions()
+                       .withIconType (MessageBoxIconType::QuestionIcon)
+                       .withTitle ("Recover your unsaved song?")
+                       .withMessage (String ("Lathe closed unexpectedly ") + (recording ? "while you were recording into" : "with")
+                                     + " a song you hadn't saved yet. Lathe kept a copy from "
+                                     + newest.getLastModificationTime().toString (true, true, false)
+                                     + ".\n\nIf you discard it, its recordings stay in " + folder.getFileName() + " in Documents/Lathe/Unsaved.")
+                       .withButton ("Recover")
+                       .withButton ("Discard")
+                       .withButton ("Ask Me Later");
+    AlertWindow::showAsync (options, [this, newest, note, folder, otherwise] (int button)
+    {
+        // JUCE numbers buttons 1, 2, ... and the last one 0 (so Escape picks it).
+        if (button == 1)
+        {
+            loadProjectFile (newest, newest, [this, folder, note]
+            {
+                if (edit.projectFile != File() || edit.workDir != folder)
+                    return;   // it didn't open
+                edit.dirty = true;
+                setStatus ("Recovered your unsaved song. Save it to give it a name.");
+                recoverTakes (note);
+                updateTitle();
+            });
+            return;
+        }
+        if (button == 2)
+        {
+            newest.deleteFile();
+            note.deleteFile();
+        }
+        otherwise();
+    });
+}
+
+void MainComponent::recoverTakes (const File& noteFile)
+{
+    if (! noteFile.existsAsFile())
+        return;
+    const auto names = takes::recover (edit, takes::Note::fromVar (JSON::parse (noteFile)));
+    if (! names.isEmpty())
+    {
+        engine.rebuild();
+        edit.needsRebuild = false;
+        edit.dirty = true;
+        refreshAll();
+        setStatus ("Recovered the recording on " + names.joinIntoString (", ") + ". Save the song to keep it.");
+        autosaveNow();   // before the note goes, so it's never in neither
+    }
+    noteFile.deleteFile();
+}
+
+void MainComponent::openLastOrNew()
+{
     const auto last = File (settings.getValue ("lastProject"));
 
     // A new install: open a finished-sounding song, made with Lathe's own instruments, so the
@@ -856,25 +957,36 @@ void MainComponent::openProject (const File& file)
     }
 
     const auto autosave = autosaveFileFor (file);
-    if (autosave.existsAsFile() && autosave.getLastModificationTime() > file.getLastModificationTime())
+    const bool changes = autosave.existsAsFile() && autosave.getLastModificationTime() > file.getLastModificationTime();
+    const auto note = Edit::takesFileFor (file);
+    if (changes || note.existsAsFile())
     {
+        const bool recording = note.existsAsFile();
         auto options = MessageBoxOptions()
                            .withIconType (MessageBoxIconType::QuestionIcon)
-                           .withTitle ("Recover unsaved changes?")
-                           .withMessage ("Lathe found autosaved changes to \"" + file.getFileNameWithoutExtension()
+                           .withTitle (recording ? "Recover your recording?" : "Recover unsaved changes?")
+                           .withMessage (recording ? "Lathe closed unexpectedly while you were recording into \"" + file.getFileNameWithoutExtension()
+                                         + "\". It can put back what was recorded" + (changes ? ", and the changes you hadn't saved." : ".")
+                                         : "Lathe found autosaved changes to \"" + file.getFileNameWithoutExtension()
                                          + "\" that are newer than the saved project (it may have closed unexpectedly).")
                            .withButton ("Recover")
                            .withButton ("Open saved version");
-        AlertWindow::showAsync (options, [this, file, autosave] (int button)
+        AlertWindow::showAsync (options, [this, file, autosave, note, changes] (int button)
         {
-            loadProjectFile (file, button == 1 ? autosave : file, [this, file, autosave, button]
+            loadProjectFile (file, button == 1 && changes ? autosave : file, [this, file, autosave, note, changes, button]
             {
                 if (edit.projectFile != file)
                     return;   // it didn't open
                 if (button == 1)
-                    edit.dirty = true;
+                {
+                    edit.dirty = edit.dirty || changes;
+                    recoverTakes (note);
+                }
                 else
+                {
                     autosave.deleteFile();
+                    note.deleteFile();
+                }
                 updateTitle();
             });
         });
@@ -953,7 +1065,9 @@ void MainComponent::finishLoading (const File& file, const var& data, const Edit
 {
     edit.reset();
     suggestedName = {};
-    edit.projectFile = file;
+    // The autosave of a song that was never saved: it still has no name, and stays in its folder.
+    const bool untitled = file == Edit::untitledAutosaveIn (file.getParentDirectory());
+    edit.projectFile = untitled ? File() : file;
     edit.workDir = file.getParentDirectory();
 
     const auto result = edit.loadFrom (data, edit.workDir, makePlugin);
@@ -978,9 +1092,12 @@ void MainComponent::finishLoading (const File& file, const var& data, const Edit
         compare->projectChanged();   // Before and Now were the old song's
     refreshAll();
 
-    settings.setValue ("lastProject", file.getFullPathName());
-    recentFiles.addFile (file);
-    settings.setValue ("recentProjects", recentFiles.toString());
+    if (! untitled)
+    {
+        settings.setValue ("lastProject", file.getFullPathName());
+        recentFiles.addFile (file);
+        settings.setValue ("recentProjects", recentFiles.toString());
+    }
     menuItemsChanged();   // the Mac's menu bar rebuilds only when told
     if (cloud != nullptr)
         cloud->projectChanged();
@@ -1179,10 +1296,18 @@ void MainComponent::saveTo (const File& chosen, std::function<void (bool)> done,
         }
         self->edit.relinkAudioFiles (moved);
 
+        const auto before = self->edit.autosaveFile();   // under its old name, or none
         self->edit.projectFile = newFile;
         self->edit.workDir = folder;
         self->engine.rebuild();
-        self->save (done);
+        self->save ([before, done] (bool ok)
+        {
+            // What it held is in the new file: left behind, it would be offered as if Lathe had crashed.
+            if (ok && before != File())
+                before.deleteFile();
+            if (done)
+                done (ok);
+        });
         if (failures > 0)
             self->setStatus (String (failures) + " audio file(s) couldn't be copied into the project folder.");
     };
@@ -1243,6 +1368,9 @@ void MainComponent::connectAssistantToProjects()
         if (autosave.existsAsFile() && autosave.getLastModificationTime() > file.getLastModificationTime())
             return "Lathe has autosaved changes to it that are newer than the saved project (it may have closed unexpectedly). "
                    "Open it with File > Open, which asks whether to recover them.";
+        if (Edit::takesFileFor (file).existsAsFile())
+            return "Lathe closed unexpectedly while someone was recording into it. "
+                   "Open it with File > Open, which asks whether to recover the recording.";
         if (! JSON::parse (file).isObject())
             return file.getFileName() + " isn't a readable Lathe project.";
         loadProjectFile (file, file);
@@ -1285,6 +1413,8 @@ void MainComponent::saveAsTemplate()
 
 void MainComponent::confirmDiscard (std::function<void()> proceed)
 {
+    // A take that's running goes into the song first, so the question is about it too.
+    engine.finishAllRecording();
     if (! edit.dirty)
     {
         proceed();
@@ -1304,8 +1434,7 @@ void MainComponent::confirmDiscard (std::function<void()> proceed)
         {
             // Not keeping them: the autosave goes too, or opening the song next time would offer
             // to "recover" changes you chose to throw away, as if Lathe had crashed.
-            if (edit.projectFile != File())
-                autosaveFileFor (edit.projectFile).deleteFile();
+            edit.removeAutosave();
             proceed();
         }
     }));
@@ -1313,9 +1442,19 @@ void MainComponent::confirmDiscard (std::function<void()> proceed)
 
 void MainComponent::writeAutosave()
 {
-    if (! edit.dirty || ! edit.projectFile.existsAsFile() || engine.isRecording())
+    if (edit.dirty && ! engine.isRecording())
+        autosaveNow();
+}
+
+void MainComponent::autosaveNow()
+{
+    if (forScreenshots || opener != nullptr)
         return;
-    autosaveFileFor (edit.projectFile).replaceWithText (JSON::toString (edit.toVar (false)));
+    if (edit.projectFile == File())
+        edit.ensureWorkDir();   // never saved: in its folder in Documents/Lathe/Unsaved
+    else if (! edit.projectFile.existsAsFile())
+        return;
+    edit.autosaveFile().replaceWithText (JSON::toString (edit.toVar (false)));
 }
 
 void MainComponent::reloadMissingPlugins()

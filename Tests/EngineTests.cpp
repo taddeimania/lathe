@@ -2,6 +2,7 @@
 // Build with -DLATHE_BUILD_TESTS=ON and run LatheTests.
 
 #include "Engine/Engine.h"
+#include "Engine/TakeNote.h"
 #include "Devices/Device.h"
 #include "Devices/Instruments.h"
 #include "Devices/Tuner.h"
@@ -9098,6 +9099,221 @@ int writeReference (PluginHost& host, AudioPool& pool, PropertiesFile& props, co
     return 0;
 }
 
+//==============================================================================
+/** Takes that mustn't get lost: closing or crashing in the middle of one, a full disk, inputs that
+    aren't there. */
+static void testKeepingTakes (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "Keeping takes" << std::endl;
+    const auto dir = File::getSpecialLocation (File::tempDirectory).getChildFile ("lathe-takes-" + String (Random::getSystemRandom().nextInt64()));
+    AudioBuffer<float> input (2, 256 * 400);
+    for (int i = 0; i < input.getNumSamples(); ++i)
+        input.setSample (0, i, 0.25f), input.setSample (1, i, 0.25f);
+
+    struct Rig
+    {
+        Rig (PluginHost& h, AudioPool& p, PropertiesFile& s, Edit& e, const File& folder, int inputs = 2) : eng (h, p, s), dev (inputs, 2, 100, 200, 256)
+        {
+            e.sampleRate = 48000.0;
+            e.workDir = folder;
+            eng.onStatus = [this] (const String& m) { said.add (m); };
+            eng.setEdit (&e);
+            eng.audioDeviceAboutToStart (&dev);
+            eng.rebuild();
+        }
+        ~Rig()   { eng.audioDeviceStopped(); eng.setEdit (nullptr); }
+        Engine eng;
+        FakeDevice dev;
+        StringArray said;
+    };
+
+    // The disk fills up in the middle.
+    {
+        Edit e;
+        Rig rig (host, pool, props, e, dir.getChildFile ("Full"));
+        auto t = e.addTrack (TrackKind::audio, "Vox");
+        t->arm = true;
+        rig.eng.rebuild();
+        rig.eng.diskRoomForTests = 256 * 100;
+        String why;
+        bool kept = false;
+        rig.eng.onRecordingProblem = [&] (const String& w, bool k) { why = w; kept = k; };
+        rig.eng.toggleRecord();
+        for (int i = 0; i < 400 && rig.eng.isRecording(); ++i)
+        {
+            runCallbacks (rig.eng, 1, &input);
+            Thread::sleep (1);   // the disk thread's turn
+            rig.eng.watchTakesForTests();
+        }
+        check (! rig.eng.isRecording() && ! rig.eng.isPlaying() && why.isNotEmpty(), "a full disk stops the recording and says so (" + why + ")");
+        check (kept && t->clips.size() == 1, "...and what was recorded up to then is a clip");
+        if (t->clips.size() == 1)
+        {
+            const auto there = takes::samplesOnDisk (t->clips[0].file);
+            const double spb = e.tempoMap (48000.0).startSamplesPerBeat();
+            check (there > 0 && there <= 256 * 100 && std::abs (t->clips[0].length * spb - (double) (there - t->clips[0].sourceOffset)) < 1.0,
+                   "...as long as what's in the file (" + String (there) + " samples), not as long as it ran");
+        }
+
+        // No room at all: nothing to keep, and it doesn't claim there is.
+        e.getAudioDir().getChildFile ("Vox 2.wav").deleteFile();
+        rig.eng.diskRoomForTests = 0;
+        why = {};
+        rig.eng.toggleRecord();
+        for (int i = 0; i < 400 && rig.eng.isRecording(); ++i)
+        {
+            runCallbacks (rig.eng, 1, &input);
+            Thread::sleep (1);
+            rig.eng.watchTakesForTests();
+        }
+        check (why.isNotEmpty() && ! kept && t->clips.size() == 1 && ! e.getAudioDir().getChildFile ("Vox 2.wav").exists(),
+               "a disk that was full already leaves no take, and it says nothing was recorded");
+    }
+
+    // A crash in the middle: the note, the song as it was, and the WAV bring the takes back.
+    {
+        const auto folder = dir.getChildFile ("Crash");
+        const auto copy = dir.getChildFile ("After");
+        String uid;
+        File noteCopy;
+        {
+            Edit e;
+            Rig rig (host, pool, props, e, folder);
+            auto a = e.addTrack (TrackKind::audio, "Vox");
+            auto m = e.addTrack (TrackKind::midi, "Keys");
+            a->arm = true;
+            uid = a->uid;
+            auto slot = std::make_shared<PluginSlot>();   // plays a note 10000 samples into the take (beat 2 is 48000)
+            slot->instance = std::make_unique<NoteGenerator> (58000, 68000);
+            slot->description.name = "Gen";
+            rig.eng.prepareSlot (*slot);
+            m->plugins.push_back (slot);
+            m->arm = true;
+            rig.eng.rebuild();
+            int noted = 0;
+            rig.eng.onTakesNoted = [&noted] { ++noted; };
+            e.insertMarker = 2.0;
+            rig.eng.seekTo (2.0);
+            rig.eng.toggleRecord();
+            rig.eng.watchTakesForTests();
+            check (! e.takesFile().existsAsFile(), "no note before the recording has begun");
+            runCallbacks (rig.eng, 300, &input);
+            Thread::sleep (200);
+            rig.eng.watchTakesForTests();
+            check (noted == 1 && e.takesFile() == folder.getChildFile ("Untitled.lathe-takes") && e.takesFile().existsAsFile(),
+                   "a running recording has a note beside the song");
+            // As the disk is if Lathe goes now: the file isn't closed.
+            check (takes::samplesOnDisk (folder.getChildFile ("Audio/Vox 1.wav")) > 0, "...and its WAV can be read before it's closed");
+            folder.copyDirectoryTo (copy);
+            noteCopy = copy.getChildFile ("Untitled.lathe-takes");
+            rig.eng.finishAllRecording();
+            check (! rig.eng.isRecording() && a->clips.size() == 1 && ! e.takesFile().existsAsFile(), "ending the recording keeps the take, and the note goes");
+        }
+        Edit e;
+        e.sampleRate = 48000.0;
+        e.workDir = copy;
+        auto a = e.addTrack (TrackKind::audio, "Renamed");
+        a->uid = uid;
+        e.clearUndo();
+        auto note = takes::Note::fromVar (JSON::parse (noteCopy));
+        check (note.audio.size() == 1 && note.midi.size() == 1, "the note has both takes");
+        for (auto& n : note.audio)
+            n.file = File (dir.getChildFile ("gone")).getChildFile (n.file.getFileName());   // the folder was moved
+        const auto names = takes::recover (e, note);
+        check (names.size() == 2 && names[0] == "Renamed" && a->clips.size() == 1, "recovering puts the take on its track, though it was renamed");
+        if (a->clips.size() == 1)
+        {
+            const auto& c = a->clips[0];
+            const double spb = e.tempoMap (48000.0).startSamplesPerBeat();
+            check (std::abs (c.start - 2.0) < 1.0e-6 && c.sourceOffset > 0 && c.file.existsAsFile() && c.file.isAChildOf (copy)
+                       && std::abs (c.length * spb - (double) (takes::samplesOnDisk (c.file) - c.sourceOffset)) < 1.0,
+                   "...where it was being recorded, latency off, as long as the file");
+        }
+        auto m = e.tracks.back();
+        check (m->isMidi() && m->name == "Keys" && m->clips.size() == 1 && m->clips[0].notes.size() == 1 && m->clips[0].notes[0].pitch == 64,
+               "a MIDI take comes back too, on a new track when the saved song didn't have it yet");
+        check (e.undo() && a->clips.empty(), "...all as one undo step");
+        check (takes::recover (e, takes::Note::fromVar (JSON::parse ("{ \"format\": \"lathe-takes\", \"audio\": [{}], \"midi\": [{\"events\": \"??\"}] }"))).isEmpty()
+                   && takes::Note::fromVar ({}).isEmpty(), "a damaged note brings nothing back");
+    }
+
+    // Closing with a take running: nobody is told once the engine is going.
+    {
+        Edit e;
+        int told = 0;
+        auto t = e.addTrack (TrackKind::audio, "Vox");
+        t->arm = true;
+        {
+            Engine eng (host, pool, props);
+            e.sampleRate = 48000.0;
+            e.workDir = dir.getChildFile ("Closing");
+            eng.setEdit (&e);
+            FakeDevice dev (2, 2, 0, 0, 256);
+            eng.audioDeviceAboutToStart (&dev);
+            eng.rebuild();
+            eng.onRecordingFinished = [&told] { ++told; };
+            eng.toggleRecord();
+            runCallbacks (eng, 50, &input);
+        }
+        check (told == 0 && t->clips.size() == 1, "an engine that closes in the middle of a take keeps it, and calls nobody");
+    }
+
+    // Tracks that are recording, and inputs that aren't there.
+    {
+        Edit e;
+        Rig rig (host, pool, props, e, dir.getChildFile ("Inputs"), 1);
+        auto a = e.addTrack (TrackKind::audio), b = e.addTrack (TrackKind::audio);
+        check (a->input.channel == 0 && b->input.channel == 0, "with a one-input interface every new track gets input 1");
+        b->input.channel = 1;
+        b->arm = true;
+        rig.eng.rebuild();
+        rig.said.clear();
+        rig.eng.toggleRecord();
+        check (! rig.eng.isRecording() && rig.said.size() == 1 && rig.said[0].contains ("input 2") && rig.said[0].contains ("only 1"),
+               "a track set to an input that isn't there says so (" + rig.said.joinIntoString (" | ") + ")");
+        b->arm = false;
+        rig.eng.rebuild();
+        rig.said.clear();
+        rig.eng.toggleRecord();
+        check (rig.said.size() == 1 && rig.said[0].startsWith ("Arm a track"), "with nothing armed it still says to arm one");
+        a->arm = true;
+        rig.eng.rebuild();
+        rig.eng.toggleRecord();
+        runCallbacks (rig.eng, 20, &input);
+        check (rig.eng.isRecordingOn (a->id) && ! rig.eng.isRecordingOn (b->id), "the track being recorded is known, so it isn't deleted under the take");
+        rig.eng.stop();
+        check (! rig.eng.isRecordingOn (a->id), "...until it stops");
+    }
+    {
+        Edit e;
+        Rig rig (host, pool, props, e, dir.getChildFile ("Four"), 4);
+        for (int i = 0; i < 4; ++i)
+            check (e.addTrack (TrackKind::audio)->input.channel == i, "track " + String (i + 1) + " gets input " + String (i + 1));
+        e.tracks[1]->input.channel = 0;
+        check (e.addTrack (TrackKind::audio)->input.channel == 1, "past the last input, a new track gets the one that's free");
+    }
+
+    // Autosaves of songs that were never saved.
+    {
+        Edit e;
+        check (e.autosaveFile() == File(), "a song without a folder has no autosave");
+        e.workDir = dir.getChildFile ("Untitled A");
+        e.ensureWorkDir();
+        e.autosaveFile().replaceWithText ("{}");
+        check (e.autosaveFile() == Edit::untitledAutosaveIn (e.workDir) && e.autosaveFile().existsAsFile(), "a never-saved song is autosaved in its own folder");
+        e.removeAutosave();
+        check (! e.workDir.exists(), "dropping it leaves no empty folder");
+        e.ensureWorkDir();
+        e.getAudioDir().getChildFile ("Take.wav").replaceWithText ("x");
+        e.autosaveFile().replaceWithText ("{}");
+        e.removeAutosave();
+        check (! e.autosaveFile().exists() && e.getAudioDir().getChildFile ("Take.wav").existsAsFile(), "...but never takes a recording with it");
+        e.projectFile = dir.getChildFile ("Song/Song.lathe");
+        check (e.autosaveFile() == Edit::autosaveFileFor (e.projectFile), "a saved song's is beside it, as before");
+    }
+    dir.deleteRecursively();
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI juce;
@@ -9426,6 +9642,8 @@ int main (int argc, char** argv)
         engine.rebuild();
         engine.stop();
     }
+
+    testKeepingTakes (host, pool, props);
 
     std::cout << "Recording" << std::endl;
     {

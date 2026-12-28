@@ -116,7 +116,14 @@ private:
     void newProjectFromFolder (const File& folder);
     void openPluginBrowser();
     void openPatcher();
-    void writeAutosave();
+    void writeAutosave();   // if there's anything to
+    void autosaveNow();
+    /** Lathe closed unexpectedly with a song open that was never saved: offers to bring it back.
+        `otherwise` goes on starting up when there's none, or it isn't wanted now. */
+    void recoverUnsavedSong (std::function<void()> otherwise);
+    void openLastOrNew();
+    /** After a crash in the middle of a recording: puts the takes in the note into the song. */
+    void recoverTakes (const File& note);
     File autosaveFileFor (const File& project) const   { return Edit::autosaveFileFor (project); }
 
     PropertiesFile& settings;
