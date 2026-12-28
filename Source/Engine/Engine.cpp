@@ -1416,6 +1416,7 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
         if (const auto liveClips = (int) std::count_if (rt.slots.begin(), rt.slots.end(), [] (const RenderSlot& rs) { return rs.live; }); liveClips > 0)
         {
             const auto wanted = (size_t) (jmin (liveClips, LiveVoices::kMaxSpares) + LiveVoices::kExtra);
+            const ScopedLock loan (graphLoanLock);
             if (graph != nullptr)
                 for (auto& o : graph->tracks)
                     if (o.track == t && o.live != nullptr && exactlyEqual (o.live->sampleRate, sr))
@@ -4127,9 +4128,10 @@ void Engine::launchSlot (int trackId, int row)
     at now (or will start from), so a launch without warning needn't start one on the audio thread. */
 void Engine::keepLiveSparesReady (int trackId, int row, int most)
 {
-    if (graph == nullptr || edit == nullptr || ! graph->inBeats || exporting.load())
+    const ScopedLock loan (graphLoanLock);   // an export can't take `graph` away meanwhile
+    if (graph == nullptr || edit == nullptr || ! graph->inBeats)
         return;
-    // (Only this thread changes `graph`, and what's read here doesn't change while it's in use.)
+    // (Otherwise only this thread changes `graph`, and what's read here doesn't change while it's in use.)
     const double beat = getHereBeats();
     const double tempo = graph->map.bpmAt (beat);
     for (auto& rt : graph->tracks)
@@ -5719,6 +5721,7 @@ Result Engine::renderOffline (const ExportSettings& s, const std::function<bool 
 
     std::unique_ptr<RenderGraph> g;
     {
+        const ScopedLock loan (graphLoanLock);
         const ScopedLock sl (graphLock);
         g = std::move (graph);
         exporting = true;
@@ -5726,6 +5729,7 @@ Result Engine::renderOffline (const ExportSettings& s, const std::function<bool 
 
     auto restore = [this, &g]
     {
+        const ScopedLock loan (graphLoanLock);
         const ScopedLock sl (graphLock);
         exporting = false;
         if (graph == nullptr)

@@ -8294,6 +8294,52 @@ void tempoLaunchTests (PluginHost& host, AudioPool& pool, PropertiesFile& props,
         eng.audioDeviceStopped();
     }
 
+    // --- exporting on another thread while the app's timer looks after the launch clips' spare voices
+    // (the thread check in the Build sees it if they meet)
+    {
+        Edit e;
+        newEdit (e, everything);
+        auto drum = e.addTrack (TrackKind::audio);
+        e.setSlotClip (*drum, 0, audio (drums, 16.0, 120.0));
+        Clip bed = audio (noise, 8.0);
+        bed.id = e.newId();
+        drum->clips.push_back (bed);
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        FakeDevice dev (2, 2, 0, 0, 512);
+        eng.audioDeviceAboutToStart (&dev);
+        eng.rebuild();
+        std::atomic<bool> done { false };
+        std::atomic<int> exported { 0 };
+        std::thread exporter ([&]
+        {
+            for (int i = 0; i < 8; ++i)
+            {
+                Engine::ExportSettings s;
+                s.stems = false;
+                s.endBeat = 4.0;
+                s.tailSeconds = 0.0;
+                s.folder = tdir.getChildFile ("while the timer runs");
+                s.baseName = "Song";
+                StringArray files;
+                if (eng.exportAudio (s, [] (double) { return true; }, files).wasOk() && files.size() == 1)
+                    ++exported;
+            }
+            done = true;
+        });
+        double at = 0.0;
+        while (! done)
+        {
+            e.insertMarker = at = at > 20.0 ? 0.0 : at + 1.0;   // another tempo: other spares
+            eng.seekTo (at);
+            eng.keepLiveSparesForTests();
+            Thread::sleep (1);
+        }
+        exporter.join();
+        check (exported == 8, "exports go through while spare voices are kept ready (" + String (exported.load()) + " of 8)");
+        eng.audioDeviceStopped();
+    }
+
     // --- everything on the beat, the same at any block size and on any number of threads
     {
         std::vector<float> first;
@@ -8647,7 +8693,19 @@ void tempoLaunchTests (PluginHost& host, AudioPool& pool, PropertiesFile& props,
         const double limit = block / sr * 1.0e6;
         const double p999 = us[(size_t) ((double) us.size() * 0.999)];
         launchWorst = us.back();
-        check (sum / (double) us.size() < limit, "eight clips stretched at once, launched three times, at 64 samples (" + String (limit, 0) + " us a block): average " + String (sum / (double) us.size(), 0)
+        // (The thread check in the Build runs everything many times slower: no limit there.)
+       #if defined (__SANITIZE_THREAD__)
+        const bool timed = false;
+       #elif defined (__has_feature)
+        #if __has_feature (thread_sanitizer)
+        const bool timed = false;
+        #else
+        const bool timed = true;
+        #endif
+       #else
+        const bool timed = true;
+       #endif
+        check (! timed || sum / (double) us.size() < limit, "eight clips stretched at once, launched three times, at 64 samples (" + String (limit, 0) + " us a block): average " + String (sum / (double) us.size(), 0)
                                  + ", 99.9% under " + String (p999, 0) + ", worst " + String (launchWorst, 0) + " us");
     }
 }

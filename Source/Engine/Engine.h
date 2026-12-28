@@ -422,6 +422,10 @@ private:
     Edit* edit = nullptr;
 
     CriticalSection graphLock;                 // held by the audio callback while it renders
+    // An export takes `graph` away and puts it back on its own thread, holding this. So the message
+    // thread, which is the only one to change `graph` otherwise, holds it to read `graph` without
+    // graphLock. The audio thread never takes it. Taken before graphLock, never after.
+    CriticalSection graphLoanLock;
     std::unique_ptr<RenderGraph> graph;
     std::unique_ptr<RecordSession> recordSession;   // guarded by graphLock
 
