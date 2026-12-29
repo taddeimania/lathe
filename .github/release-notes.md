@@ -3,6 +3,13 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.30.2
+
+- **Fixed: scrolling in the mixer changed the mix.** Scrolling with the pointer over a fader, pan or send knob moved it.
+  Now it scrolls the mixer, wherever the pointer is, and only dragging changes a level.
+- **Fixed: Push did nothing if you left the description empty.** The description is optional now, and the push goes up
+  without one. In windows that need a name, OK is greyed out until you type one.
+
 ## New in 0.30.1
 
 Lathe holds on to what you record, whatever happens.
