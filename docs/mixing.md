@@ -17,7 +17,7 @@ Each track's strip has:
 - **Pan**, the **fader** and a level meter, with arm, solo and mute.
 - The **output**: where its sound goes.
 
-The returns, group buses and the master come after the tracks.
+The returns, group buses and the master come after the tracks. With more tracks than fit, scroll sideways anywhere on the mixer: scrolling never moves a fader or a knob, only dragging does.
 
 ## Automation
 

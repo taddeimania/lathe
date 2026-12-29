@@ -1299,8 +1299,8 @@ void CloudController::push()
         {
             askForText ("Push " + ctx.pushTrackNames,
                         "Only " + ctx.pushTrackNames + " goes up, on top of the newest revision. Anything else you've "
-                        "changed stays on this computer.\n\nDescribe what you changed (your collaborators see this in History):",
-                        {}, [this] (const String& message) { pushYourTracks (message.trim(), 0); });
+                        "changed stays on this computer.\n\nDescribe what you changed, if you like (your collaborators see this in History):",
+                        {}, [this] (const String& message) { pushYourTracks (message.trim(), 0); }, true);
         });
         return;
     }
@@ -1310,12 +1310,12 @@ void CloudController::push()
         askForText (finishing ? "Finish sharing" : "Push",
                     finishing ? "Sharing \"" + store->getCloudName() + "\" didn't finish. This uploads the rest (files already "
                                 "sent aren't sent again). Keep Lathe open until it's done.\n\nDescription:"
-                              : "Describe what you changed (your collaborators see this in History):",
+                              : "Describe what you changed, if you like (your collaborators see this in History):",
                     finishing ? String ("First version") : String(),
                     [this] (const String& message)
         {
             doPush (store->getBase(), message.trim());
-        });
+        }, true);
     });
 }
 

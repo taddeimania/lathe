@@ -31,6 +31,7 @@
 #include "Model/NoteEdit.h"
 #include "Model/MidiExport.h"
 #include "Bench/Benchmark.h"
+#include "UI/Mixer.h"
 #include "UI/CloudUI.h"
 #include "Demo/Welcome.h"
 #include "UI/CloudLinks.h"
@@ -9644,6 +9645,87 @@ int main (int argc, char** argv)
     }
 
     testKeepingTakes (host, pool, props);
+
+    std::cout << "Asking for text, and scrolling over faders" << std::endl;
+    {
+        Fader fader;
+        Knob pan (true);
+        check (! fader.isScrollWheelEnabled() && ! pan.isScrollWheelEnabled(), "scrolling over the mixer's faders and knobs doesn't move them");
+
+        // The mixer itself, with more tracks than fit: a sideways scroll anywhere on it.
+        {
+            Edit e;
+            for (int i = 0; i < 16; ++i)
+                e.addTrack (TrackKind::audio)->volumeDb = -6.0f;
+            e.addTrack (TrackKind::bus);
+            e.tracks[0]->getSend (e.buses[0]->id, true)->levelDb = -12.0f;
+            Engine eng (host, pool, props);
+            eng.setEdit (&e);
+            {
+                AppContext ctx { e, eng, host, pool, props };
+                MixerView mixer (ctx);
+                mixer.setSize (900, 700);
+                Viewport* view = nullptr;
+                for (auto* c : mixer.getChildren())
+                    if (auto* v = dynamic_cast<Viewport*> (c); v != nullptr && v->getWidth() > 400)
+                        view = v;
+                const auto now = Time::getCurrentTime();
+                auto scroll = [&] (Component& c, float dx)
+                {
+                    const auto at = c.getLocalBounds().getCentre().toFloat();
+                    MouseEvent m (Desktop::getInstance().getMainMouseSource(), at, {}, MouseInputSource::defaultPressure, 0, 0, 0, 0,
+                                  &c, &c, now, at, now, 1, false);
+                    c.mouseWheelMove (m, { dx, 0.0f, false, true, false });
+                };
+                std::vector<Slider*> sliders;
+                std::function<void (Component&)> collect = [&] (Component& c)
+                {
+                    if (auto* s = dynamic_cast<Slider*> (&c)) sliders.push_back (s);
+                    for (auto* child : c.getChildren()) collect (*child);
+                };
+                collect (mixer);
+                int stuck = 0, moved = 0;
+                for (auto* s : sliders)
+                {
+                    if (! s->isVisible())
+                        continue;
+                    const auto value = s->getValue();
+                    view->setViewPosition (0, 0);
+                    scroll (*s, -0.3f);
+                    stuck += view->getViewPositionX() == 0 ? 1 : 0;
+                    moved += s->getValue() != value ? 1 : 0;
+                }
+                check (view != nullptr && sliders.size() > 30 && stuck == 0 && moved == 0,
+                       "scrolling sideways over any fader or knob scrolls the mixer, the master's too, and moves none of them (" + String (sliders.size())
+                           + " tried, " + String (stuck) + " didn't scroll, " + String (moved) + " moved)");
+                bool kept = true;
+                for (auto& t : e.tracks)
+                    kept = kept && std::abs (t->volumeDb.load() + 6.0f) < 1.0e-6f && std::abs (t->pan.load()) < 1.0e-6f;
+                check (kept, "...so the mix is as it was");
+            }
+            eng.setEdit (nullptr);
+        }
+
+        auto ask = [] (const String& typed, bool mayBeEmpty, bool& enabled) -> StringArray
+        {
+            StringArray got;
+            askForText ("Name", {}, "old", [&got] (const String& s) { got.add ("<" + s + ">"); }, mayBeEmpty);
+            auto* w = dynamic_cast<AlertWindow*> (Component::getCurrentlyModalComponent());
+            enabled = false;
+            if (w == nullptr)
+                return { "no window" };
+            w->getTextEditor ("text")->setText (typed);
+            MessageManager::getInstance()->runDispatchLoopUntil (50);
+            enabled = w->getButton ("OK")->isEnabled();
+            w->exitModalState (enabled ? 1 : 0);
+            MessageManager::getInstance()->runDispatchLoopUntil (50);
+            return got;
+        };
+        bool enabled = false;
+        check (ask ("New", false, enabled) == StringArray ("<New>") && enabled, "a name that's typed comes back");
+        check (ask ("  ", false, enabled).isEmpty() && ! enabled, "OK is greyed out while a name is blank");
+        check (ask ("", true, enabled) == StringArray ("<>") && enabled, "a push's description may be left empty");
+    }
 
     std::cout << "Recording" << std::endl;
     {

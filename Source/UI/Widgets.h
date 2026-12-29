@@ -339,6 +339,8 @@ void renameTrack (AppContext&, std::shared_ptr<Track>);
 /** A clip on the arrangement or in a launch slot. */
 void renameClip (AppContext&, int trackId, int clipId);
 
-/** Asks for a line of text; calls back with the result only if confirmed. */
-void askForText (const String& title, const String& prompt, const String& initial, std::function<void (const String&)> onOk);
+/** Asks for a line of text; calls back with the result only if confirmed. OK is greyed out while
+    there's no text, unless it `mayBeEmpty`. */
+void askForText (const String& title, const String& prompt, const String& initial, std::function<void (const String&)> onOk,
+                 bool mayBeEmpty = false);
 } // namespace lathe

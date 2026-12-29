@@ -725,6 +725,7 @@ public:
         click.setRange (0.0, 1.0);
         click.setDoubleClickReturnValue (true, theme::dbToFaderPos (0.0f));
         click.setPopupDisplayEnabled (true, true, nullptr);
+        click.setScrollWheelEnabled (false);
         click.textFromValueFunction = [] (double v) { return "Click " + theme::formatDb (theme::faderPosToDb ((float) v)) + " dB"; };
         click.setTooltip ("Metronome level in this mix (when the metronome is on)");
         click.onValueChange = [this]
@@ -1018,6 +1019,13 @@ void MixerView::tick()
         s->tick();
     if (masterStrip != nullptr)
         masterStrip->tick();
+}
+
+void MixerView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
+{
+    // Over the master or the bar above, which don't scroll sideways themselves: the tracks do.
+    if (! viewport.useMouseWheelMoveIfNeeded (e, w))
+        Component::mouseWheelMove (e, w);
 }
 
 void MixerView::paint (Graphics& g)

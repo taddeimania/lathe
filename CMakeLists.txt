@@ -492,6 +492,13 @@ if(LATHE_BUILD_TESTS)
         Source/UI/CloudLinks.cpp
         Source/UI/UndoHistory.cpp
         Source/UI/PlayAlong.cpp
+        Source/UI/Mixer.cpp
+        Source/UI/AutomationLane.cpp
+        Source/UI/EqEditor.cpp
+        Source/UI/Arrangement.cpp
+        Source/UI/TempoLane.cpp
+        Source/UI/Notes.cpp
+        Source/UI/ClipTempoPitch.cpp
         # The welcome song (Resources/Welcome.lathe).
         Source/Demo/Welcome.cpp)
     target_include_directories(LatheTests PRIVATE Source)

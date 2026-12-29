@@ -39,6 +39,7 @@ Fader::Fader() : Slider (Slider::LinearVertical, Slider::NoTextBox)
     setDoubleClickReturnValue (true, theme::dbToFaderPos (0.0f));
     setPopupDisplayEnabled (true, true, nullptr);
     setVelocityModeParameters (0.6, 1, 0.0, true, ModifierKeys::shiftModifier);
+    setScrollWheelEnabled (false);   // the wheel scrolls the mixer; it mustn't change the mix on the way
     setWantsKeyboardFocus (false);
 }
 
@@ -46,6 +47,7 @@ Knob::Knob (bool bipolar) : Slider (Slider::RotaryHorizontalVerticalDrag, Slider
 {
     setRotaryParameters (MathConstants<float>::pi * 1.25f, MathConstants<float>::pi * 2.75f, true);
     setPopupDisplayEnabled (true, true, nullptr);
+    setScrollWheelEnabled (false);   // (as the fader)
     setWantsKeyboardFocus (false);
     if (bipolar)
         setRange (-1.0, 1.0);
@@ -717,17 +719,25 @@ void showPluginSlotMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Tra
 }
 
 //==============================================================================
-void askForText (const String& title, const String& prompt, const String& initial, std::function<void (const String&)> onOk)
+void askForText (const String& title, const String& prompt, const String& initial, std::function<void (const String&)> onOk, bool mayBeEmpty)
 {
     auto* w = new AlertWindow (title, prompt, MessageBoxIconType::NoIcon);
     w->addTextEditor ("text", initial);
     w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
     w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
 
-    w->enterModalState (true, ModalCallbackFunction::create ([w, onOk] (int result)
+    // Something has to be typed: OK says so by being greyed out, rather than closing and doing nothing.
+    if (auto* editor = w->getTextEditor ("text"); editor != nullptr && ! mayBeEmpty)
+    {
+        auto update = [w, editor] { if (auto* ok = w->getButton ("OK")) ok->setEnabled (editor->getText().trim().isNotEmpty()); };
+        editor->onTextChange = update;
+        update();
+    }
+
+    w->enterModalState (true, ModalCallbackFunction::create ([w, onOk, mayBeEmpty] (int result)
     {
         const auto text = w->getTextEditorContents ("text").trim();
-        if (result == 1 && text.isNotEmpty())
+        if (result == 1 && (mayBeEmpty || text.isNotEmpty()))
             onOk (text);
     }), true);
 

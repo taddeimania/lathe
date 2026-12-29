@@ -17,6 +17,7 @@ public:
     void tick();
     void resized() override;
     void paint (Graphics&) override;
+    void mouseWheelMove (const MouseEvent&, const MouseWheelDetails&) override;
 
 private:
     /** A viewport that says when it scrolls, so the master strip can follow the others up and down. */
