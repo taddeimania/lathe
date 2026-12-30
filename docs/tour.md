@@ -22,6 +22,8 @@ From left to right:
 - **CPU** is how much of each audio block's time Lathe needs: see [Performance](performance.md#the-cpu-meter).
 - The **audio interface**, its sample rate and buffer size. Click it to change them.
 
+In a narrow window some of these shorten or go, so Play, Stop, Record, Loop, the position and the view buttons always fit: first the interface's name and the time in minutes, then Follow, the CPU and Comments. Widen the window to see them all again.
+
 ## Tracks and clips
 
 ![Track headers: each has a name, record arm, solo and mute, an input and a volume fader.](https://getlathe.app/img/docs/docs-tracks.jpg)

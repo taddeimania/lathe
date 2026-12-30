@@ -32,6 +32,7 @@
 #include "Model/MidiExport.h"
 #include "Bench/Benchmark.h"
 #include "UI/Mixer.h"
+#include "UI/TransportBar.h"
 #include "UI/CloudUI.h"
 #include "Demo/Welcome.h"
 #include "UI/CloudLinks.h"
@@ -9733,6 +9734,70 @@ int main (int argc, char** argv)
             check (ask ("  ", false, enabled).isEmpty() && ! enabled, "OK is greyed out while a name is blank");
             check (ask ("", true, enabled) == StringArray ("<>") && enabled, "a push's description may be left empty");
         }
+    }
+
+    std::cout << "The transport in small windows" << std::endl;
+    {
+        Edit e;
+        e.addTrack (TrackKind::audio);
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        {
+            AppContext ctx { e, eng, host, pool, props };
+            TransportBar bar (ctx);
+            auto button = [&bar] (const String& text) -> Component*
+            {
+                for (auto* c : bar.getChildren())
+                    if (auto* b = dynamic_cast<TextButton*> (c); b != nullptr && (b->getButtonText() == text || b->getButtonText().endsWith (" " + text)))
+                        return b;
+                return nullptr;
+            };
+            auto* toArrangement = button ("Back to Arrangement");
+            auto* toAutomation = button ("Automation");
+            std::vector<Component*> always { &bar.getPlayButton(), &bar.getStopButton(), &bar.getRecordButton(), button ("Loop"), button ("Click"),
+                                             button ("Arrange"), button ("Launch"), button ("Mix") };
+            check (toArrangement != nullptr && toAutomation != nullptr && std::find (always.begin(), always.end(), nullptr) == always.end(),
+                   "the transport's buttons are there to check");
+
+            // Every width a window can have (Main.cpp: 900 and up), with and without the two buttons that come and go.
+            StringArray wrong;
+            for (int extras = 0; extras < 4; ++extras)
+            {
+                toArrangement->setVisible ((extras & 1) != 0);
+                toAutomation->setVisible ((extras & 2) != 0);
+                for (int width = 900; width <= 1700; ++width)
+                {
+                    bar.setSize (width, theme::transportHeight);
+                    bar.resized();
+                    const auto where = " at " + String (width) + ", " + String (extras);
+                    for (auto* c : always)
+                        if (! c->isVisible())
+                            wrong.add ("hidden" + where);
+                    for (auto* c : { &bar.getPlayButton(), &bar.getStopButton(), &bar.getRecordButton() })
+                        if (c->getWidth() != 34)
+                            wrong.add ("squeezed" + where);
+                    for (int i = 0; i < bar.getNumChildComponents(); ++i)
+                    {
+                        auto* c = bar.getChildComponent (i);
+                        if (! c->isVisible())
+                            continue;
+                        if (c->getWidth() < 18 || ! bar.getLocalBounds().contains (c->getBounds()))
+                            wrong.add ("cut off" + where);
+                        for (int k = i + 1; k < bar.getNumChildComponents(); ++k)
+                            if (auto* other = bar.getChildComponent (k); other->isVisible() && other->getBounds().intersects (c->getBounds()))
+                                wrong.add ("overlap" + where);
+                    }
+                }
+            }
+            check (wrong.isEmpty(), "nothing in the transport is cut off, squeezed or covered at any window width, and Play, Stop, Record and Loop never go ("
+                                        + String (wrong.size()) + " wrong" + (wrong.isEmpty() ? String() : ", first: " + wrong[0]) + ")");
+
+            bar.setSize (1700, theme::transportHeight);
+            bar.resized();
+            check (button ("Back to Arrangement") == toArrangement && button ("Automation") == toAutomation && button ("Comments")->isVisible() && button ("Follow")->isVisible(),
+                   "a wide window shows everything again, in full");
+        }
+        eng.setEdit (nullptr);
     }
 
     std::cout << "Recording" << std::endl;

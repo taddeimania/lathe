@@ -83,6 +83,7 @@ public:
     std::function<void()> onOpenSettings;
     /** For Help > Getting Started's Show Me, which points at them. */
     Component& getPlayButton()      { return playButton; }
+    Component& getStopButton()      { return stopButton; }
     Component& getRecordButton()    { return recordButton; }
     Component& getSettingsButton()  { return deviceButton; }
     void setView (MainView);
@@ -105,6 +106,8 @@ private:
     TextButton backToArrangement { "Back to Arrangement" };
     std::optional<MainView> dragOver;
     void applyCountIn();
+    /** The interface's name, rate and buffer, or one word when there's no room for them. */
+    void updateDeviceButton();
     /** Metronome and count-in (from Click's arrow, or right-clicking record). */
     void showClickMenu (Component& target);
     DragNumber tempo { 20.0, 400.0, 2, 0.5 };

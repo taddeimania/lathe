@@ -499,6 +499,7 @@ if(LATHE_BUILD_TESTS)
         Source/UI/TempoLane.cpp
         Source/UI/Notes.cpp
         Source/UI/ClipTempoPitch.cpp
+        Source/UI/TransportBar.cpp
         # The welcome song (Resources/Welcome.lathe).
         Source/Demo/Welcome.cpp)
     target_include_directories(LatheTests PRIVATE Source)

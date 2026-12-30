@@ -454,12 +454,20 @@ void TransportBar::refresh()
     if (++refreshCounter % 15 == 0)
     {
         cpu.setText ("CPU " + String (roundToInt (eng.getCpuUsage() * 100.0)) + "%", dontSendNotification);
-        auto* d = eng.deviceManager.getCurrentAudioDevice();
-        deviceButton.setButtonText (d != nullptr ? d->getName() + "  " + String (d->getCurrentSampleRate() / 1000.0, 1) + "k / "
-                                                     + String (d->getCurrentBufferSizeSamples())
-                                                 : String ("No audio device"));
-        deviceButton.setColour (TextButton::textColourOffId, d != nullptr ? theme::textDim : theme::record);
+        updateDeviceButton();
     }
+}
+
+void TransportBar::updateDeviceButton()
+{
+    auto* d = ctx.engine.deviceManager.getCurrentAudioDevice();
+    const bool narrow = deviceButton.getWidth() < 150;
+    const auto name = d != nullptr ? d->getName() + "  " + String (d->getCurrentSampleRate() / 1000.0, 1) + "k / "
+                                         + String (d->getCurrentBufferSizeSamples())
+                                   : String ("No audio device");
+    deviceButton.setButtonText (! narrow ? name : d != nullptr ? "Audio" : "No audio");
+    deviceButton.setTooltip (narrow ? "Audio / MIDI settings  (" + name + ")" : String ("Audio / MIDI settings"));
+    deviceButton.setColour (TextButton::textColourOffId, d != nullptr ? theme::textDim : theme::record);
 }
 
 void TransportBar::paint (Graphics& g)
@@ -486,6 +494,36 @@ void TransportBar::resized()
 {
     auto r = getLocalBounds().reduced (8, 7);
 
+    // What gives way, in this order, until the rest fits. Play, Stop, Record, Loop, the position, the
+    // tempo and the view buttons always stay: the window can't get narrower than they need.
+    int deviceWidth = 230, commentsWidth = 118;
+    bool showTime = true, showFollow = true, showCpu = true, shortBack = false;
+    const bool toAutomation = backToAutomation.isVisible(), toArrangement = backToArrangement.isVisible();
+
+    auto automationWidth  = [&] { return shortBack ? 60 : 100; };
+    auto arrangementWidth = [&] { return shortBack ? 78 : 134; };
+    auto clusterWidth = [&] { return 34 * 3 + 4 + 8 + 48 + 12 + 92 + (showFollow ? 4 + 58 : 0) + (showTime ? 6 + 110 : 0); };
+    auto spare = [&]
+    {
+        const int left = 92 + 8 + 30 + 10 + 30 + 12 + 44 + 18 + 10 + (toAutomation ? automationWidth() + 6 : 0)
+                         + (toArrangement ? arrangementWidth() + 6 : 0);
+        const int right = (deviceWidth > 0 ? deviceWidth + 8 : 0) + (showCpu ? 62 + 12 : 0) + 48 + 64 + 66
+                          + (commentsWidth > 0 ? 12 + commentsWidth : 0) + 8;
+        return r.getWidth() - left - clusterWidth() - right;
+    };
+
+    // The interface's name first, then the time in minutes, Follow (F and the View menu still have it)
+    // and the CPU, then shorter words, then the buttons the menus have too.
+    deviceWidth = jlimit (150, 230, deviceWidth + spare());
+    if (spare() < 0) showTime = false;
+    if (spare() < 0) showFollow = false;
+    if (spare() < 0) showCpu = false;
+    if (spare() < 0) shortBack = true;
+    if (spare() < 0) commentsWidth = 90;
+    if (spare() < 0) deviceWidth = 64;
+    if (spare() < 0) commentsWidth = 0;
+    if (spare() < 0) deviceWidth = 0;
+
     tempo.setBounds (r.removeFromLeft (92));
     r.removeFromLeft (8);
     sigNum.setBounds (r.removeFromLeft (30));
@@ -495,40 +533,47 @@ void TransportBar::resized()
     clickButton.setBounds (r.removeFromLeft (44));
     clickMenuButton.setBounds (r.removeFromLeft (18));
     r.removeFromLeft (10);
-    if (backToAutomation.isVisible())
+    backToAutomation.setButtonText (String::fromUTF8 (shortBack ? "\xe2\x86\xba Auto" : "\xe2\x86\xba Automation"));
+    backToArrangement.setButtonText (shortBack ? String::fromUTF8 ("\xe2\x86\xba Arrange") : String ("Back to Arrangement"));
+    if (toAutomation)
     {
-        backToAutomation.setBounds (r.removeFromLeft (100));
+        backToAutomation.setBounds (r.removeFromLeft (automationWidth()));
         r.removeFromLeft (6);
     }
-    if (backToArrangement.isVisible())
+    if (toArrangement)
     {
-        backToArrangement.setBounds (r.removeFromLeft (134));
+        backToArrangement.setBounds (r.removeFromLeft (arrangementWidth()));
         r.removeFromLeft (6);
     }
 
-    // The interface's name gives way first when the window is narrow.
-    constexpr int fullCluster = 34 * 3 + 4 + 8 + 48 + 4 + 58 + 12 + 92 + 6 + 110, others = 62 + 20 + 48 + 64 + 66 + 12 + 118 + 8;
-    deviceButton.setBounds (r.removeFromRight (jlimit (150, 230, r.getWidth() - fullCluster - others)));
-    r.removeFromRight (8);
-    cpu.setBounds (r.removeFromRight (62));
-    r.removeFromRight (12);
+    deviceButton.setVisible (deviceWidth > 0);
+    if (deviceWidth > 0)
+    {
+        deviceButton.setBounds (r.removeFromRight (deviceWidth));
+        r.removeFromRight (8);
+        updateDeviceButton();
+    }
+    cpu.setVisible (showCpu);
+    if (showCpu)
+    {
+        cpu.setBounds (r.removeFromRight (62));
+        r.removeFromRight (12);
+    }
     mixButton.setBounds (r.removeFromRight (48));
     sessionButton.setBounds (r.removeFromRight (64));
     arrangeButton.setBounds (r.removeFromRight (66));
-    r.removeFromRight (12);
-    notesButton.setBounds (r.removeFromRight (118));
+    notesButton.setVisible (commentsWidth > 0);
+    if (commentsWidth > 0)
+    {
+        r.removeFromRight (12);
+        notesButton.setBounds (r.removeFromRight (commentsWidth));
+    }
 
     // transport cluster in the middle
     r.removeFromRight (8);
-    // Then the time in minutes, then Follow (F and the View menu still have it).
-    int clusterWidth = fullCluster;
-    time.setVisible (r.getWidth() >= clusterWidth);
-    if (! time.isVisible())
-        clusterWidth -= 6 + 110;
-    followButton.setVisible (r.getWidth() >= clusterWidth);
-    if (! followButton.isVisible())
-        clusterWidth -= 4 + 58;
-    auto mid = r.withSizeKeepingCentre (jmin (r.getWidth(), clusterWidth), r.getHeight());
+    time.setVisible (showTime);
+    followButton.setVisible (showFollow);
+    auto mid = r.withSizeKeepingCentre (jmin (r.getWidth(), clusterWidth()), r.getHeight());
     playButton.setBounds (mid.removeFromLeft (34));
     mid.removeFromLeft (2);
     stopButton.setBounds (mid.removeFromLeft (34));
@@ -536,15 +581,17 @@ void TransportBar::resized()
     recordButton.setBounds (mid.removeFromLeft (34));
     mid.removeFromLeft (8);
     loopButton.setBounds (mid.removeFromLeft (48));
-    if (followButton.isVisible())
+    if (showFollow)
     {
         mid.removeFromLeft (4);
         followButton.setBounds (mid.removeFromLeft (58));
     }
     mid.removeFromLeft (12);
     position.setBounds (mid.removeFromLeft (92));
-    mid.removeFromLeft (6);
-    if (time.isVisible())
+    if (showTime)
+    {
+        mid.removeFromLeft (6);
         time.setBounds (mid.removeFromLeft (110));
+    }
 }
 } // namespace lathe
