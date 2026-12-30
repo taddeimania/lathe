@@ -3,6 +3,20 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.31.0
+
+Lathe tells you when a song is missing something, and helps you put it right.
+
+- **A bar says what's missing when a song opens:** audio files that were moved or deleted, and plug-ins that aren't
+  installed. **Show...** lists each one with the tracks that use it (File > Missing Files and Plug-ins, any time).
+- **Find moved audio.** **Search a Folder** looks for every missing file at once, and **Locate** picks one by hand, then
+  looks for the others beside it. What it finds is copied into the song's folder. If different files have the same name,
+  Lathe asks rather than guesses.
+- **Installed the plug-in since? Scan for Plug-ins** loads it into the song, with the settings it had.
+- **Export asks first** if something it plays is missing, instead of leaving it silent without a word.
+- **A missing clip is easy to read** on any track colour, and the Launch view marks missing clips too.
+- **The AI assistant** can see what's missing and find it, with the new `missing_files` tool.
+
 ## New in 0.30.3
 
 - **Fixed: small windows lost Play, Stop and Record.** In a narrow window Record was cut in half, and launching a clip
