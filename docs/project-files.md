@@ -19,3 +19,19 @@ Opening a project with plug-ins (other than Lathe's own) shows a progress bar na
 **File > Save As** makes a new project folder and copies every audio file the project uses (launch clips' audio and Drum Sampler and Keys Sampler samples included) into its `Audio/` folder, so the new project stands on its own. A progress bar shows the file it's copying ("Copying Kick.wav (3 of 20)"); **Cancel** stops it, deletes what was copied, and leaves the project where it was.
 
 Saves are atomic: the file is written beside the old one, then swapped in. While a project has unsaved changes, Lathe also writes `Song.lathe-autosave` every minute, and right after each recording. A song you've never saved is autosaved in its own folder in `Documents/Lathe/Unsaved`. Closing or quitting with unsaved changes asks whether to save them first. **Save** saves; **Don't save** drops them, autosave and all. So Lathe only offers to recover changes the next time you open the project if it quit unexpectedly. For a song that was never saved, it asks when it starts: **Recover**, **Discard** (its recordings stay in the folder) or **Ask Me Later**. While you record there's also a `Song.lathe-takes` beside the song: a note of the takes that are running, which goes when you stop. If it's still there when you open the song, Lathe offers to [put those takes back](recording.md#if-something-goes-wrong).
+
+## Missing files and plug-ins
+
+If a song uses audio files that were moved or deleted, or plug-ins that aren't on this computer, a bar under the transport says so when it opens. The song still opens, and nothing is lost: missing audio is silent, and missing plug-ins keep their settings. **Hide** puts the bar away until you open a song again.
+
+**Show...**, or **File > Missing Files and Plug-ins** at any time, lists each one, the tracks that use it, and where a file was:
+
+- **Search a Folder...** looks for every missing audio file by name, in a folder and everything in it. If several have the same name, it takes the one whose folders match the song's best. If it can't tell which is right, or a file is shorter than what the song plays, it leaves that one for you to locate.
+- **Locate...** picks one file yourself, whatever it's called now. Lathe then looks for the other missing files beside it.
+- **Scan for Plug-ins** looks for plug-ins you've installed since, and loads them into the song with their settings.
+
+Files from outside the song's folder are copied into its Audio folder, so they won't go missing again. If Lathe says to, save the song to keep what you found. It isn't an undo step, and undoing earlier changes keeps the files.
+
+A file that comes back by itself, such as on a disk you've plugged in again, plays again within a couple of seconds.
+
+**Export** asks before it writes a mix with something missing from it.

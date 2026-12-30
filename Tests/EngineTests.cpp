@@ -31,6 +31,7 @@
 #include "Model/NoteEdit.h"
 #include "Model/MidiExport.h"
 #include "Bench/Benchmark.h"
+#include "UI/MissingWindow.h"
 #include "UI/Mixer.h"
 #include "UI/TransportBar.h"
 #include "UI/CloudUI.h"
@@ -9316,6 +9317,226 @@ static void testKeepingTakes (PluginHost& host, AudioPool& pool, PropertiesFile&
     dir.deleteRecursively();
 }
 
+/** Missing audio files and plug-ins: finding them, the assistant's missing_files, exports. */
+static void testMissing (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "Missing audio files and plug-ins" << std::endl;
+    const auto dir = File::getSpecialLocation (File::tempDirectory).getNonexistentChildFile ("lathe-missing", "");
+    const auto song = dir.getChildFile ("My Song"), away = dir.getChildFile ("Away");
+    auto wave = [] (float v, int n = 96000) { return std::vector<float> ((size_t) n, v); };
+    auto put = [&] (const File& f, const std::vector<float>& w) { f.getParentDirectory().createDirectory(); return writeSampleWav (f, w); };
+
+    Edit e;
+    e.tempo = 120.0;
+    e.sampleRate = 48000.0;
+    e.workDir = song;
+    e.ensureScenes();
+    e.projectFile = song.getChildFile ("My Song.lathe");
+    const auto kick = put (song.getChildFile ("Audio/Kick.wav"), wave (0.5f));
+    const auto vox = put (song.getChildFile ("Audio/Vox 1.wav"), wave (0.25f));
+    const auto pad = put (song.getChildFile ("Audio/Pad.wav"), wave (0.125f));
+    auto clip = [&e] (const File& f, double start)
+    {
+        Clip c;
+        c.id = e.newId();
+        c.kind = ClipKind::audio;
+        c.file = f;
+        c.start = start;
+        c.length = 4.0;   // two seconds: the whole file
+        return c;
+    };
+    auto drums = e.addTrack (TrackKind::audio, "Drums"), lead = e.addTrack (TrackKind::audio, "Lead");
+    drums->clips = { clip (kick, 0.0), clip (kick, 4.0) };
+    lead->clips = { clip (vox, 0.0) };
+    e.setSlotClip (*lead, 1, clip (pad, 0.0));
+
+    Engine eng (host, pool, props);
+    FakeDevice dev (2, 2, 0, 0, 256);
+    eng.setEdit (&e);
+    eng.audioDeviceAboutToStart (&dev);
+    auto level = [&] (std::set<int> tracks) -> float   // what an export of these plays, a second in
+    {
+        eng.rebuild();
+        Engine::ExportSettings s;
+        s.mix = true;
+        s.startBeat = 0.0;
+        s.endBeat = 4.0;
+        s.tailSeconds = 0.0;
+        s.folder = dir.getNonexistentChildFile ("Export", "");
+        s.baseName = "Song";
+        s.trackIds = tracks;
+        StringArray files;
+        if (eng.exportAudio (s, [] (double) { return true; }, files).failed() || files.isEmpty())
+            return -1.0f;
+        std::unique_ptr<AudioFormatReader> r (pool.formats.createReaderFor (File (files[0])));
+        AudioBuffer<float> b (2, 1);
+        r->read (&b, 0, 1, 48000, true, true);
+        return b.getSample (0, 0);
+    };
+    check (missing::find (e).empty() && missing::find (e).summary().isEmpty(), "nothing is missing to start with");
+    e.commitUndoStep();
+    drums->clips[0].gainDb = -6.0f;
+    e.changed();
+    e.commitUndoStep();
+    drums->clips[0].gainDb = 0.0f;
+    e.changed();
+    e.commitUndoStep();
+
+    // The Audio folder is moved away, as if somebody tidied up.
+    pool.purgeUnused();
+    e.sendSynchronousChangeMessage();
+    const auto moved = away.getChildFile ("Old/My Song/Audio");
+    put (moved.getChildFile ("Kick.wav"), wave (0.5f));
+    put (moved.getChildFile ("Vox 1.wav"), wave (0.25f));
+    put (moved.getChildFile ("Pad.wav"), wave (0.125f));
+    Edit f;   // opened afresh, so nothing has the files open
+    eng.setEdit (nullptr);
+    auto noPlugins = [] (const PluginDescription& d, const MemoryBlock& st, bool)
+    { auto slot = std::make_shared<PluginSlot>(); slot->description = d; slot->savedState = st; return slot; };
+    {
+        auto serum = std::make_shared<PluginSlot>();
+        serum->description.name = "Serum 2";
+        serum->description.manufacturerName = "Xfer Records";
+        serum->description.pluginFormatName = "VST3";
+        lead->plugins.push_back (serum);
+        drums->plugins.push_back (serum);
+    }
+    f.workDir = song;
+    f.loadFrom (JSON::parse (JSON::toString (e.toVar (false))), song, noPlugins);
+    f.projectFile = e.projectFile;
+    pool.purgeUnused();
+    song.getChildFile ("Audio").deleteRecursively();
+    pool.purgeUnused();
+    eng.setEdit (&f);
+
+    auto gone = missing::find (f);
+    check (gone.audio.size() == 3 && gone.audio[0].file == kick && gone.audio[0].usedBy.joinIntoString ("; ") == "\"Drums\" (2 clips)"
+               && gone.audio[1].usedBy[0] == "\"Lead\" (1 clip)" && gone.audio[2].usedBy[0] == "\"Lead\" (1 launch clip)",
+           "each missing file once, with the tracks that use it, launch clips too");
+    check (gone.plugins.size() == 1 && gone.plugins[0].name == "Serum 2" && gone.plugins[0].tracks == StringArray ({ "Drums", "Lead" }),
+           "a missing plug-in once, with its tracks");
+    check (gone.summary() == "3 audio files and Serum 2 are missing", "in a few words: " + gone.summary());
+    check (missing::find (f, { f.tracks[0]->id }).audio.size() == 1, "an export of one track is only missing what it plays");
+    check (std::abs (gone.audio[0].secondsUsed - 2.0) < 1.0e-6, "how much of the file the song plays");
+    check (level ({ f.tracks[0]->id }) == 0.0f, "missing audio is silent in an export");
+
+    // Which file is the right one.
+    {
+        const auto decoy = put (away.getChildFile ("Other Song/Audio/Kick.wav"), wave (0.9f));
+        auto r = missing::search (gone.audio, away);
+        check (r.found.size() == 3 && r.found[kick.getFullPathName()] == moved.getChildFile ("Kick.wav") && r.unsure.isEmpty(),
+               "of two files with the name, the one from the song's own folder");
+        r = missing::search ({ gone.audio[0] }, away.getChildFile ("Other Song"));
+        check (r.found.size() == 1, "a file alone with the name is found");
+        put (away.getChildFile ("Third Song/Audio/Kick.wav"), wave (0.8f));
+        moved.getChildFile ("Kick.wav").moveFileTo (dir.getChildFile ("kept.wav"));
+        r = missing::search ({ gone.audio[0] }, away);
+        check (r.found.empty() && r.unsure == StringArray ("Kick.wav"), "two different ones that fit as well: it doesn't guess");
+        decoy.copyFileTo (away.getChildFile ("Third Song/Audio/Kick.wav"));
+        check (missing::search ({ gone.audio[0] }, away).found.size() == 1, "two copies of the same file: either will do");
+        put (decoy, wave (0.9f, 4800));
+        put (away.getChildFile ("Third Song/Audio/Kick.wav"), wave (0.9f, 4800));
+        r = missing::search ({ gone.audio[0] }, away);
+        check (r.found.empty() && r.unsure.size() == 1, "one that's too short for what the song plays isn't taken");
+        away.getChildFile ("Third Song").deleteRecursively();
+        decoy.replaceWithText ("not audio");
+        r = missing::search ({ gone.audio[0] }, away);
+        check (r.found.empty() && r.unsure.isEmpty(), "nor one that isn't audio");
+        away.getChildFile ("Other Song").deleteRecursively();
+        dir.getChildFile ("kept.wav").moveFileTo (moved.getChildFile ("Kick.wav"));
+        check (missing::search (gone.audio, away, [] { return false; }).stopped, "a search can be stopped");
+        check (missing::search (gone.audio, away, {}, false).found.empty(), "looking beside a file doesn't go into folders");
+    }
+
+    // The assistant, which does what the window does.
+    assistant::Tools tools (f, eng);
+    String status;
+    auto call = [&] (const char* tool, const String& json)
+    {
+        const auto r = tools.call (tool, JSON::parse (json), status);
+        return ((bool) r["isError"] ? String ("ERROR ") : String()) + r["content"][0]["text"].toString();
+    };
+    auto quoted = [] (const File& x) { return JSON::toString (var (x.getFullPathName())); };
+    const auto session = JSON::parse (call ("describe_session", "{}"));
+    check (session["missing"]["audio_files"].size() == 3 && session["missing"]["plugins"][0]["plugin"].toString() == "Serum 2",
+           "describe_session lists what's missing");
+    check ((bool) JSON::parse (call ("describe_track", R"({"track":"Drums"})"))["clip_list"][0]["file_missing"], "describe_track marks the clip");
+    check (call ("missing_files", "{}").contains ("Vox 1.wav"), "missing_files get lists them");
+    check (call ("missing_files", R"({"action":"search"})").startsWith ("ERROR")
+               && call ("missing_files", R"({"action":"locate","file":"Nope.wav","found_at":"/x.wav"})").startsWith ("ERROR")
+               && call ("missing_files", R"({"action":"wobble"})").startsWith ("ERROR") && missing::find (f) == gone,
+           "no folder, a file that isn't missing or an unknown action is refused, and changes nothing");
+    check (assistant::SessionWatch::changesSong ("missing_files", JSON::parse (R"({"action":"search"})"))
+               && ! assistant::SessionWatch::changesSong ("missing_files", JSON::parse (R"({"action":"get"})")),
+           "search and locate change the song, get doesn't");
+
+    f.dirty = false;
+    auto text = call ("missing_files", R"({"action":"locate","file":"Vox 1.wav","found_at":)" + quoted (moved.getChildFile ("Vox 1.wav")) + "}");
+    check (text.startsWith ("Found") && f.tracks[1]->clips[0].file == vox && vox.existsAsFile(), "locate copies it into the song's Audio folder: " + text.upToFirstOccurrenceOf ("\n", false, false));
+    const int depth = f.getUndoDepth();
+    text = call ("missing_files", R"({"action":"search","folder":)" + quoted (away) + "}");
+    check (missing::find (f).audio.empty() && kick.existsAsFile() && pad.existsAsFile(), "search finds the rest");
+    f.commitUndoStep();
+    check (f.getUndoDepth() == depth, "finding files isn't an undo step");
+    check (std::abs (level ({ f.tracks[0]->id }) - 0.5f) < 0.01f, "and the song plays them again");
+    check (call ("missing_files", R"({"action":"search","folder":)" + quoted (away) + "}").startsWith ("ERROR"), "with none missing, there's nothing to search for");
+    eng.audioDeviceStopped();
+    eng.setEdit (nullptr);
+
+    // Found under another name: undo goes to the file that was found, not back to the missing one.
+    {
+        Engine en (host, pool, props);
+        Edit g;
+        g.sampleRate = 48000.0;
+        g.workDir = song;
+        en.setEdit (&g);
+        auto t = g.addTrack (TrackKind::audio, "T");
+        auto c = clip (song.getChildFile ("Audio/Gone.wav"), 0.0);
+        t->clips = { c };
+        g.commitUndoStep();
+        t->clips[0].start = 4.0;
+        g.changed();
+        g.commitUndoStep();
+        g.dirty = false;
+        en.useFoundFiles ({ { song.getChildFile ("Audio/Gone.wav").getFullPathName(), kick } });
+        check (t->clips[0].file == kick && g.dirty, "a file with another name: the clip plays it, and the song needs saving");
+        g.undo();
+        check (t->clips[0].start == 0.0 && t->clips[0].file == kick, "undo keeps to the file that was found");
+        g.dirty = false;
+        en.useFoundFiles ({ { kick.getFullPathName(), kick } });
+        check (! g.dirty, "a file that's back where it was doesn't need saving");
+        en.setEdit (nullptr);
+    }
+
+    // The window.
+    {
+        AppContext ctx { f, eng, host, pool, props };
+        auto content = MissingWindow::makeContent (ctx, gone, {});
+        auto button = [&] (const String& name) -> Button*
+        {
+            Button* found = nullptr;
+            std::function<void (Component&)> look = [&] (Component& c)
+            {
+                if (auto* b = dynamic_cast<Button*> (&c); b != nullptr && b->getButtonText() == name && b->isVisible())
+                    found = b;
+                for (auto* child : c.getChildren()) look (*child);
+            };
+            look (*content);
+            return found;
+        };
+        check (button ("Locate...") != nullptr && button ("Search a Folder...")->isEnabled() && button ("Scan for Plug-ins")->isEnabled(),
+               "the window offers Locate, Search a Folder and Scan");
+        if (const auto shot = SystemStats::getEnvironmentVariable ("LATHE_TEST_PICTURES", {}); shot.isNotEmpty())
+        {
+            FileOutputStream out (File (shot).getChildFile ("missing-window.png"));
+            PNGImageFormat().writeImageToStream (content->createComponentSnapshot (content->getLocalBounds(), true, 2.0f), out);
+        }
+        content = MissingWindow::makeContent (ctx, {}, {});
+        check (button ("Locate...") == nullptr && ! button ("Search a Folder...")->isEnabled(), "with nothing missing there's nothing to do");
+    }
+    dir.deleteRecursively();
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI juce;
@@ -9646,6 +9867,7 @@ int main (int argc, char** argv)
     }
 
     testKeepingTakes (host, pool, props);
+    testMissing (host, pool, props);
 
     std::cout << "Asking for text, and scrolling over faders" << std::endl;
     {
@@ -16312,7 +16534,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 32 && listed["id"].toString() == "a", "tools/list has the thirty-two tools (range is the newest)");
+        check (listed["result"]["tools"].size() == 33 && listed["id"].toString() == "a", "tools/list has the thirty-three tools (missing_files is the newest)");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);

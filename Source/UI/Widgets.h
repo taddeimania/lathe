@@ -78,6 +78,9 @@ struct AppContext
     std::function<void (int trackId, int clipId)> openClipEditor;
     std::function<void (const String&)> showStatus;
     std::function<void()> openPluginBrowser;
+    std::function<void()> showMissing;   // File > Missing Files and Plug-ins
+    /** Full paths of the audio files the song uses that aren't there, as last looked for. */
+    std::set<String> missingFiles;
     std::function<void()> showDevices;   // opens the device panel (plug-ins and EQ) for the selected track
     NotesController* notes = nullptr;    // notes on the open song (set once the cloud is up)
     Compare* compare = nullptr;          // the Compare window's versions (set by MainComponent)

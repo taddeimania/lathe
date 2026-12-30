@@ -14,6 +14,7 @@
 #include "UpdateNotice.h"
 #include "GettingStartedCard.h"
 #include "../Control/UserMaps.h"
+#include "MissingWindow.h"
 
 namespace lathe
 {
@@ -158,6 +159,20 @@ private:
         TextButton putBack { "Put My Changes Back" }, forget { "Forget Them..." };
     } setAsideBar;
     void showSetAsideBar();
+    /** Under the transport when the song that was opened has audio files or plug-ins that aren't on
+        this computer: what, and a way to put it right. */
+    struct MissingBar : public Component
+    {
+        MissingBar();
+        void resized() override;
+        void paint (Graphics&) override;
+        Label text;
+        TextButton show { "Show..." }, close { "Hide" };
+    } missingBar;
+    missing::List missingNow;
+    bool missingHidden = false;   // Hide, until another song is opened
+    /** Looks for what's missing again. `opened`: another song has just been opened. */
+    void refreshMissing (bool opened = false);
     /** Under the transport while an AI app is working in the session: what it did last, and Pause
         (Continue while paused). Paused, the assistant is turned away at its next step. */
     struct AssistantBar : public Component

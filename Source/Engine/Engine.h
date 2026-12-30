@@ -287,6 +287,10 @@ public:
     std::shared_ptr<PluginSlot> remakeSlot (PluginSlot& slot, bool separate, String& error);
     void prepareSlot (PluginSlot&);
     PluginHost& getPluginHost() noexcept   { return host; }
+    /** Missing audio that has been found (Model/Missing.h): full path the song had -> where it is
+        now (the same path when the file simply came back). Not an undo step, and undo keeps to the
+        new places. Message thread. */
+    void useFoundFiles (const std::map<String, File>&);
     AudioPool& getPool() noexcept          { return pool; }
 
     // --- export

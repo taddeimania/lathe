@@ -83,6 +83,139 @@ Tools::Tools (Edit& e, Engine& en) : edit (e), engine (en)
 }
 
 //==============================================================================
+var Tools::missingSummary (const missing::List& gone) const
+{
+    var o = obj();
+    if (! gone.audio.empty())
+    {
+        Array<var> list;
+        for (auto& a : gone.audio)
+        {
+            var f = obj();
+            set (f, "file", a.file.getFileName());
+            set (f, "expected_in", a.file.getParentDirectory().getFullPathName());
+            set (f, "used_by", a.usedBy.joinIntoString (", "));
+            list.add (f);
+        }
+        set (o, "audio_files", list);
+    }
+    if (! gone.plugins.empty())
+    {
+        Array<var> list;
+        for (auto& p : gone.plugins)
+        {
+            var po = obj();
+            set (po, "plugin", p.name);
+            set (po, "maker", p.maker);
+            set (po, "format", p.format);
+            set (po, "tracks", p.tracks.joinIntoString (", "));
+            list.add (po);
+        }
+        set (o, "plugins", list);
+    }
+    return o;
+}
+
+/** File > Missing Files and Plug-ins, as the person uses it. */
+var Tools::missingFiles (const var& args, String& status)
+{
+    const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
+    if (! StringArray { "get", "search", "locate", "scan_plugins" }.contains (action))
+        return toolText ("action is get, search, locate or scan_plugins.", true);
+
+    auto gone = missing::find (edit);
+    auto report = [this] (const String& first)
+    {
+        const auto now = missing::find (edit);
+        return toolText (first + (now.empty() ? String ("Nothing is missing.") : "Missing now:\n" + JSON::toString (missingSummary (now), true, 4)));
+    };
+    if (action == "get")
+        return report ({});
+    if (action == "scan_plugins")
+    {
+        engine.getPluginHost().startScan (false);
+        status = "Scanning for plug-ins";
+        return toolText ("Scanning in the background. Missing plug-ins that turn up load into the song when it's done; get says what's still missing.");
+    }
+    if (gone.audio.empty())
+        return toolText ("No audio files are missing. Nothing was changed.", true);
+
+    auto path = [&args] (const char* key) -> File
+    {
+        const auto p = args.getProperty (key, {}).toString().trim();
+        const auto full = p.startsWith ("~") ? File::getSpecialLocation (File::userHomeDirectory).getFullPathName() + p.substring (1) : p;
+        return File::isAbsolutePath (full) ? File (full) : File();
+    };
+
+    std::map<String, File> sources;
+    String notes;
+    if (action == "search")
+    {
+        const auto folder = path ("folder");
+        if (! folder.isDirectory())
+            return toolText ("search needs a folder that's there, as a full path. Nothing was changed.", true);
+        const auto giveUp = Time::getMillisecondCounter() + 10000;   // Lathe waits meanwhile
+        auto found = missing::search (gone.audio, folder, [giveUp] { return Time::getMillisecondCounter() < giveUp; });
+        sources = std::move (found.found);
+        if (! found.unsure.isEmpty())
+            notes << "Not sure about " << found.unsure.joinIntoString (", ") << ": there are different files with that name, or it's shorter than what the song plays. "
+                     "Ask the person which file it is, then use locate.\n";
+        if (found.stopped)
+            notes << "The search stopped after 10 seconds: that folder is big, so there may be more. Try a smaller one.\n";
+    }
+    else
+    {
+        const auto name = args.getProperty ("file", {}).toString().trim();
+        const auto with = path ("found_at");
+        const missing::AudioFile* wanted = nullptr;
+        int matches = 0;
+        for (auto& a : gone.audio)
+            if (a.file.getFileName().equalsIgnoreCase (name) || a.file.getFullPathName() == name)
+            {
+                wanted = &a;
+                ++matches;
+            }
+        if (matches != 1)
+            return toolText (matches == 0 ? "\"" + name + "\" isn't one of the missing files (get lists them). Nothing was changed."
+                                          : "More than one missing file is called \"" + name + "\": give its full path (expected_in, then the name). Nothing was changed.", true);
+        if (! with.existsAsFile())
+            return toolText ("locate needs found_at: the full path of an audio file that's there. Nothing was changed.", true);
+        sources[wanted->file.getFullPathName()] = with;
+    }
+
+    std::map<String, File> found;
+    edit.ensureWorkDir();
+    for (auto& [missingPath, source] : sources)
+    {
+        if (missing::playsInPlace (source, edit.workDir, edit.sampleRate))
+        {
+            found[missingPath] = source;
+            continue;
+        }
+        String error;
+        const auto copy = engine.getPool().importFile (source, edit.getAudioDir(), edit.sampleRate, error);
+        if (copy.existsAsFile())
+            found[missingPath] = copy;
+        else
+            notes << error << "\n";
+    }
+    if (found.empty())
+    {
+        if (action == "locate")
+            return toolText (notes + "Nothing was changed.", true);
+        return report ("None of them turned up there. " + notes);
+    }
+
+    engine.useFoundFiles (found);
+    String text;
+    for (auto& [missingPath, file] : found)
+        text << "- " << File (missingPath).getFileName() << ": from " << sources[missingPath].getFullPathName()
+             << (file == sources[missingPath] ? "" : " (copied into the song's Audio folder)") << "\n";
+    status = "Found " + String ((int) found.size()) + (found.size() == 1 ? " missing audio file" : " missing audio files");
+    return report ("Found:\n" + text + notes + (edit.dirty ? "Not an undo step. Save the song to keep it.\n" : "Not an undo step.\n"));
+}
+
+//==============================================================================
 var Tools::call (const String& name, const var& args, String& status)
 {
     if (isLongTool (name))   // they play for a while: Service::callLongTool runs them (startLongTool)
@@ -148,6 +281,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return controllerMap (args, status);
     if (name == "range")
         return rangeTool (args, status);
+    if (name == "missing_files")
+        return missingFiles (args, status);
 
     return toolText ("Unknown tool: " + name, true);
 }
@@ -404,6 +539,9 @@ var Tools::describeSession() const
     if (! edit.songMappings.empty())
         set (o, "song_mappings", songMappingsSummary());
 
+    if (const auto gone = missing::find (edit); ! gone.empty())
+        set (o, "missing", missingSummary (gone));   // the missing_files tool
+
     Array<var> problems;
     for (auto& p : findProblems())
         problems.add (p);
@@ -638,6 +776,8 @@ var Tools::describeTrack (const Track& t) const
         else
         {
             set (co, "file", c.file.getFileName());
+            if (! c.file.existsAsFile())
+                set (co, "file_missing", true);   // silent: the missing_files tool
             set (co, "gain_db", rounded (c.gainDb, 0.1));
             if (c.hasTempoPitch())   // clip_tempo_pitch: its own tempo, pitch and key
                 set (co, "tempo_pitch", tempoPitchOf (t, c));
@@ -3619,8 +3759,8 @@ var Tools::saveProject (const var& args, String& status)
 class Tools::Exporter : private Thread
 {
 public:
-    Exporter (Engine& e, Engine::ExportSettings s, std::shared_ptr<Job> j, std::function<void (const String&)> say)
-        : Thread ("Lathe assistant export"), engine (e), settings (std::move (s)), job (std::move (j)), showStatus (std::move (say))
+    Exporter (Engine& e, Engine::ExportSettings s, std::shared_ptr<Job> j, var gone, std::function<void (const String&)> say)
+        : Thread ("Lathe assistant export"), engine (e), settings (std::move (s)), job (std::move (j)), missingFromIt (std::move (gone)), showStatus (std::move (say))
     {
         startThread();
     }
@@ -3665,6 +3805,8 @@ private:
             list.add (o);
         }
         set (out, "files", list);
+        if (! missingFromIt.isVoid())
+            set (out, "missing_from_it", missingFromIt);   // silent in the export: tell the person
         set (out, "render_seconds", rounded ((Time::getMillisecondCounterHiRes() - started) / 1000.0, 0.1));
         finish (toolText (JSON::toString (out, true, 4)),
                 "AI assistant: exported " + String (files.size()) + (files.size() == 1 ? " file" : " files") + " to "
@@ -3706,6 +3848,7 @@ private:
 
     Engine& engine;
     Engine::ExportSettings settings;
+    var missingFromIt;
     std::shared_ptr<Job> job;
     std::function<void (const String&)> showStatus;
 };
@@ -3798,7 +3941,8 @@ std::shared_ptr<Tools::Job> Tools::startExport (const var& args, var& immediate)
     if (showStatus)
         showStatus ("AI assistant: exporting " + edit.getName() + "...");
     auto job = std::make_shared<Job>();
-    exporter = std::make_unique<Exporter> (engine, s, job, showStatus);
+    const auto gone = missing::find (edit, s.trackIds);
+    exporter = std::make_unique<Exporter> (engine, s, job, gone.empty() ? var() : missingSummary (gone), showStatus);
     return job;
 }
 

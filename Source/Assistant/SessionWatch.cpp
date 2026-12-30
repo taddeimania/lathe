@@ -157,6 +157,11 @@ bool SessionWatch::changesSong (const String& tool, const var& args)
         const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
         return action == "cut" || action == "delete" || action == "paste" || action == "bounce";
     }
+    if (tool == "missing_files")
+    {
+        const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
+        return action == "search" || action == "locate";
+    }
     return tool == "edit_session" || tool == "write_notes" || tool == "set_plugin_params" || tool == "import_midi" || tool == "convert_to_midi"
         || tool == "drum_sampler" || tool == "keys_sampler" || tool == "drum_pattern" || tool == "clip_tempo_pitch";
 }

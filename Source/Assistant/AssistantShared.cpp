@@ -970,6 +970,21 @@ var toolDefinitions()
                          false));
     }
 
+    tools.add (tool ("missing_files", "Find missing audio files and plug-ins",
+                     "What the open song uses that isn't on this computer (File > Missing Files and Plug-ins in Lathe): audio files that "
+                     "were moved or deleted, which are silent, and plug-ins that aren't installed, whose settings are kept. "
+                     "Actions: get (what's missing and which tracks use it), search (looks for every missing audio file by name in a "
+                     "folder and the folders in it, and puts the ones it's sure of back in the song; different files with the same name are left for "
+                     "the person to pick), locate (one missing file is this one: file and found_at) and scan_plugins (looks for newly "
+                     "installed plug-ins, and loads missing ones that turn up). A file from outside the song's folder is copied into "
+                     "its Audio folder. Not undo steps; save the song to keep what was found. Only search folders the person named.",
+                     schema ({ { "action", prop ("string", "get (default), search, locate or scan_plugins") },
+                               { "folder", prop ("string", "search: the folder to look in, as a full path") },
+                               { "file", prop ("string", "locate: the missing file's name, as get gives it") },
+                               { "found_at", prop ("string", "locate: the full path of the audio file to use for it") } },
+                             {}),
+                     false));
+
     tools.add (tool ("measure_performance", "Measure CPU use",
                      "Plays part of the project for real and times every audio block, the way a CPU meter does: mean, "
                      "99th-percentile and peak load (share of each block's deadline; over 100% is a dropout), blocks that "

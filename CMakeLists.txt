@@ -186,6 +186,7 @@ target_sources(Lathe PRIVATE
     Source/Model/Edit.cpp
     Source/Model/Session.cpp
     Source/Model/Range.cpp
+    Source/Model/Missing.cpp
     Source/Control/ControlMap.cpp
     Source/Control/ControlSurfaces.cpp
     Source/Control/BuiltinMaps.cpp
@@ -239,6 +240,7 @@ target_sources(Lathe PRIVATE
     Source/UI/CloudLinks.cpp
     Source/UI/Notes.cpp
     Source/UI/UndoHistory.cpp
+    Source/UI/MissingWindow.cpp
     Source/UI/PlayAlong.cpp
     Source/UI/CompareWindow.cpp
     Source/UI/UpdateNotice.cpp
@@ -443,6 +445,7 @@ if(LATHE_BUILD_TESTS)
         Source/Model/Edit.cpp
         Source/Model/Session.cpp
         Source/Model/Range.cpp
+        Source/Model/Missing.cpp
         Source/Control/ControlMap.cpp
         Source/Control/ControlSurfaces.cpp
         Source/Control/BuiltinMaps.cpp
@@ -491,6 +494,7 @@ if(LATHE_BUILD_TESTS)
         Source/UI/ControllerMaps.cpp   # Settings > Control surfaces
         Source/UI/CloudLinks.cpp
         Source/UI/UndoHistory.cpp
+        Source/UI/MissingWindow.cpp
         Source/UI/PlayAlong.cpp
         Source/UI/Mixer.cpp
         Source/UI/AutomationLane.cpp

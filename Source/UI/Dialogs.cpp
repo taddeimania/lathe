@@ -1,4 +1,5 @@
 #include "Dialogs.h"
+#include "../Model/Missing.h"
 #include "../Control/ControlSurfaces.h"
 #include "ControllerMaps.h"
 #include "../Cloud/Milestones.h"
@@ -867,7 +868,37 @@ private:
             dw->exitModalState (0);
     }
 
-    void startExport()
+    /** Something the export plays isn't here: it would be silent, so say so first. */
+    bool missingAnything (const std::set<int>& chosen)
+    {
+        const auto gone = missing::find (ctx.edit, chosen);
+        if (gone.empty())
+            return false;
+        auto options = MessageBoxOptions()
+                           .withIconType (MessageBoxIconType::WarningIcon)
+                           .withTitle ("Export without what's missing?")
+                           .withMessage (gone.summary() + ". Missing audio and instruments will be silent in the export, and missing effects won't be heard.")
+                           .withButton ("Export Anyway")
+                           .withButton ("Show What's Missing")
+                           .withButton ("Cancel");
+        AlertWindow::showAsync (options, [self = Component::SafePointer<ExportPanel> (this)] (int button)
+        {
+            if (self == nullptr)
+                return;
+            if (button == 1)
+                self->startExport (true);
+            else if (button == 2)
+            {
+                auto show = self->ctx.showMissing;
+                self->close();
+                if (show)
+                    MessageManager::callAsync (show);
+            }
+        });
+        return true;
+    }
+
+    void startExport (bool evenIfMissing = false)
     {
         auto& edit = ctx.edit;
         if (! mix.getToggleState() && ! stems.getToggleState())
@@ -881,6 +912,8 @@ private:
             ctx.showStatus ("Tick at least one track to export.");
             return;
         }
+        if (! evenIfMissing && missingAnything (chosen))
+            return;
         if (ctx.engine.isPlaying())
             ctx.engine.stop();
 

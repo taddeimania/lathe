@@ -239,3 +239,5 @@ If a plug-in crashes Lathe while a song is opening (some can't take settings sav
 ## Plug-ins someone else doesn't have
 
 A song with a plug-in that isn't installed on this computer still opens, and nothing is lost. The plug-in shows in red ("Not installed. Settings are kept.") and keeps its settings, so it sounds as it did once it's installed again. Until then, a missing effect is skipped (the track plays dry) and a missing instrument is silent. You can still mix, move, bypass or remove it.
+
+A bar under the transport says which plug-ins are missing when the song opens. Once you've installed one, choose **Scan for Plug-ins** in [File > Missing Files and Plug-ins](project-files.md#missing-files-and-plug-ins) and it loads into the song.

@@ -51,6 +51,12 @@ AudioThumbnail& AudioPool::getThumbnail (const File& file)
     return ref;
 }
 
+void AudioPool::refreshThumbnail (const File& file)
+{
+    if (auto it = thumbnails.find (file.getFullPathName()); it != thumbnails.end())
+        it->second->setSource (new FileInputSource (file));
+}
+
 void AudioPool::purgeUnused()
 {
     stretches->purgeUnused();

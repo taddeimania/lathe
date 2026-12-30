@@ -39,6 +39,9 @@ public:
     /** Waveform overview for drawing. Loads in the background; listeners get a change message. */
     AudioThumbnail& getThumbnail (const File&);
 
+    /** The file has turned up, or changed: its waveform is read again. */
+    void refreshThumbnail (const File&);
+
     /** Copies an audio file into the project's Audio folder as a WAV at the project
         sample rate (converting format and rate if needed). Returns the new file.
         `progress` gets 0..1 as it goes and returns false to stop (nothing is left behind, and

@@ -2697,6 +2697,24 @@ void Engine::finishRecording()
     session->noteFile.deleteFile();   // last: the takes are in the song, and it's been autosaved
 }
 
+void Engine::useFoundFiles (const std::map<String, File>& found)
+{
+    if (edit == nullptr || found.empty())
+        return;
+    edit->relinkAudioFiles (found);   // samplers read their samples again, even at the same path
+    bool moved = false;
+    for (auto& [path, file] : found)
+    {
+        pool.refreshThumbnail (file);
+        moved = moved || file.getFullPathName() != path;
+    }
+    if (moved)
+        edit->changed();
+    rebuild();
+    edit->needsRebuild = false;
+    edit->sendChangeMessage();
+}
+
 String Engine::missingInput (const Track& t) const
 {
     if (t.input.channel < 0)

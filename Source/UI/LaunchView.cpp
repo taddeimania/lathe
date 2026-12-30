@@ -550,7 +550,8 @@ void LaunchView::paintCell (Graphics& g, int track, int row, const Engine::Sessi
             g.drawText (mark, text.removeFromRight (14.0f), Justification::centredRight, false);
         }
         g.setFont (theme::font (12.0f, playing));
-        g.drawText (c->name, text, Justification::centredLeft, true);
+        const bool gone = c->kind == ClipKind::audio && ctx.missingFiles.count (c->file.getFullPathName()) > 0;
+        g.drawText (gone ? "Missing: " + c->file.getFileName() : c->name, text, Justification::centredLeft, true);
 
         if (playing)
         {

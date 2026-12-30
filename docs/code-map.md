@@ -3,6 +3,8 @@
 ```
 Source/
   Model/Edit.*          project model, clip split/trim/clear, clip tempo/pitch and key matching, duplicating a track, undo (with step labels and who), JSON, monitor (cue) mixes
+  Model/Missing.*       audio files and plug-ins the song uses that aren't here: listing them, and looking for files in a folder
+                        (UI/MissingWindow.* is the window, Engine::useFoundFiles puts them in the song)
   Model/Range.cpp       range selection (docs/arranging.md, "Selecting a range"): copy, delete and paste a span of bars on some tracks,
                         clips cut at the edges (Edit::clipPart), automation points and LFO regions with it (Automation.cpp's pointsOver,
                         lfosOver, cutLfos), lanes retargeted on paste; the UI's range is AppContext::range, drawn and dragged in UI/Arrangement.cpp,

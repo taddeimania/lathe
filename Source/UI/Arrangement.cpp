@@ -1448,8 +1448,15 @@ public:
             }
             else if (! c.file.existsAsFile())
             {
-                g.setColour (theme::record);
-                g.drawText ("Missing: " + c.file.getFileName(), body.reduced (4.0f), Justification::topLeft, true);
+                // Light on dark, so it reads on any track colour.
+                const auto text = "Missing: " + c.file.getFileName();
+                g.setFont (theme::font (12.0f, true));
+                auto strip = body.reduced (4.0f).removeFromTop (18.0f);
+                strip = strip.withWidth (jmin (strip.getWidth(), GlyphArrangement::getStringWidth (g.getCurrentFont(), text) + 14.0f));
+                g.setColour (theme::lane.withAlpha (0.9f));
+                g.fillRoundedRectangle (strip, 3.0f);
+                g.setColour (theme::text);
+                g.drawText (text, strip.reduced (6.0f, 0.0f), Justification::centredLeft, true);
             }
 
             // A tempo or pitch change plays once its audio is rendered: until then, say so.

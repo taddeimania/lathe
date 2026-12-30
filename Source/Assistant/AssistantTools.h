@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Engine/Engine.h"
+#include "../Model/Missing.h"
 
 namespace lathe { class Compare; }
 namespace lathe::control { class ControlSurfaces; }
@@ -110,6 +111,9 @@ private:
 
     var getNotes (const var& args) const;
     var gettingStarted (const var& args, String& status);
+    /** What the song uses that isn't on this computer, and finding it (File > Missing Files and Plug-ins). */
+    var missingFiles (const var& args, String& status);
+    var missingSummary (const missing::List&) const;
     var writeNotes (const var& args, String& status);
     var importMidi (const var& args, String& status);
     var convertToMidi (const var& args, String& status);

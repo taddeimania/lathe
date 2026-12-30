@@ -30,7 +30,7 @@ namespace menu
 {
     enum
     {
-        newProject = 1, open, save, saveAs, saveTemplate, importAudio, exportAudio, showFolder, quit, openWelcome, importMidi, exportMidi, importFolder,
+        newProject = 1, open, save, saveAs, saveTemplate, importAudio, exportAudio, showFolder, quit, openWelcome, importMidi, exportMidi, importFolder, missingFiles,
         undo = 100, redo, undoHistory, compareMixes, deleteClip, duplicate, split, cutClips, copyClips, pasteClips, joinClips, selectAllClips, rename,
         bounceRange, deselectRange,
         addAudio = 200, addMidi, addReturn, deleteTrack, groupTracks, ungroupTracks,
@@ -549,6 +549,16 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     setAsideBar.forget.onClick = [this] { if (cloud != nullptr) cloud->forgetSetAside(); };
     addChildComponent (setAsideBar);
 
+    // Audio files or plug-ins the song uses that aren't on this computer.
+    ctx.showMissing = [this]
+    {
+        refreshMissing();
+        MissingWindow::show (ctx, missingNow, [this] { refreshMissing(); });
+    };
+    missingBar.show.onClick = [this] { ctx.showMissing(); };
+    missingBar.close.onClick = [this] { missingHidden = true; refreshMissing(); };
+    addChildComponent (missingBar);
+
     // While an AI app works in the session: what it's doing, and a way to make it stop and wait.
     assistantBar.pause.onClick = [this]
     {
@@ -585,6 +595,7 @@ MainComponent::~MainComponent()
     engine.onRecordingProblem = nullptr;
     opener.reset();   // plug-ins it loaded go before the host that made them
     UndoHistoryWindow::closeIfOpen();
+    MissingWindow::closeIfOpen();
     PlayAlongWindow::closeIfOpen();
     CompareWindow::closeIfOpen();
     globalkeys::uninstall();
@@ -940,6 +951,7 @@ void MainComponent::newProject (const File& templateFile, bool blank)
     if (cloud != nullptr)
         cloud->projectChanged();
 
+    refreshMissing (true);
     setStatus ((missing.isEmpty() ? (templateFile.existsAsFile() ? "New project from template \"" + templateFile.getFileNameWithoutExtension() + "\"" : String ("New project"))
                                   : "Missing plug-ins: " + missing.joinIntoString (", ")) + rateNote);
 }
@@ -1102,16 +1114,13 @@ void MainComponent::finishLoading (const File& file, const var& data, const Edit
     if (cloud != nullptr)
         cloud->projectChanged();
 
-    int missingAudio = 0;
-    for (auto& f : edit.audioFilesUsed())
-        if (! f.existsAsFile())
-            ++missingAudio;
+    refreshMissing (true);
 
     StringArray problems;
     if (! missing.isEmpty())
         problems.add ("missing plug-ins: " + missing.joinIntoString (", "));
-    if (missingAudio > 0)
-        problems.add (String (missingAudio) + " audio file(s) not found");
+    if (const int n = (int) missingNow.audio.size(); n > 0)
+        problems.add (n == 1 ? String ("1 audio file not found") : String (n) + " audio files not found");
     if (engine.getSampleRate() > 0 && std::abs (engine.getSampleRate() - edit.sampleRate) > 0.5)
         problems.add ("project is " + String (edit.sampleRate / 1000.0, 1) + " kHz but the device runs at "
                       + String (engine.getSampleRate() / 1000.0, 1) + " kHz");
@@ -1487,6 +1496,7 @@ void MainComponent::reloadMissingPlugins()
     {
         edit.changed();
         setStatus ("Loaded " + String (reloaded) + " plug-in(s) that were missing before the scan.");
+        refreshMissing();
     }
 }
 
@@ -1795,6 +1805,8 @@ void MainComponent::timerCallback()
             }
         }
         updateTitle();
+        if (ticks % 60 == 0 && ! missingNow.empty() && ! engine.isRecording())
+            refreshMissing();   // files put back, clips deleted, plug-ins installed
 
         if (++lastAutosave >= 60)
         {
@@ -1979,6 +1991,74 @@ void MainComponent::showSetAsideBar()
     }
 }
 
+MainComponent::MissingBar::MissingBar()
+{
+    text.setFont (theme::font (13.0f));
+    text.setColour (Label::textColourId, theme::text);
+    text.setBorderSize ({ 0, 12, 0, 12 });
+    text.setMinimumHorizontalScale (1.0f);
+    addAndMakeVisible (text);
+    addAndMakeVisible (show);
+    close.setTooltip ("File > Missing Files and Plug-ins still shows them");
+    addAndMakeVisible (close);
+}
+
+void MainComponent::MissingBar::resized()
+{
+    auto r = getLocalBounds().reduced (6, 3);
+    close.setBounds (r.removeFromRight (70));
+    r.removeFromRight (6);
+    show.setBounds (r.removeFromRight (90));
+    text.setBounds (r);
+}
+
+void MainComponent::MissingBar::paint (Graphics& g)
+{
+    g.fillAll (theme::panelRaised);
+    g.setColour (theme::record);
+    g.fillRect (0, 0, 3, getHeight());
+}
+
+void MainComponent::refreshMissing (bool opened)
+{
+    if (forScreenshots)
+        return;
+    if (opened)
+    {
+        missingHidden = false;
+        missingNow = {};
+    }
+    auto now = missing::find (edit);
+
+    // Files that are back where they were (a disk plugged in again): play and draw them.
+    std::map<String, File> back;
+    for (auto& a : missingNow.audio)
+        if (a.file.existsAsFile())
+            back[a.file.getFullPathName()] = a.file;
+    if (! back.empty())
+        engine.useFoundFiles (back);
+
+    const bool changed = now != missingNow;
+    missingNow = std::move (now);
+    if (changed || opened)
+    {
+        ctx.missingFiles.clear();
+        for (auto& a : missingNow.audio)
+            ctx.missingFiles.insert (a.file.getFullPathName());
+        missingBar.text.setText (missingNow.empty() ? String() : missingNow.summary() + ". Without "
+                                     + (missingNow.audio.size() + missingNow.plugins.size() == 1 ? "it" : "them") + ", the song won't sound right.",
+                                 dontSendNotification);
+        MissingWindow::update (missingNow);
+        menuItemsChanged();
+        session.repaint();
+    }
+    if (const bool visible = ! missingNow.empty() && ! missingHidden; visible != missingBar.isVisible())
+    {
+        missingBar.setVisible (visible);
+        resized();
+    }
+}
+
 MainComponent::AssistantBar::AssistantBar()
 {
     text.setFont (theme::font (13.0f));
@@ -2039,6 +2119,8 @@ void MainComponent::resized()
         pushBanner.setBounds (r.removeFromTop (28));
     if (setAsideBar.isVisible())
         setAsideBar.setBounds (r.removeFromTop (34));
+    if (missingBar.isVisible())
+        missingBar.setBounds (r.removeFromTop (34));
     if (assistantBar.isVisible())
         assistantBar.setBounds (r.removeFromTop (34));
 
@@ -2201,6 +2283,7 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
         item (menu::exportAudio, "Export Audio...", cmd + "Shift+E");
         item (menu::exportMidi, "Export MIDI File...");
         m.addSeparator();
+        item (menu::missingFiles, "Missing Files and Plug-ins...", {}, ! missingNow.empty());
         item (menu::showFolder, "Show Project Folder", {}, edit.workDir.isDirectory());
        #if ! JUCE_MAC
         m.addSeparator();
@@ -2424,6 +2507,7 @@ void MainComponent::menuItemSelected (int id, int)
         case menu::importMidi:    importMidi(); break;
         case menu::importFolder:  importFolder(); break;
         case menu::exportAudio:   showExportDialog (ctx); break;
+        case menu::missingFiles:  ctx.showMissing(); break;
         case menu::exportMidi:    arrangement.exportMidi (false); break;
         case menu::showFolder:    edit.workDir.revealToUser(); break;
         case menu::quit:          JUCEApplication::getInstance()->systemRequestedQuit(); break;
