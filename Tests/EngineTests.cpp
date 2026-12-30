@@ -9707,20 +9707,35 @@ int main (int argc, char** argv)
             eng.setEdit (nullptr);
         }
 
-        auto ask = [] (const String& typed, bool mayBeEmpty, bool& enabled) -> StringArray
+        // Waits for what it's waiting for, not a fixed time: a busy build machine can take a while to open a window.
+        auto waitUntil = [] (std::function<bool()> done)
         {
-            StringArray got;
-            askForText ("Name", {}, "old", [&got] (const String& s) { got.add ("<" + s + ">"); }, mayBeEmpty);
-            auto* w = dynamic_cast<AlertWindow*> (Component::getCurrentlyModalComponent());
+            const auto giveUp = Time::getMillisecondCounter() + 20000;
+            while (! done() && Time::getMillisecondCounter() < giveUp)
+                MessageManager::getInstance()->runDispatchLoopUntil (10);
+            return done();
+        };
+        auto ask = [&waitUntil] (const String& typed, bool mayBeEmpty, bool& enabled) -> StringArray
+        {
+            // Shared, so an answer that came after we gave up would still have somewhere to go.
+            auto got = std::make_shared<StringArray>();
+            askForText ("Name", {}, "old", [got] (const String& s) { got->add ("<" + s + ">"); }, mayBeEmpty);
+            Component::SafePointer<AlertWindow> w (dynamic_cast<AlertWindow*> (Component::getCurrentlyModalComponent()));
             enabled = false;
             if (w == nullptr)
                 return { "no window" };
             w->getTextEditor ("text")->setText (typed);
-            MessageManager::getInstance()->runDispatchLoopUntil (50);
+            // The editor posts a message when its text changes; one posted now arrives after it.
+            auto handled = std::make_shared<bool> (false);
+            MessageManager::callAsync ([handled] { *handled = true; });
+            if (! waitUntil ([&] { return *handled; }) || w == nullptr)
+                return { "the typing was never handled" };
             enabled = w->getButton ("OK")->isEnabled();
             w->exitModalState (enabled ? 1 : 0);
-            MessageManager::getInstance()->runDispatchLoopUntil (50);
-            return got;
+            // The window goes once its answer has been given.
+            if (! waitUntil ([&] { return w == nullptr; }))
+                return { "the window never closed" };
+            return *got;
         };
         // JUCE lays a window out by the screen it's on, and crashes without one (the Linux build machines).
         if (Desktop::getInstance().getDisplays().getPrimaryDisplay() == nullptr)
