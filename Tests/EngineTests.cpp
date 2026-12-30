@@ -32,6 +32,7 @@
 #include "Model/MidiExport.h"
 #include "Bench/Benchmark.h"
 #include "UI/MissingWindow.h"
+#include "UI/Arrangement.h"
 #include "UI/Mixer.h"
 #include "UI/TransportBar.h"
 #include "UI/CloudUI.h"
@@ -9318,6 +9319,64 @@ static void testKeepingTakes (PluginHost& host, AudioPool& pool, PropertiesFile&
 }
 
 /** Missing audio files and plug-ins: finding them, the assistant's missing_files, exports. */
+/** Importing audio never cuts what's on the track: with no room there, it gets a track of its own. */
+static void testImportKeepsClips (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "Importing audio keeps the clips already there" << std::endl;
+    const auto dir = File::getSpecialLocation (File::tempDirectory).getNonexistentChildFile ("lathe-import", "");
+    const auto from = dir.getChildFile ("From");
+    from.createDirectory();
+    const auto loop = from.getChildFile ("Loop.wav"), pad = from.getChildFile ("Pad.wav");   // two seconds: 4 beats
+    writeSampleWav (loop, std::vector<float> (96000, 0.5f));
+    writeSampleWav (pad, std::vector<float> (96000, 0.25f));
+    {
+        Edit e;
+        e.tempo = 120.0;
+        e.sampleRate = 48000.0;
+        e.workDir = dir.getChildFile ("Song");
+        auto drums = e.addTrack (TrackKind::audio, "Drums"), bass = e.addTrack (TrackKind::audio, "Bass");
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        {
+            AppContext ctx { e, eng, host, pool, props };
+            String status;
+            ctx.showStatus = [&status] (const String& s) { status = s; };
+            ArrangementView view (ctx);
+            auto import = [&] (Array<File> files, int track, double at) { view.importFiles (files, track, at, {}, false); e.commitUndoStep(); };
+
+            import ({ loop }, 0, 0.0);
+            check (e.tracks.size() == 2 && drums->clips.size() == 1 && ! status.contains ("below"), "onto an empty track: it goes there");
+            import ({ loop }, 0, 4.0);
+            check (e.tracks.size() == 2 && drums->clips.size() == 2 && drums->clips[0].length == 4.0, "right after a clip: on the same track");
+
+            const auto group = std::make_shared<TrackGroup>();
+            group->id = e.newId();
+            e.groups.push_back (group);
+            drums->groupId = group->id;
+            e.changed();
+            e.commitUndoStep();   // grouping is a step of its own
+            const int depth = e.getUndoDepth();
+            import ({ pad }, 0, 2.0);
+            check (drums->clips.size() == 2 && drums->clips[0].start == 0.0 && drums->clips[0].length == 4.0
+                       && drums->clips[1].start == 4.0 && drums->clips[1].length == 4.0, "over clips: they stay whole");
+            check (e.tracks.size() == 3 && e.tracks[0] == drums && e.tracks[2] == bass && e.tracks[1]->name == "Pad"
+                       && e.tracks[1]->clips.size() == 1 && e.tracks[1]->clips[0].start == 2.0, "and the import is on a new track just below");
+            check (e.tracks[1]->groupId == group->id && e.tracks[1]->input.channel == -1, "in the same group, with no input");
+            check (status.contains ("\"Drums\" already has clips there"), "the status line says why: " + status);
+            check (e.getUndoDepth() == depth + 1, "one undo step");
+            e.undo();
+            check (e.tracks.size() == 2 && e.tracks[0]->clips.size() == 2, "undo takes the track and clip away");
+
+            import ({ loop, pad }, 0, 0.0);
+            check (e.tracks.size() == 4 && e.tracks[1]->name == "Loop" && e.tracks[3]->name == "Pad" && e.tracks[0]->clips.size() == 2,
+                   "several files: the first just below, the rest on new tracks at the end");
+            check (status.contains ("the first is on a new track"), "and the status line says so");
+        }
+        eng.setEdit (nullptr);
+    }
+    dir.deleteRecursively();
+}
+
 static void testMissing (PluginHost& host, AudioPool& pool, PropertiesFile& props)
 {
     std::cout << "Missing audio files and plug-ins" << std::endl;
@@ -9868,6 +9927,7 @@ int main (int argc, char** argv)
 
     testKeepingTakes (host, pool, props);
     testMissing (host, pool, props);
+    testImportKeepsClips (host, pool, props);
 
     std::cout << "Asking for text, and scrolling over faders" << std::endl;
     {

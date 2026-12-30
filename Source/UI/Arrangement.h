@@ -78,7 +78,8 @@ public:
         String error;
     };
     /** Audio files: the first onto the audio track at trackIndex, the rest onto new tracks named
-        after them, at atBeat. The files are copied (and converted if needed) into the project's
+        after them, at atBeat. If the first would land on clips already there, it gets a new track
+        just below instead, so nothing is cut. The files are copied (and converted if needed) into the project's
         Audio folder on a background thread, in a progress window naming each file, with Cancel;
         the clips go in afterwards, as one undo step, and then `then` gets one entry per file, in
         order (not called if the person cancels). `inBackground` false does it all before

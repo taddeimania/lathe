@@ -3939,7 +3939,7 @@ void ArrangementView::importFiles (const Array<File>& files, int trackIndex, dou
         auto& edit = ctx.edit;
         edit.beginClipEdit();
         std::vector<ImportedFile> results;
-        String firstError;
+        String firstError, movedBelow;
         int done = 0;
         for (int i = 0; i < files.size(); ++i)
         {
@@ -3958,10 +3958,19 @@ void ArrangementView::importFiles (const Array<File>& files, int trackIndex, dou
                 continue;
             }
 
+            const double length = edit.tempoMap (src->sampleRate).beatsFor (atBeat, (double) src->lengthInSamples);
+
             // The first file goes on the audio track it was dropped on (or the selected one);
-            // the rest get new tracks.
+            // the rest get new tracks. If clips are in its way there, it gets a new track just
+            // below instead: an import never cuts what's already in the song.
             std::shared_ptr<Track> track = i == 0 ? edit.findTrack (targetId) : nullptr;
-            if (track == nullptr || ! track->isAudio())
+            if (track != nullptr && track->isAudio() && ! edit.isFree (*track, atBeat, atBeat + length))
+            {
+                movedBelow = track->name;
+                track = edit.addTrackBelow (*track, files[i].getFileNameWithoutExtension());
+                track->input.channel = -1;
+            }
+            else if (track == nullptr || ! track->isAudio())
             {
                 track = edit.addTrack (TrackKind::audio, files[i].getFileNameWithoutExtension());
                 track->input.channel = -1;
@@ -3973,8 +3982,7 @@ void ArrangementView::importFiles (const Array<File>& files, int trackIndex, dou
             c.name = files[i].getFileNameWithoutExtension();
             c.file = file;
             c.start = atBeat;
-            c.length = edit.tempoMap (src->sampleRate).beatsFor (atBeat, (double) src->lengthInSamples);
-            edit.clearRange (*track, c.start, c.end());
+            c.length = length;
             track->clips.push_back (c);
             r.trackId = track->id;
             results.push_back (r);
@@ -3984,6 +3992,9 @@ void ArrangementView::importFiles (const Array<File>& files, int trackIndex, dou
         edit.changed();
         if (done > 0)
             ctx.showStatus ("Imported " + String (done) + (done == 1 ? " file" : " files") + " into the project's Audio folder."
+                            + (movedBelow.isNotEmpty() ? " \"" + movedBelow + "\" already has clips there, so "
+                                                             + (done == 1 ? String ("it's") : String ("the first is")) + " on a new track below."
+                                                       : String())
                             + (firstError.isNotEmpty() ? " (" + firstError + ")" : String()));
         else if (firstError.isNotEmpty())
             ctx.showStatus (firstError);

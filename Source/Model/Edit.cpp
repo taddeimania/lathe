@@ -329,6 +329,17 @@ void Edit::removeTrack (int trackId)
     changed();
 }
 
+std::shared_ptr<Track> Edit::addTrackBelow (const Track& above, const String& name)
+{
+    auto t = addTrack (above.kind, name);
+    t->groupId = above.groupId;
+    t->output = above.output;
+    const auto it = std::find_if (tracks.begin(), tracks.end(), [&above] (auto& x) { return x.get() == &above; });
+    if (it != tracks.end() && tracks.back() == t)
+        std::rotate (it + 1, tracks.end() - 1, tracks.end());
+    return t;
+}
+
 void Edit::moveTrack (int trackId, int newIndex)
 {
     for (auto* list : { &tracks, &buses })
@@ -1031,6 +1042,13 @@ int Edit::splitClip (Track& t, int clipId, double atBeat)
 
     t.clips.insert (t.clips.begin() + index + 1, right);
     return right.id;
+}
+
+bool Edit::isFree (const Track& t, double from, double to)
+{
+    constexpr double touching = 1.0e-6;
+    return std::none_of (t.clips.begin(), t.clips.end(), [=] (const Clip& c)
+                         { return c.end() > from + touching && c.start < to - touching; });
 }
 
 void Edit::clearRange (Track& t, double from, double to, int exceptClipId)

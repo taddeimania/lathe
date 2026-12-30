@@ -112,7 +112,7 @@ Right-click a clip for **Rename...**, **Copy**, **Paste at Start Marker**, **Dup
 
 ## Importing audio
 
-Drag audio files (WAV, AIFF, FLAC, MP3 or Ogg) onto the arrangement, or choose **File > Import Audio...** (Cmd/Ctrl+I). Dropped on an audio track, a file lands where you dropped it. From the menu, it goes on the selected track at the start marker.
+Drag audio files (WAV, AIFF, FLAC, MP3 or Ogg) onto the arrangement, or choose **File > Import Audio...** (Cmd/Ctrl+I). Dropped on an audio track, a file lands where you dropped it. From the menu, it goes on the selected track at the start marker. If there are already clips in its way, it goes on a new track just below instead, so importing never cuts anything. Drop several files at once and each of the others gets its own new track.
 
 Lathe copies each file into the project's Audio folder, converting it to WAV at the project's sample rate if it needs to. While it does, a progress bar shows which file it's on ("Bass.wav (2 of 5)"). **Cancel** stops the import and adds nothing. Long files that need converting (an MP3, or a different sample rate) take a few seconds each.
 

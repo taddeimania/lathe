@@ -676,6 +676,9 @@ public:
     /** Makes a plug-in slot from its saved description and state; `separate`: it runs in its own
         process (PluginSlot::separate). */
     using PluginFactory = std::function<std::shared_ptr<PluginSlot> (const PluginDescription&, const MemoryBlock& state, bool separate)>;
+    /** A new track of the same kind just under `above`, in its group and playing to the same
+        place. */
+    std::shared_ptr<Track> addTrackBelow (const Track& above, const String& name);
     void removeTrack (int trackId);
     void moveTrack (int trackId, int newIndex);
     /** A copy of an audio or MIDI track, just below it: its plug-ins with their settings, clips,
@@ -902,6 +905,8 @@ public:
     static constexpr const char* kTempoAppVersion = "0.30.0";
 
     // --- clip editing helpers (all positions in beats)
+    /** Whether no clip on the track is between from and to (one that only touches the edge is fine). */
+    static bool isFree (const Track&, double from, double to);
     /** Removes everything on the track between from and to, trimming and splitting clips that overlap. */
     void clearRange (Track&, double from, double to, int exceptClipId = -1);
     /** Splits a clip in two. Returns the new right-hand clip's id, or -1. */
