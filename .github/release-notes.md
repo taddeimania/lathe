@@ -3,6 +3,14 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.30.3
+
+- **Fixed: small windows lost Play, Stop and Record.** In a narrow window Record was cut in half, and launching a clip
+  could push all three out of the transport. They always fit now, with Loop, the position and the view buttons.
+- **What gives way instead,** as the window gets narrower: the audio interface's name, the time in minutes, Follow and
+  the CPU meter, then Comments. Widen the window and they come back. Follow (F), Comments (Cmd/Ctrl+Shift+N) and the
+  audio settings (Cmd/Ctrl+,) still work from the keyboard.
+
 ## New in 0.30.2
 
 - **Fixed: scrolling in the mixer changed the mix.** Scrolling with the pointer over a fader, pan or send knob moved it.
