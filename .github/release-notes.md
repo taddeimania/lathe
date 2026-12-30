@@ -3,6 +3,12 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.31.1
+
+- **Fixed: importing audio cut the clips already there.** If the track has clips where the file would go, the file now
+  goes on a new track just below, and your clips stay whole. The status line says so. This goes for File > Import Audio
+  and for files dropped onto the arrangement.
+
 ## New in 0.31.0
 
 Lathe tells you when a song is missing something, and helps you put it right.
