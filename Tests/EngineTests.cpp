@@ -9721,10 +9721,18 @@ int main (int argc, char** argv)
             MessageManager::getInstance()->runDispatchLoopUntil (50);
             return got;
         };
-        bool enabled = false;
-        check (ask ("New", false, enabled) == StringArray ("<New>") && enabled, "a name that's typed comes back");
-        check (ask ("  ", false, enabled).isEmpty() && ! enabled, "OK is greyed out while a name is blank");
-        check (ask ("", true, enabled) == StringArray ("<>") && enabled, "a push's description may be left empty");
+        // JUCE lays a window out by the screen it's on, and crashes without one (the Linux build machines).
+        if (Desktop::getInstance().getDisplays().getPrimaryDisplay() == nullptr)
+        {
+            std::cout << "  skip  asking for text: this machine has no screen" << std::endl;
+        }
+        else
+        {
+            bool enabled = false;
+            check (ask ("New", false, enabled) == StringArray ("<New>") && enabled, "a name that's typed comes back");
+            check (ask ("  ", false, enabled).isEmpty() && ! enabled, "OK is greyed out while a name is blank");
+            check (ask ("", true, enabled) == StringArray ("<>") && enabled, "a push's description may be left empty");
+        }
     }
 
     std::cout << "Recording" << std::endl;
