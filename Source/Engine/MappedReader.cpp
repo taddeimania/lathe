@@ -1,3 +1,9 @@
+// Before any header: Ubuntu's compiler turns this on by itself, and it swaps siglongjmp for a
+// version ThreadSanitizer can't see, so the thread check thinks we never left the signal handler.
+#if defined (__linux__)
+ #undef _FORTIFY_SOURCE
+#endif
+
 #include "MappedReader.h"
 
 #if JUCE_WINDOWS
