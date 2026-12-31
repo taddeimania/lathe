@@ -15,15 +15,17 @@ std::shared_ptr<AudioFileSource> AudioPool::get (const File& file)
     const auto key = file.getFullPathName();
 
     if (auto it = sources.find (key); it != sources.end())
-        return it->second;
+    {
+        if (! it->second->reader->isLost())
+            return it->second;
+        sources.erase (it);   // its disk went away: opened again below if it's back
+    }
 
     if (! file.existsAsFile())
         return {};
 
-    WavAudioFormat wav;
-    std::unique_ptr<MemoryMappedAudioFormatReader> reader (wav.createMemoryMappedReader (file));
-
-    if (reader == nullptr || ! reader->mapEntireFile() || reader->getMappedSection().isEmpty())
+    auto reader = MappedReader::open (file);
+    if (reader == nullptr)
         return {};
 
     auto src = std::make_shared<AudioFileSource>();
@@ -51,8 +53,9 @@ AudioThumbnail& AudioPool::getThumbnail (const File& file)
     return ref;
 }
 
-void AudioPool::refreshThumbnail (const File& file)
+void AudioPool::refresh (const File& file)
 {
+    sources.erase (file.getFullPathName());
     if (auto it = thumbnails.find (file.getFullPathName()); it != thumbnails.end())
         it->second->setSource (new FileInputSource (file));
 }

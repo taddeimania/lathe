@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Common.h"
+#include "MappedReader.h"
 
 namespace lathe
 {
@@ -14,7 +15,7 @@ Result copyFileWithProgress (const File& from, const File& to, const std::functi
 struct AudioFileSource
 {
     File file;
-    std::unique_ptr<MemoryMappedAudioFormatReader> reader;
+    std::unique_ptr<MappedReader> reader;
     int64 lengthInSamples = 0;
     int numChannels = 0;
     double sampleRate = 0.0;
@@ -39,8 +40,8 @@ public:
     /** Waveform overview for drawing. Loads in the background; listeners get a change message. */
     AudioThumbnail& getThumbnail (const File&);
 
-    /** The file has turned up, or changed: its waveform is read again. */
-    void refreshThumbnail (const File&);
+    /** The file has turned up, or changed: it and its waveform are read again. */
+    void refresh (const File&);
 
     /** Copies an audio file into the project's Audio folder as a WAV at the project
         sample rate (converting format and rate if needed). Returns the new file.

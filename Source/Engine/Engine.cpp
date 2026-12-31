@@ -2705,7 +2705,7 @@ void Engine::useFoundFiles (const std::map<String, File>& found)
     bool moved = false;
     for (auto& [path, file] : found)
     {
-        pool.refreshThumbnail (file);
+        pool.refresh (file);
         moved = moved || file.getFullPathName() != path;
     }
     if (moved)
@@ -2725,6 +2725,8 @@ String Engine::missingInput (const Track& t) const
 
 String Engine::cantWrite (const File& f)
 {
+    if (! f.getParentDirectory().isDirectory())
+        return "The disk or folder this song is on is gone. Plug it back in, or keep the song somewhere else with File > Save As.";
     const auto space = f.getParentDirectory().getBytesFreeOnVolume();
     return space >= 0 && space < 2 * 1024 * 1024 && f.getParentDirectory().exists()
                ? String ("The disk is full.")

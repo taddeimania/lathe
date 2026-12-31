@@ -9313,12 +9313,79 @@ static void testKeepingTakes (PluginHost& host, AudioPool& pool, PropertiesFile&
         e.removeAutosave();
         check (! e.autosaveFile().exists() && e.getAudioDir().getChildFile ("Take.wav").existsAsFile(), "...but never takes a recording with it");
         e.projectFile = dir.getChildFile ("Song/Song.lathe");
+        e.projectFile.getParentDirectory().createDirectory();
         check (e.autosaveFile() == Edit::autosaveFileFor (e.projectFile), "a saved song's is beside it, as before");
     }
     dir.deleteRecursively();
 }
 
 /** Missing audio files and plug-ins: finding them, the assistant's missing_files, exports. */
+/** The disk a song is on is unplugged: it keeps its name, nothing crashes, and what's heard comes back with it. */
+static void testDiskGone (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "The song's disk is unplugged" << std::endl;
+    const auto dir = File::getSpecialLocation (File::tempDirectory).getNonexistentChildFile ("lathe-disk", "");
+    const auto song = dir.getChildFile ("Song"), elsewhere = dir.getChildFile ("Unplugged");
+    song.getChildFile ("Audio").createDirectory();
+    const auto kick = song.getChildFile ("Audio/Kick.wav");
+    writeSampleWav (kick, std::vector<float> (96000, 0.5f));
+    {
+        Edit e;
+        e.workDir = song;
+        check (! e.isAway() && e.getName() == "Untitled", "a song never saved isn't away");
+        e.projectFile = song.getChildFile ("Song.lathe");
+        e.projectFile.replaceWithText ("{}");
+        check (! e.isAway() && e.getName() == "Song", "one that's there isn't");
+        Engine eng (host, pool, props);
+        eng.setEdit (&e);
+        assistant::Tools tools (e, eng);
+        String status;
+        auto describe = [&] { return JSON::parse (tools.call ("describe_session", JSON::parse ("{}"), status)["content"][0]["text"].toString()); };
+        check (! describe().hasProperty ("disk_gone"), "describe_session says nothing of it");
+        check (song.moveFileTo (elsewhere), "the folder goes");
+        check (e.isAway() && e.getName() == "Song", "it's away, and keeps its name");
+        check (e.autosaveFile() == Edit::safetyCopyFor (e.projectFile) && e.autosaveFile().getParentDirectory() == getUnsavedDir(), "its changes are autosaved on this computer");
+        check (Edit::safetyCopyFor (e.projectFile) != Edit::safetyCopyFor (dir.getChildFile ("Other/Song.lathe")), "apart from another song of the same name");
+        e.ensureWorkDir();
+        check (! song.exists(), "nothing makes an empty folder in its place");
+        check (describe().hasProperty ("disk_gone") && describe()["project"].toString() == "Song", "describe_session says the disk is gone");
+        check (elsewhere.moveFileTo (song) && ! e.isAway() && e.autosaveFile() == Edit::autosaveFileFor (e.projectFile), "back again: beside the song");
+        eng.setEdit (nullptr);
+    }
+    {
+        auto reader = MappedReader::open (kick);
+        AudioBuffer<float> b (1, 4096);
+        check (reader != nullptr && reader->lengthInSamples == 96000 && reader->read (&b, 0, 4096, 90000, true, false)
+                   && std::abs (b.getSample (0, 4095) - 0.5f) < 0.001f && ! reader->isLost(), "a mapped file reads as it should");
+        check (MappedReader::open (song.getChildFile ("Song.lathe")) == nullptr, "one that isn't audio isn't opened");
+    }
+   #if ! JUCE_WINDOWS   // (Windows won't cut a file short while it's mapped)
+    {
+        // Cutting a mapped file short takes its memory away just as pulling the disk does.
+        auto src = pool.get (kick);
+        MemoryBlock whole;
+        kick.loadFileAsData (whole);
+        {
+            FileOutputStream out (kick);
+            out.setPosition (100);
+            check (out.truncate().wasOk(), "the audio goes while it's in use");
+        }
+        AudioBuffer<float> b (1, 4096);
+        for (int i = 0; i < 4096; ++i)
+            b.setSample (0, i, 1.0f);
+        check (src->reader->read (&b, 0, 4096, 90000, true, false) && b.getMagnitude (0, 4096) == 0.0f && src->reader->isLost(), "it reads as silence, and Lathe carries on");
+        bool quiet = false;
+        std::thread ([&] { AudioBuffer<float> c (1, 512); src->reader->read (&c, 0, 512, 50000, true, false); quiet = c.getMagnitude (0, 512) == 0.0f; }).join();
+        check (quiet, "on any thread");
+        kick.replaceWithData (whole.getData(), whole.getSize());
+        auto again = pool.get (kick);
+        check (again != nullptr && again != src && again->reader->read (&b, 0, 4096, 90000, true, false) && std::abs (b.getSample (0, 0) - 0.5f) < 0.001f,
+               "once it's back, it's read again");
+    }
+   #endif
+    dir.deleteRecursively();
+}
+
 /** Importing audio never cuts what's on the track: with no room there, it gets a track of its own. */
 static void testImportKeepsClips (PluginHost& host, AudioPool& pool, PropertiesFile& props)
 {
@@ -9928,6 +9995,7 @@ int main (int argc, char** argv)
     testKeepingTakes (host, pool, props);
     testMissing (host, pool, props);
     testImportKeepsClips (host, pool, props);
+    testDiskGone (host, pool, props);
 
     std::cout << "Asking for text, and scrolling over faders" << std::endl;
     {

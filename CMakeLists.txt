@@ -212,6 +212,7 @@ target_sources(Lathe PRIVATE
     Source/Cloud/Merge.cpp
     Source/Cloud/Revisions.cpp
     Source/Engine/AudioPool.cpp
+    Source/Engine/MappedReader.cpp
     Source/Engine/LiveStretch.cpp
     Source/Engine/Stretch.cpp
     Source/Engine/PluginHost.cpp
@@ -471,6 +472,7 @@ if(LATHE_BUILD_TESTS)
         Source/Cloud/Merge.cpp
         Source/Cloud/Revisions.cpp
         Source/Engine/AudioPool.cpp
+        Source/Engine/MappedReader.cpp
         Source/Engine/LiveStretch.cpp
         Source/Engine/Stretch.cpp
         Source/Engine/PluginHost.cpp

@@ -559,6 +559,12 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     missingBar.close.onClick = [this] { missingHidden = true; refreshMissing(); };
     addChildComponent (missingBar);
 
+    // The song's disk was unplugged, or its folder moved.
+    awayBar.show.setButtonText ("Save As...");
+    awayBar.show.onClick = [this] { saveAs(); };
+    awayBar.close.setVisible (false);   // it stays until the song is somewhere
+    addChildComponent (awayBar);
+
     // While an AI app works in the session: what it's doing, and a way to make it stop and wait.
     assistantBar.pause.onClick = [this]
     {
@@ -682,6 +688,15 @@ void MainComponent::startup (const String& commandLine)
 
 void MainComponent::recoverUnsavedSong (std::function<void()> otherwise)
 {
+    // A song whose disk went away, with changes only this computer has.
+    if (! forScreenshots)
+        for (auto& copy : getUnsavedDir().findChildFiles (File::findFiles, false, "*.lathe-autosave"))
+            if (const auto path = JSON::parse (copy)[Edit::kSafetyCopyOf].toString(); File::isAbsolutePath (path) && Edit::safetyCopyFor (File (path)) == copy)
+            {
+                recoverSafetyCopy (File (path), copy, std::move (otherwise));
+                return;
+            }
+
     // There's only ever one Lathe, and saving or dropping a song takes its autosave away, so one
     // that's here was left by a crash. The newest, if there are more.
     File newest;
@@ -730,6 +745,41 @@ void MainComponent::recoverUnsavedSong (std::function<void()> otherwise)
             newest.deleteFile();
             note.deleteFile();
         }
+        otherwise();
+    });
+}
+
+void MainComponent::recoverSafetyCopy (const File& song, const File& copy, std::function<void()> otherwise)
+{
+    const auto name = song.getFileNameWithoutExtension();
+    const bool there = song.getParentDirectory().isDirectory();
+    auto options = MessageBoxOptions()
+                       .withIconType (MessageBoxIconType::QuestionIcon)
+                       .withTitle ("Recover your changes to \"" + name + "\"?")
+                       .withMessage ("The disk or folder this song is on was gone when Lathe closed, and it had changes you hadn't saved. "
+                                     "Lathe kept a copy from " + copy.getLastModificationTime().toString (true, true, false) + ".\n\n"
+                                     + (there ? String ("The song is back where it was, so you can save them there.")
+                                              : "It isn't back yet, so its audio is silent until it is:\n" + song.getParentDirectory().getFullPathName()))
+                       .withButton ("Recover")
+                       .withButton ("Discard")
+                       .withButton ("Ask Me Later");
+    AlertWindow::showAsync (options, [this, song, copy, otherwise] (int button)
+    {
+        if (button == 1)
+        {
+            loadProjectFile (song, copy, [this, song]
+            {
+                if (edit.projectFile != song)
+                    return;   // it didn't open
+                edit.dirty = true;
+                setStatus ("Recovered your changes. Save the song to keep them.");
+                checkAway();
+                updateTitle();
+            });
+            return;
+        }
+        if (button == 2)
+            copy.deleteFile();
         otherwise();
     });
 }
@@ -968,7 +1018,7 @@ void MainComponent::openProject (const File& file)
         return;
     }
 
-    const auto autosave = autosaveFileFor (file);
+    const auto autosave = newestAutosaveFor (file);
     const bool changes = autosave.existsAsFile() && autosave.getLastModificationTime() > file.getLastModificationTime();
     const auto note = Edit::takesFileFor (file);
     if (changes || note.existsAsFile())
@@ -996,7 +1046,7 @@ void MainComponent::openProject (const File& file)
                 }
                 else
                 {
-                    autosave.deleteFile();
+                    edit.removeAutosave();
                     note.deleteFile();
                 }
                 updateTitle();
@@ -1012,7 +1062,10 @@ bool MainComponent::readProject (const File& readFrom, var& data)
 {
     data = JSON::parse (readFrom);
     if (data.isObject())
+    {
+        data.getDynamicObject()->removeProperty (Edit::kSafetyCopyOf);
         return true;
+    }
     AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Can't open project",
                                       readFrom.getFileName() + " isn't a readable Lathe project.");
     return false;
@@ -1137,6 +1190,26 @@ void MainComponent::save (std::function<void (bool)> done)
         return;
     }
 
+    if (edit.isAway())
+    {
+        auto options = MessageBoxOptions()
+                           .withIconType (MessageBoxIconType::WarningIcon)
+                           .withTitle ("\"" + edit.getName() + "\" can't be saved there now")
+                           .withMessage ("The disk or folder it's on is gone:\n" + edit.projectFile.getParentDirectory().getFullPathName()
+                                         + "\n\nPlug the disk back in and save again, or save the song somewhere else. Until then, Lathe keeps "
+                                           "your changes on this computer.")
+                           .withButton ("Save As...")
+                           .withButton ("Cancel");
+        AlertWindow::showAsync (options, [this, done] (int button)
+        {
+            if (button == 1)
+                saveAs (done);
+            else if (done)
+                done (false);
+        });
+        return;
+    }
+
     const auto file = edit.projectFile;
     const auto text = JSON::toString (edit.toVar (false));
 
@@ -1150,7 +1223,7 @@ void MainComponent::save (std::function<void (bool)> done)
     if (ok)
     {
         edit.dirty = false;
-        autosaveFileFor (file).deleteFile();
+        edit.removeAutosave();
         settings.setValue ("lastProject", file.getFullPathName());
         recentFiles.addFile (file);
         settings.setValue ("recentProjects", recentFiles.toString());
@@ -1173,7 +1246,7 @@ void MainComponent::save (std::function<void (bool)> done)
 void MainComponent::saveAs (std::function<void (bool)> done)
 {
     getProjectsDir().createDirectory();
-    chooser = std::make_unique<FileChooser> ("Save project as", getProjectsDir().getChildFile (edit.projectFile.existsAsFile() || suggestedName.isEmpty() ? edit.getName() : suggestedName), "*.lathe");
+    chooser = std::make_unique<FileChooser> ("Save project as", getProjectsDir().getChildFile (edit.projectFile != File() || suggestedName.isEmpty() ? edit.getName() : suggestedName), "*.lathe");
     chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles,
                           [this, done] (const FileChooser& fc)
     {
@@ -1373,7 +1446,7 @@ void MainComponent::connectAssistantToProjects()
     };
     hooks.openProject = [this] (const File& file) -> String
     {
-        const auto autosave = autosaveFileFor (file);
+        const auto autosave = newestAutosaveFor (file);
         if (autosave.existsAsFile() && autosave.getLastModificationTime() > file.getLastModificationTime())
             return "Lathe has autosaved changes to it that are newer than the saved project (it may have closed unexpectedly). "
                    "Open it with File > Open, which asks whether to recover them.";
@@ -1393,6 +1466,9 @@ void MainComponent::connectAssistantToProjects()
         {
             if (edit.projectFile == File())
                 return "it has never been saved, so it needs a name.";
+            if (edit.isAway())   // (save would ask)
+                return "the disk or folder it's on is gone (" + edit.projectFile.getParentDirectory().getFullPathName()
+                       + "). Its changes are kept on this computer. Plug the disk back in, or save it with a new name.";
             save ([&ok] (bool r) { ok = r; });
         }
         else
@@ -1461,9 +1537,46 @@ void MainComponent::autosaveNow()
         return;
     if (edit.projectFile == File())
         edit.ensureWorkDir();   // never saved: in its folder in Documents/Lathe/Unsaved
-    else if (! edit.projectFile.existsAsFile())
+    auto song = edit.toVar (false);
+    if (edit.isAway())
+    {
+        getUnsavedDir().createDirectory();
+        song.getDynamicObject()->setProperty (Edit::kSafetyCopyOf, edit.projectFile.getFullPathName());
+    }
+    edit.autosaveFile().replaceWithText (JSON::toString (song));
+}
+
+File MainComponent::newestAutosaveFor (const File& project) const
+{
+    const auto beside = autosaveFileFor (project), safe = Edit::safetyCopyFor (project);
+    return safe.existsAsFile() && (! beside.existsAsFile() || safe.getLastModificationTime() > beside.getLastModificationTime()) ? safe : beside;
+}
+
+void MainComponent::checkAway()
+{
+    const auto gone = edit.isAway() ? edit.projectFile : File();
+    if (gone == awaySong || opener != nullptr || forScreenshots)
         return;
-    edit.autosaveFile().replaceWithText (JSON::toString (edit.toVar (false)));
+    const bool back = awaySong != File() && awaySong == edit.projectFile;
+    awaySong = gone;
+    refreshMissing();   // with the disk goes its audio; with it back, it plays again
+    if (gone != File())
+    {
+        writeAutosave();   // on this computer, at once: the last one may have gone with the disk
+        setStatus ("The disk or folder \"" + edit.getName() + "\" is on is gone.");
+    }
+    else if (back)
+    {
+        if (edit.dirty)
+            autosaveNow();   // beside the song again
+        if (! edit.dirty || edit.autosaveFile().existsAsFile())
+            Edit::safetyCopyFor (edit.projectFile).deleteFile();
+        setStatus ("\"" + edit.getName() + "\" is back." + (edit.dirty ? " Save it to keep your changes." : ""));
+    }
+    awayBar.text.setText ("The disk or folder \"" + edit.getName() + "\" is on is gone. Plug it back in to go on. "
+                          "Until then, Lathe keeps your changes on this computer.", dontSendNotification);
+    awayBar.setVisible (gone != File());
+    resized();
 }
 
 void MainComponent::reloadMissingPlugins()
@@ -1805,6 +1918,7 @@ void MainComponent::timerCallback()
             }
         }
         updateTitle();
+        checkAway();
         if (ticks % 60 == 0 && ! missingNow.empty() && ! engine.isRecording())
             refreshMissing();   // files put back, clips deleted, plug-ins installed
 
@@ -2006,8 +2120,11 @@ MainComponent::MissingBar::MissingBar()
 void MainComponent::MissingBar::resized()
 {
     auto r = getLocalBounds().reduced (6, 3);
-    close.setBounds (r.removeFromRight (70));
-    r.removeFromRight (6);
+    if (close.isVisible())
+    {
+        close.setBounds (r.removeFromRight (70));
+        r.removeFromRight (6);
+    }
     show.setBounds (r.removeFromRight (90));
     text.setBounds (r);
 }
@@ -2052,7 +2169,7 @@ void MainComponent::refreshMissing (bool opened)
         menuItemsChanged();
         session.repaint();
     }
-    if (const bool visible = ! missingNow.empty() && ! missingHidden; visible != missingBar.isVisible())
+    if (const bool visible = ! missingNow.empty() && ! missingHidden && awaySong == File(); visible != missingBar.isVisible())
     {
         missingBar.setVisible (visible);
         resized();
@@ -2119,6 +2236,8 @@ void MainComponent::resized()
         pushBanner.setBounds (r.removeFromTop (28));
     if (setAsideBar.isVisible())
         setAsideBar.setBounds (r.removeFromTop (34));
+    if (awayBar.isVisible())
+        awayBar.setBounds (r.removeFromTop (34));
     if (missingBar.isVisible())
         missingBar.setBounds (r.removeFromTop (34));
     if (assistantBar.isVisible())

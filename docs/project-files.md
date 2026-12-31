@@ -20,6 +20,15 @@ Opening a project with plug-ins (other than Lathe's own) shows a progress bar na
 
 Saves are atomic: the file is written beside the old one, then swapped in. While a project has unsaved changes, Lathe also writes `Song.lathe-autosave` every minute, and right after each recording. A song you've never saved is autosaved in its own folder in `Documents/Lathe/Unsaved`. Closing or quitting with unsaved changes asks whether to save them first. **Save** saves; **Don't save** drops them, autosave and all. So Lathe only offers to recover changes the next time you open the project if it quit unexpectedly. For a song that was never saved, it asks when it starts: **Recover**, **Discard** (its recordings stay in the folder) or **Ask Me Later**. While you record there's also a `Song.lathe-takes` beside the song: a note of the takes that are running, which goes when you stop. If it's still there when you open the song, Lathe offers to [put those takes back](recording.md#if-something-goes-wrong).
 
+## If the song's disk is unplugged
+
+If the disk or folder a song is on goes away while it's open, a bar under the transport says so, and Lathe carries on: the song keeps its name, and its audio is silent until it's back. You can go on working, but not record. Your changes are autosaved every minute in Documents/Lathe/Unsaved on this computer.
+
+- **Plug the disk back in** and the song plays again within a couple of seconds. Save it to keep your changes.
+- **Save As...** keeps the song somewhere else. Audio that was on the disk can't be copied while it's gone, so it stays [missing](#missing-files-and-plug-ins) until the disk is back. Use **Save As** again then to copy it in.
+
+If Lathe closes in the meantime, it offers you the changes the next time you start it, or when you open the song.
+
 ## Missing files and plug-ins
 
 If a song uses audio files that were moved or deleted, or plug-ins that aren't on this computer, a bar under the transport says so when it opens. The song still opens, and nothing is lost: missing audio is silent, and missing plug-ins keep their settings. **Hide** puts the bar away until you open a song again.

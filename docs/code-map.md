@@ -76,6 +76,8 @@ Source/
                         runs a fixed-rate core at any sample rate)
 ThirdParty/mutable/     the vendored MIT DSP behind those four (see its README for source and changes)
 ThirdParty/signalsmith/ Signalsmith Stretch and its FFT (MIT, three headers as-is; see its README)
+  Engine/MappedReader.* reads a mapped WAV, giving silence instead of crashing if its disk or file goes away. Lathe
+                        opens every mapped file through it (Edit::isAway and MainComponent::checkAway do the rest)
   Engine/AudioPool.*    memory-mapped WAV playback, thumbnails, import/convert, copying with progress
   UI/CloudLinks.*       invite links and listening links (pages on getlathe.app), Cloud menu
   UI/GettingStartedCard.* the checklist card in the main window's corner, and Show Me's pulsing ring

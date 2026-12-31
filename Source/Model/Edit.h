@@ -654,7 +654,13 @@ public:
     static File autosaveFileFor (const File& project)   { return project.getSiblingFile (project.getFileName() + "-autosave"); }
     /** This song's autosave. One that was never saved has it in its folder in Documents/Lathe/Unsaved
         (File() until it has one), and starting Lathe offers to recover it. */
-    File autosaveFile() const   { return projectFile != File() ? autosaveFileFor (projectFile) : workDir != File() ? untitledAutosaveIn (workDir) : File(); }
+    File autosaveFile() const   { return isAway() ? safetyCopyFor (projectFile) : projectFile != File() ? autosaveFileFor (projectFile) : workDir != File() ? untitledAutosaveIn (workDir) : File(); }
+    /** The song has a file, but the folder it's in is gone: its disk was unplugged, or the folder was
+        moved. It keeps its name, and its changes are autosaved on this computer until it's back. */
+    bool isAway() const   { return projectFile != File() && ! projectFile.getParentDirectory().isDirectory(); }
+    /** Where: a file in Documents/Lathe/Unsaved that says which song it's of (kSafetyCopyOf, its path). */
+    static File safetyCopyFor (const File& project);
+    static constexpr const char* kSafetyCopyOf = "safetyCopyOf";
     static File untitledAutosaveIn (const File& folder)   { return folder.getChildFile ("Untitled.lathe-autosave"); }
     /** The note of the takes being recorded into `project` ("Song.lathe-takes", Engine/TakeNote.h). */
     static File takesFileFor (const File& project)   { return project.getSiblingFile (project.getFileName() + "-takes"); }
@@ -664,7 +670,7 @@ public:
         folder if there's nothing else in it. */
     void removeAutosave() const;
     File getExportsDir() const  { return workDir.getChildFile ("Exports"); }
-    String getName() const      { return projectFile.existsAsFile() ? projectFile.getFileNameWithoutExtension() : String ("Untitled"); }
+    String getName() const      { return projectFile != File() ? projectFile.getFileNameWithoutExtension() : String ("Untitled"); }
     void ensureWorkDir();
 
     /** How many inputs the interface has, so a new track gets one that's there. The engine's own

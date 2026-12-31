@@ -226,11 +226,20 @@ void Edit::ensureWorkDir()
     if (workDir == File())
         workDir = getUnsavedDir().getChildFile ("Untitled " + Time::getCurrentTime().formatted ("%Y-%m-%d %H.%M.%S"));
 
-    getAudioDir().createDirectory();
+    if (! isAway())   // or a folder left behind would pass for the song's own
+        getAudioDir().createDirectory();
+}
+
+File Edit::safetyCopyFor (const File& project)
+{
+    return getUnsavedDir().getChildFile (project.getFileNameWithoutExtension() + " "
+                                         + String::toHexString (project.getFullPathName().hashCode64()) + ".lathe-autosave");
 }
 
 void Edit::removeAutosave() const
 {
+    if (projectFile != File())
+        safetyCopyFor (projectFile).deleteFile();
     if (const auto f = autosaveFile(); f != File())
         f.deleteFile();
     if (projectFile == File() && workDir != File())

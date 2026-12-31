@@ -119,6 +119,12 @@ private:
     void openPatcher();
     void writeAutosave();   // if there's anything to
     void autosaveNow();
+    File newestAutosaveFor (const File& project) const;   // beside it, or the safety copy (Edit::isAway)
+    /** Notices the song's disk or folder going away and coming back: the bar, its audio, and where
+        its changes are autosaved. */
+    void checkAway();
+    File awaySong;   // the song, while it's away
+    void recoverSafetyCopy (const File& song, const File& copy, std::function<void()> otherwise);
     /** Lathe closed unexpectedly with a song open that was never saved: offers to bring it back.
         `otherwise` goes on starting up when there's none, or it isn't wanted now. */
     void recoverUnsavedSong (std::function<void()> otherwise);
@@ -168,7 +174,7 @@ private:
         void paint (Graphics&) override;
         Label text;
         TextButton show { "Show..." }, close { "Hide" };
-    } missingBar;
+    } missingBar, awayBar;   // awayBar: the song's own disk or folder is gone
     missing::List missingNow;
     bool missingHidden = false;   // Hide, until another song is opened
     /** Looks for what's missing again. `opened`: another song has just been opened. */

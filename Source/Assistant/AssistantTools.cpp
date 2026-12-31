@@ -445,7 +445,10 @@ var Tools::describeSession() const
 {
     var o = obj();
     set (o, "project", edit.getName());
-    set (o, "file", edit.projectFile.existsAsFile() ? var (edit.projectFile.getFullPathName()) : var());
+    set (o, "file", edit.projectFile != File() ? var (edit.projectFile.getFullPathName()) : var());
+    if (edit.isAway())
+        set (o, "disk_gone", "The disk or folder the song is on is gone, so its audio is silent and it can't be saved there. Its changes are "
+                             "kept on this computer until it's back. save_project with a new name keeps the song in the projects folder.");
     set (o, "unsaved_changes", edit.dirty);
     set (o, "tempo_bpm", rounded (edit.tempoAt (engine.getHereBeats()), 0.01));
     if (edit.tempoLane.hasContent())
@@ -3628,7 +3631,7 @@ String Tools::settleUnsaved (const var& args, const String& doing)
     }
     if (choice == "save")
     {
-        if (! edit.projectFile.existsAsFile())
+        if (edit.projectFile == File())
             return quoted (edit.getName()) + " has never been saved, so there's nowhere to save it. Save it with save_project "
                    "and a name first, or pass unsaved \"discard\" to drop it.";
         if (! project.save)
@@ -3740,7 +3743,7 @@ var Tools::saveProject (const var& args, String& status)
             return toolText ("There's already a project called " + quoted (legal) + " in " + project.projectsDir.getFullPathName()
                              + ". Pick another name; Lathe doesn't save over another project.", true);
     }
-    else if (! edit.projectFile.existsAsFile())
+    else if (edit.projectFile == File())
     {
         return toolText ("This project has never been saved: give it a name.", true);
     }

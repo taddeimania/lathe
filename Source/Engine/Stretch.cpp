@@ -623,9 +623,8 @@ std::shared_ptr<StretchedAudio> StretchCache::get (const stretch::ClipRender& r)
 
     auto map = [] (const File& f) -> std::shared_ptr<AudioFileSource>
     {
-        WavAudioFormat wav;
-        std::unique_ptr<MemoryMappedAudioFormatReader> reader (wav.createMemoryMappedReader (f));
-        if (reader == nullptr || ! reader->mapEntireFile() || reader->getMappedSection().isEmpty())
+        auto reader = MappedReader::open (f);
+        if (reader == nullptr)
             return {};
         auto src = std::make_shared<AudioFileSource>();
         src->file = f;
@@ -696,9 +695,7 @@ void StretchCache::start (const std::shared_ptr<StretchedAudio>& s)
             return;
         if (r.wasOk())
         {
-            WavAudioFormat wav;
-            std::unique_ptr<MemoryMappedAudioFormatReader> mapped (wav.createMemoryMappedReader (file));
-            if (mapped != nullptr && mapped->mapEntireFile() && ! mapped->getMappedSection().isEmpty())
+            if (auto mapped = MappedReader::open (file))
             {
                 auto src = std::make_shared<AudioFileSource>();
                 src->file = file;
