@@ -3,6 +3,15 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.31.2
+
+- **Fixed: unplugging the disk a song is on could crash Lathe** while the song was playing, and lose what you hadn't
+  saved. Lathe carries on now, with that audio silent until the disk is back.
+- **Your changes are safe while the disk is gone.** A bar says so, the song keeps its name (it used to turn into
+  "Untitled"), and Lathe autosaves it on your computer instead. Plug the disk back in and the song plays again within a
+  couple of seconds, ready to save. Or use **Save As** to keep it somewhere else.
+- **If Lathe closes before the disk is back,** it offers you those changes the next time you start it.
+
 ## New in 0.31.1
 
 - **Fixed: importing audio cut the clips already there.** If the track has clips where the file would go, the file now
