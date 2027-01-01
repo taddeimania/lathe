@@ -8,7 +8,7 @@ namespace lathe
 {
 class NotesController;
 class Compare;
-namespace control { class ControlSurfaces; }
+namespace control { class ControlSurfaces; struct LearnTarget; }
 
 /** Clips being dragged with the mouse from the Launch view or the arrangement, to either one. */
 struct ClipDrag
@@ -89,6 +89,8 @@ struct AppContext
         and opens a map's list of controls. Set by MainComponent. */
     std::function<void (const String& port)> startLearning;
     std::function<void (const String& mapId)> showControllerMap;
+    /** The same for one thing that's already been picked: the next control moved on that port is for it. */
+    std::function<void (const String& port, const control::LearnTarget&)> learnFor;
 
     /** Which mix the mixer's faders, pans and mutes edit: -1 = the main mix, else a cue mix id. */
     int mixLayer = -1;

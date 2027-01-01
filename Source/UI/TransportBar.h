@@ -15,6 +15,8 @@ public:
     double getValue() const noexcept   { return value; }
     std::function<void (double)> onChange;
     String suffix;
+    /** Shown in the accent colour: the number is on its way, and not true yet. */
+    void setWaiting (bool on)   { if (on != waiting) { waiting = on; repaint(); } }
 
     void paint (Graphics&) override;
     void mouseDown (const MouseEvent&) override;
@@ -25,6 +27,7 @@ public:
 private:
     double value = 0, minimum, maximum, step, dragStart = 0;
     int decimals;
+    bool waiting = false;
     std::unique_ptr<TextEditor> editor;
 };
 
@@ -49,7 +52,7 @@ private:
 };
 
 /** What fills the middle of the window. */
-enum class MainView { arrange, session, mixer };
+enum class MainView { arrange, session, loops, mixer };
 
 class TransportBar : public Component,
                      public DragAndDropTarget,
@@ -113,7 +116,7 @@ private:
     DragNumber tempo { 20.0, 400.0, 2, 0.5 };
     DragNumber sigNum { 1.0, 32.0, 0, 0.2 }, sigDen { 1.0, 32.0, 0, 0.2 };
     Label position, time;
-    TextButton arrangeButton { "Arrange" }, sessionButton { "Launch" }, mixButton { "Mix" }, notesButton { "Comments" };
+    TextButton arrangeButton { "Arrange" }, sessionButton { "Launch" }, loopsButton { "Looper" }, mixButton { "Mix" }, notesButton { "Comments" };
     Label cpu;
     TextButton deviceButton;
     int refreshCounter = 0;

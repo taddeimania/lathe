@@ -1,47 +1,83 @@
-# How the looper works
+# The Looper
 
-Notes for working on Lathe's looper. The Loop view isn't built yet, so there's no page for players here; the assistant's `looper` tool is in [The AI assistant](ai-assistant.md).
+Play something, and it goes round. Play over it, and it builds up. Every loop has a length of its own, so a 5-beat part can turn against a 4-beat one.
 
-## A loop is a launch clip with layers
+![The Looper: what you play on the left, five rings with their layers, and a strip along the bottom that shows when the loops meet.](https://getlathe.app/img/docs/docs-looper.jpg)
 
-An audio track with its **looper** on is a **ring**. It takes its sound from another track or an interface input, as any track does. A loop is a launch clip whose sound is a list of **layers**, each its own recording with a level and a mute. Saving, undo, autosave, missing files and Lathe Cloud treat it as a clip. A song with loops needs Lathe 0.32 to be pushed.
+Click **Looper** in the transport, or use **View > Looper**. The first time in a song, pick what you'll play (an input of your interface, or one of the song's tracks) and click **Set Up 5 Rings**. You get an Input track, if you picked an interface input, and five loop tracks.
 
-- Every loop has its own length. There is no master loop.
-- A loop that goes by the bars has a length in beats and is fitted to the song's tempo. A **Free** loop has a length in samples and never changes.
-- A layer that has been undone stays in the song, silent, until another layer is recorded. That's what bringing it back uses.
+Wear headphones with a microphone, or the loops are recorded again through it.
 
 ## One button
 
-| State | Tap | Hold | Double-tap |
+Each ring is one button. Tap it with the mouse, with its number key (**1** to **8**), or with a [pedal or pad](#pedals-and-pads).
+
+| When it's | Tap | Hold | Double-tap |
 |---|---|---|---|
-| Empty | Record from the next start point | - | - |
+| Empty | Record, from the next bar | | |
 | Recording | Close the loop on a bar | Cancel | Cancel |
-| Recording, Free | Close it right there | Let go to close it | (closes it) |
 | Playing | Add a layer | Undo the last layer, or bring it back | Stop |
-| Adding a layer | Stop adding | Undo what was being added | Stop |
-| Stopped | Play | Clear | - |
+| Adding a layer | Stop adding | Take back what you just added | Stop |
+| Stopped | Play | Clear | |
 
-A press acts at once. What it started is dropped if it turns out to be a hold or a double-tap. A hold is 0.55 seconds and a double-tap 0.3.
+If the song is stopped, the first tap starts it. You don't have to be exact: a tap a little late still gets the whole bar, and the end of the loop runs into its start without a gap. The status line at the bottom says what the next tap does.
 
-## Time
+Clearing a loop is an undo step, so Cmd/Ctrl+Z brings it back.
 
-- Every press is timed when it happens, not when the audio thread hears about it. Taps are judged against what you were hearing at that moment, with the interface's and the plug-ins' delay taken off.
-- A ring keeps its last few seconds of input, in memory only, so a tap up to half a beat late still gets the whole bar.
-- Pass number k of a loop starts at the nearest sample to k times its length, so loops stay on the grid for hours.
-- The last 5 milliseconds of a loop fade into the sound from just before its start (less for a very short loop). That sound has already arrived when the loop closes, so nothing has to be waited for.
+## How long a loop is
 
-## Recording
+The two menus under a ring are for its next recording:
 
-The audio thread records into memory and hands the same sound to the disk thread. The loop plays from memory until its file is closed and the song has it, then moves over to the file. The audio thread never allocates, locks or touches a file: the message thread keeps recordings and memory ready for it.
+- **Auto:** tap to start and tap to close. The loop ends on a bar.
+- **1 bar** and up: it closes by itself.
+- **of 4 beats:** how many beats are in a bar on this ring. 1 bar of 5 beats against 2 bars of 4 meets again after 40 beats.
+- **Free:** off the grid. It starts when you tap and ends exactly where you tap again. Or hold the button while you play, and let go to close it.
+- **Free, once per tap:** the same, but each tap plays it once. Good for sound effects.
 
-- **Stop** in the middle of a recording keeps the whole bars that were played.
-- If the disk fills up or goes away, what was written is kept and Lathe says so.
-- While a loop is being recorded there's a note of it beside the song, as for other recordings, so it comes back after a crash.
+The strip along the bottom shows each loop coming round, and when they all start together again. Free loops aren't counted.
 
-## Tempo
+## Layers
 
-Changing the tempo while loops play prepares them in the background and then changes it just after a bar. In a song with [tempo changes](automation.md#the-tempo-lane) only Free loops can be recorded. Loops by the bars that are already there play at the song's first tempo.
+The numbered squares under a ring are its layers. Click one to mute it. Right-click it to set its level or remove it.
 
-## Tests
+**Undo** and **Redo** take the last layer away and bring it back. A layer you undid is kept until you record another.
 
-`LatheTests --looper` runs the looper's tests by themselves, and `LatheTests --looper cost` measures eight loops of eight layers.
+- **½** plays the loop at half speed, an octave down.
+- **Rev** plays it backwards.
+- **Stop** and **Play** do what they say, and the slider is the ring's volume.
+
+Right-click a ring for the same choices, its own input, and its name.
+
+## What you play
+
+The column on the left is what the rings record. Its plug-ins are recorded into the loops, so put your guitar amp or your reverb there. Plug-ins on a ring's own track work on its loop as it plays.
+
+**Hear** turns what you play on and off in your headphones. The loops record it either way.
+
+## Starting and stopping
+
+Along the top:
+
+- **Loops start on:** where a loop or a recording begins after you tap. **1 bar** to start with.
+- **Recording starts:** **When I tap**, or **When I play**: tap a ring, and it waits until it hears you. Drag the mark on the **Level** meter to set how loud that is.
+- **After recording:** **Play**, or **Add a layer** to go straight on.
+- **+ Ring** adds another, up to 8.
+
+Change the tempo while loops play and they follow, from the next bar. The tempo box shows the new number in amber until then. Free loops stay as they are.
+
+## Pedals and pads
+
+1. Right-click a ring and choose **Learn a Pedal or Pad > This Ring**, then your controller.
+2. Press the pedal or the pad.
+
+It works just like the ring: tap, hold and double-tap. The same menu gives a button the ring's Undo, Redo, Stop, Half Speed or Reverse. See [Making your own map](controllers.md#making-your-own-map).
+
+Set the pedal to **momentary**, in its own settings: it has to tell Lathe when you let go. A pedal that latches on and off can't be held.
+
+## The loops in your song
+
+Loops are saved with the song, and are clips in the [Launch view](launch.md) too. To put them on the arrangement, [record what you launch](launch.md#recording-what-you-launch) or copy a clip across.
+
+In a song with [tempo changes](automation.md#the-tempo-lane) you can only record Free loops.
+
+Sharing a song with loops on [Lathe Cloud](lathe-cloud.md) needs Lathe 0.32 or newer for everyone working on it.

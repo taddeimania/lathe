@@ -1,7 +1,7 @@
 #include "LooperEngine.h"
 #include "TakeNote.h"
 
-// The looper's side of the engine on the message thread (docs/looper.md): what the button sends, and
+// The looper's side of the engine on the message thread (docs/looper-engine.md): what the button sends, and
 // what the rings have recorded, undone and cleared going into the song.
 
 namespace lathe
@@ -79,23 +79,23 @@ bool Engine::supplyLoops()
 }
 
 //==============================================================================
-void Engine::loopPress (int trackId, int row, int samplesAgo)
+void Engine::loopPress (int trackId, int row, int samplesAgo, double atMs)
 {
     SessionCommand c;
     c.type = cmdLoopPress;
     c.trackId = trackId;
     c.row = row;
-    c.ms = Time::getMillisecondCounterHiRes();
+    c.ms = atMs >= 0.0 ? atMs : Time::getMillisecondCounterHiRes();
     c.ago = samplesAgo;
     pushSessionCommand (c);
 }
 
-void Engine::loopRelease (int trackId, int samplesAgo)
+void Engine::loopRelease (int trackId, int samplesAgo, double atMs)
 {
     SessionCommand c;
     c.type = cmdLoopRelease;
     c.trackId = trackId;
-    c.ms = Time::getMillisecondCounterHiRes();
+    c.ms = atMs >= 0.0 ? atMs : Time::getMillisecondCounterHiRes();
     c.ago = samplesAgo;
     pushSessionCommand (c);
 }
@@ -111,7 +111,7 @@ void Engine::loopAction (int trackId, Action a, int row)
     pushSessionCommand (c);
 }
 
-Engine::LoopStatus Engine::getLoopStatus (int trackId)
+Engine::LoopStatus Engine::getLoopStatus (int trackId, bool takeLevel)
 {
     LoopStatus s;
     for (auto& r : loopRings)
@@ -124,10 +124,35 @@ Engine::LoopStatus Engine::getLoopStatus (int trackId)
             s.undone = ring.shownUndone;
             s.beats = ring.shownBeats;
             s.length = ring.shownLength;
-            s.level = ring.shownLevel.exchange (0.0f);
+            s.level = takeLevel ? ring.shownLevel.exchange (0.0f) : ring.shownLevel.load();
             s.busy = ring.busy;
         }
     return s;
+}
+
+void Engine::pressRingButton (int trackId, RingButton b)
+{
+    if (b == RingButton::undo || b == RingButton::redo || b == RingButton::stop)
+    {
+        loopAction (trackId, b == RingButton::undo ? Action::undo : b == RingButton::redo ? Action::redo : Action::stop);
+        return;
+    }
+    const auto st = getLoopStatus (trackId);
+    auto t = edit != nullptr ? edit->findTrack (trackId) : nullptr;
+    auto* c = t != nullptr && st.row >= 0 ? edit->slotClip (*t, st.row) : nullptr;
+    if (st.busy || st.state == State::recording || st.state == State::closing || st.state == State::adding)
+    {
+        status ("Finish recording first, then change the loop's speed or direction.");
+        return;
+    }
+    if (c == nullptr || ! c->isLoop())
+        return;
+    const bool half = c->loop.half != (b == RingButton::half), reverse = c->loop.reverse != (b == RingButton::reverse);
+    edit->commitUndoStep();
+    edit->setLoopSpeed (*c, half, reverse);
+    edit->labelNextStep ("Set the loop on \"" + t->name + "\" to " + (half ? "half speed" : "normal speed") + (reverse ? ", backwards" : ", forwards"), false);
+    edit->changed();
+    edit->commitUndoStep();
 }
 
 //==============================================================================

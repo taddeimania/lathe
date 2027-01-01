@@ -109,6 +109,9 @@ public:
         struct Pickup { int controllerValue = -1; String target; bool picked = false; float sentValue = -1.0f; };
         std::map<int, Pickup> pickups;         // by control index (faders and knobs aren't grids); song mappings: -1 - index
         std::vector<double> taps;              // tap tempo: when (ms)
+        /** Rings being held down, by the message that did it: let go of that, whatever has changed since. */
+        struct HeldRing { int trackId = -1, value = 0; };
+        std::map<int, HeldRing> heldRings;
     };
     int numDevices() const noexcept                 { return (int) devices.size(); }
     const Device& getDevice (int i) const           { return *devices[(size_t) i]; }
@@ -165,6 +168,13 @@ private:
     std::optional<Level> levelFor (Device&, const ActionSpec&, int column);
     std::optional<Level> levelFor (const SongMapping&);
     void setLevel (Device&, int pickupKey, Control::Kind, const Level&, int value, bool pickUp);
+    /** A ring's button, which needs the let-go as much as the press. `track`: null when there's no such ring. */
+    void ringButton (Device&, const MidiMessage&, const std::shared_ptr<Track>&);
+    bool isRingHeld (const Device&, const MidiMessage&) const;
+    void letGoOfRings (Device&);
+    std::shared_ptr<Track> ringFor (const ActionSpec&, int column, int row) const;
+    void pressLoopButton (Action, const Track&);
+    LightState ringLight (Action, const Track&) const;
     bool applySongMapping (Device&, const MidiMessage&);
     void learnFrom (int device, const MidiMessage&);
     void learnInto (const String& mapId, Heard, LearnTarget, bool replace);
@@ -203,7 +213,8 @@ private:
     StringArray lastInputs, lastOutputs;
 
     // From the MIDI thread: a lock-free ring the message thread drains.
-    struct Incoming { int device = -1; int size = 0; uint8 data[64] {}; };
+    struct Incoming { int device = -1; int size = 0; double ms = 0.0; uint8 data[64] {}; };
+    double arrivedMs = -1.0;           // when the message being handled came in (the looper times taps by it)
     static constexpr int kQueue = 1024;
     AbstractFifo fifo { kQueue };
     std::array<Incoming, kQueue> queue;

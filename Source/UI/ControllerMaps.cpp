@@ -119,6 +119,25 @@ std::optional<LearnTarget> sceneTarget (AppContext& ctx, int row)
     return t;
 }
 
+std::optional<LearnTarget> ringTarget (AppContext& ctx, const Track& track, Action a)
+{
+    const auto rings = ctx.edit.rings();
+    for (size_t i = 0; i < rings.size(); ++i)
+        if (rings[i].get() == &track)
+        {
+            LearnTarget t;
+            t.action.action = a;
+            t.action.ring = (int) i + 1;
+            t.label = describeSpec (t.action) + " (now \"" + track.name + "\")";
+            SongMapping s;
+            s.track = track.uid;
+            s.target = actionName (a);
+            t.song = s;
+            return t;
+        }
+    return std::nullopt;
+}
+
 LearnTarget simple (Action a, const String& label)
 {
     LearnTarget t;
@@ -255,7 +274,7 @@ void LearnOverlay::mouseDown (const MouseEvent& e)
             break;
         }
     setMessage ("That can't be mapped. You can map launch slots and scene buttons (inside the session box), the stop buttons, "
-                "the mixer's faders, pans, sends, mute, solo and arm, Play, Stop, Record, Loop and the metronome, and a plug-in's "
+                "the looper's rings and their buttons, the mixer's faders, pans, sends, mute, solo and arm, Play, Stop, Record, Loop and the metronome, and a plug-in's "
                 "knobs (turn one in its window).");
 }
 
@@ -418,7 +437,7 @@ namespace
             // A grid: each pad on its own track or row, from where the grid starts.
             auto own = c.action;
             for (auto a : { Action::launchSlot, Action::launchScene, Action::stopTrack, Action::mute, Action::solo, Action::arm, Action::select,
-                            Action::deleteClip, Action::duplicateClip, Action::doubleClip, Action::quantizeClip, Action::selectSend })
+                            Action::deleteClip, Action::duplicateClip, Action::doubleClip, Action::quantizeClip, Action::selectSend, Action::loopRing })
             {
                 auto s = spec (a);
                 if (usesTrack (a)) s.track = own.track.kind == TrackTarget::Kind::boxTrack ? own.track : TrackTarget {};
@@ -513,6 +532,21 @@ namespace
         }
         launch.addSubMenu ("Change a clip", clips);
         menu.addSubMenu ("Launch view", launch);
+        PopupMenu looper;
+        for (auto [a, text] : { std::pair<Action, const char*> { Action::loopRing, "Tap, hold and double-tap" }, { Action::loopUndo, "Undo a layer" },
+                                { Action::loopRedo, "Bring back a layer" }, { Action::loopStop, "Stop" }, { Action::loopHalf, "Half speed" },
+                                { Action::loopReverse, "Reverse" } })
+        {
+            PopupMenu rings;
+            for (int n = 1; n <= 8; ++n)
+            {
+                auto s = spec (a);
+                s.ring = n;
+                add (rings, "Ring " + String (n), s);
+            }
+            looper.addSubMenu (text, rings);
+        }
+        menu.addSubMenu ("Looper", looper);
         PopupMenu tracks;
         tracks.addSubMenu ("Mute", tracksMenu (Action::mute, true, true));
         tracks.addSubMenu ("Solo", tracksMenu (Action::solo, true, false));

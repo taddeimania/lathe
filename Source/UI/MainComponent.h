@@ -6,6 +6,7 @@
 #include "Dialogs.h"
 #include "Mixer.h"
 #include "LaunchView.h"
+#include "LoopView.h"
 #include "Notes.h"
 #include "PianoRoll.h"
 #include "DrumSequencer.h"
@@ -69,6 +70,7 @@ public:
     void menuItemSelected (int itemId, int topLevelMenuIndex) override;
 
     bool keyPressed (const KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
     /** Cmd/Ctrl+S, Shift+S, O, N and Shift+E pressed in another of Lathe's windows (a plug-in's);
         undo and redo too in the window of one of Lathe's own devices. */
     bool fileShortcutFromAnotherWindow (const KeyPress&);
@@ -88,6 +90,9 @@ private:
     /** Cmd/Ctrl+R: renames the clip, track, group or scene that was clicked last. */
     void renameSelected();
     void setMixerShown (bool);
+    void startLooperShot();
+    /** The view under the mixer. */
+    MainView songView() const   { return loopShown ? MainView::loops : sessionShown ? MainView::session : MainView::arrange; }
     void showView (MainView);
     void dragOperationEnded (const DragAndDropTarget::SourceDetails&) override;
     void showDetail (bool pianoRoll, bool takeKeys = true);
@@ -147,6 +152,7 @@ private:
     TransportBar transport;
     ArrangementView arrangement;
     LaunchView session;
+    LoopView loopView;
     LaunchPanel launchPanel;
     MixerView mixer;
     DeviceChainView devices;
@@ -220,8 +226,8 @@ private:
     std::unique_ptr<FileChooser> chooser;
 
     // pianoRollShown: a clip's notes are open (in the Drum Sequencer when drumsShown).
-    // sessionShown: the song's view is the Launch view (the mixer can be over it).
-    bool mixerShown = false, sessionShown = false, pianoRollShown = false, drumsShown = false, detailShown = true;
+    // loopShown: the song's view is the Looper. sessionShown: the song's view is the Launch view (the mixer can be over it).
+    bool mixerShown = false, sessionShown = false, loopShown = false, pianoRollShown = false, drumsShown = false, detailShown = true;
     int detailHeight = 190;
     int dragHover = 0;   // timer ticks a clip drag has been held over a view's button
     uint32 statusTime = 0;

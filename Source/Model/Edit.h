@@ -121,7 +121,7 @@ struct SongMapping
     String label;           // what's printed on it, if the map said
     // The setting: a track's control, or a plug-in parameter.
     String track;           // the track's tag; "master" for the master
-    String target;          // volume, pan, mute, solo, arm, send or param
+    String target;          // volume, pan, mute, solo, arm, send or param; on a ring, loop_ring, loop_undo... (control::actionName)
     String bus;             // send: the return's tag
     String plugin;          // param: the plug-in's tag
     String param;           // param: the parameter's id (Edit::parameterId)
@@ -129,8 +129,9 @@ struct SongMapping
     /** Properties from the file that this Lathe doesn't know, written back as they were. */
     NamedValueSet extras;
 
-    static const StringArray& targets();   // volume, pan, mute, solo, arm, send, param
-    bool isButtonTarget() const   { return target == "mute" || target == "solo" || target == "arm"; }
+    static const StringArray& targets();   // volume, pan, mute, solo, arm, send, param, loop_ring...
+    bool isLoopTarget() const     { return target.startsWith ("loop_"); }
+    bool isButtonTarget() const   { return target == "mute" || target == "solo" || target == "arm" || isLoopTarget(); }
     /** The same physical control (controller and message)? */
     bool sameControl (const SongMapping& o) const noexcept
     {
@@ -556,6 +557,16 @@ public:
         monitoring goes off, as its input is heard where it comes from, and the song gets its first
         scenes if it has none. False for other kinds of track. Call changed() after. */
     bool setLooper (Track&, bool);
+    /** The Loop view's rings: the tracks with their looper on, in track order, up to loopview::kMaxRings. */
+    std::vector<std::shared_ptr<Track>> rings() const;
+    /** The track the rings take their sound from (the Loop view's Input), or null when they take it from
+        the interface. */
+    std::shared_ptr<Track> loopSource() const;
+    /** One more ring, after the last, taking its sound from the same place. Null when there are enough. */
+    std::shared_ptr<Track> addRing (int sourceTrackId = -1);
+    /** Sets the looper up: the track the loops record (that one, or a new one called Input on an input of the
+        interface) and `count` rings listening to it. Rings that are there already are kept. Returns the Input. */
+    std::shared_ptr<Track> setUpLooper (int count, int sourceTrackId, int channel, bool stereo);
     /** The loop's layers and settings, with the clip's file, offset, length and tempo following
         from them. Call after changing either. */
     void updateLoopClip (Clip&) const;

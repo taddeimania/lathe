@@ -14,7 +14,7 @@ Source/
                         side is in Engine.cpp's "Session" section (launch queue, quantized launches, follow
                         actions, recording into a slot, the launch log), the assistant's in Assistant/SessionTool.cpp;
                         writeLaunchRecording puts a recorded performance on the arrangement
-  Model/Loops.*         the looper's model (docs/looper.md): a loop is a launch clip with layers (LoopLayer, LoopInfo), a looper track's
+  Model/Loops.*         the looper's model (docs/looper-engine.md): a loop is a launch clip with layers (LoopLayer, LoopInfo), a looper track's
                         settings for its next recording (LoopSetup), and their JSON
   Control/ControlMap.*  controller maps (docs/controllers.md): the map format (JSON), the action list with permanent names, parsing that refuses bad maps
   Control/ControlSurfaces.* control surfaces: finds a map's ports, the MIDI thread only queues, the message thread runs actions (launches
@@ -39,10 +39,11 @@ Source/
                         disk cache in the background (StretchCache, owned by the AudioPool), the engine plays the render; tempo detection
   Engine/LiveStretch.*  launch clips that follow a changing tempo, stretched on the audio thread: primed stretchers made ahead
                         (LiveVoices), and the launch clock in ticks of a beat (SessionTime)
+  UI/LoopView.*         the Looper (docs/looper.md): rings, layers, the Input column and the strip; UI/LoopLayout.h works out the sizes
   UI/TempoLane.*        the Tempo lane under the bar numbers
   UI/ClipTempoPitch.*   the clip menu's Tempo and Pitch panel, Follow Song Tempo, Match Song Key, the clip's title-bar badge
   Engine/Engine.*       audio callback, render snapshot, PDC, recording, metronome, export, launch clips
-  Engine/Looper.*       the looper on the audio thread (docs/looper.md): the rolling input, recording into memory with the file alongside
+  Engine/Looper.*       the looper on the audio thread (docs/looper-engine.md): the rolling input, recording into memory with the file alongside
                         (Take, Tape), what a tap, hold and double-tap do (Ring), loops and layers as they play (LoopPlay, LayerPlay)
   Engine/LooperEngine.* the looper on the message thread: presses going down, recordings and undos going into the song, tempo changes that
                         wait for the loops, the crash note

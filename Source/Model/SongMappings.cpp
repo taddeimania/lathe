@@ -13,7 +13,8 @@ namespace
 
 const StringArray& SongMapping::targets()
 {
-    static const StringArray t { "volume", "pan", "mute", "solo", "arm", "send", "param" };
+    static const StringArray t { "volume", "pan", "mute", "solo", "arm", "send", "param",
+                                 "loop_ring", "loop_undo", "loop_redo", "loop_stop", "loop_half_speed", "loop_reverse" };
     return t;
 }
 
@@ -81,7 +82,7 @@ bool SongMapping::fromVar (const var& v, SongMapping& out, String& why)
     else if (m.target == "param" && (m.plugin.isEmpty() || m.param.isEmpty()))
         why = "a plug-in parameter needs its plug-in and parameter.";
     else if (m.isButtonTarget() && m.kind != "button")
-        why = "mute, solo and arm need a button.";
+        why = m.target + " needs a button.";
     else if (! m.isButtonTarget() && m.target != "param" && m.kind == "button")
         why = "a level needs a fader or knob.";   // a plug-in parameter can be a button: it switches it
     if (why.isNotEmpty())
@@ -155,6 +156,8 @@ String Edit::describeTarget (const SongMapping& m) const
                 }
         return on + " " + plug + ": " + name;
     }
+    if (m.isLoopTarget())
+        return m.target == "loop_ring" ? on + "'s ring (tap, hold, double-tap)" : on + " " + m.target.fromFirstOccurrenceOf ("loop_", false, false).replaceCharacter ('_', ' ');
     return on + " " + m.target;
 }
 } // namespace lathe

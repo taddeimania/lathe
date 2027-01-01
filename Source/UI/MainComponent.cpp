@@ -34,7 +34,7 @@ namespace menu
         undo = 100, redo, undoHistory, compareMixes, deleteClip, duplicate, split, cutClips, copyClips, pasteClips, joinClips, selectAllClips, rename,
         bounceRange, deselectRange,
         addAudio = 200, addMidi, addReturn, deleteTrack, groupTracks, ungroupTracks,
-        showArrangement = 300, showSession, showMixer, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong, tempoLane,
+        showArrangement = 300, showSession, showMixer, toggleDetail, followPlayhead, zoomIn, zoomOut, showNotes, notesAll, notesUnresolved, notesNone, addNote, addSongNote, keyLane, playAlong, tempoLane, showLoops,
         settings = 400, scan, metronome, browser, checkUpdates, autoUpdates, assistant,
         guide = 500, contactLathe, reportProblem, gettingStartedItem,
         templateBase = 1000, deleteTemplateBase = 1500, restoreTemplates = 1999, recentBase = 2000
@@ -239,6 +239,7 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
       transport (ctx),
       arrangement (ctx),
       session (ctx),
+      loopView (ctx),
       launchPanel (ctx),
       mixer (ctx),
       devices (ctx),
@@ -393,6 +394,7 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     addAndMakeVisible (transport);
     addAndMakeVisible (arrangement);
     addChildComponent (session);
+    addChildComponent (loopView);
     addChildComponent (launchPanel);
     addChildComponent (mixer);
     addAndMakeVisible (devices);
@@ -480,7 +482,7 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
         surfaces = std::make_unique<control::ControlSurfaces> (edit, engine, &settings);
         surfaces->getSelectedTrack = [this] { return ctx.selection.trackId; };
         surfaces->selectTrack = [this] (int id) { ctx.selectTrack (id); };
-        surfaces->onChange = [this] { session.repaint(); arrangement.repaint(); };
+        surfaces->onChange = [this] { session.repaint(); arrangement.repaint(); loopView.repaint(); };
         surfaces->showStatus = [this] (const String& st) { setStatus (st); };
         userMaps = std::make_unique<control::UserMaps> (control::getControllersDir());
         surfaces->setUserMaps (userMaps.get());
@@ -517,6 +519,12 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
             learnOverlay->setBounds (getLocalBounds());
             learnOverlay->setMessage ({});
             learnOverlay->start();
+        };
+        ctx.learnFor = [this] (const String& port, const control::LearnTarget& target)
+        {
+            ctx.startLearning (port);
+            if (surfaces->isLearning())
+                learnOverlay->pick (target, {});
         };
         ctx.showControllerMap = [this] (const String& mapId) { showControllerMapWindow (ctx, mapId); };
     }
@@ -1850,6 +1858,7 @@ void MainComponent::refreshAll()
     transport.refresh();
     arrangement.refresh();
     session.refresh();
+    loopView.refresh();
     mixer.refresh();
     launchPanel.refresh();
     devices.setTrack (edit.findTrack (ctx.selection.trackId));
@@ -1891,6 +1900,7 @@ void MainComponent::timerCallback()
     transport.refresh();
     if (mixerShown)        mixer.tick();
     else if (sessionShown) session.tick();
+    else if (loopShown)    loopView.tick();
     else                   arrangement.tick();
 
     // Clips held over Arrange or Session for a moment: that view opens, to drop them on.
@@ -1948,20 +1958,25 @@ void MainComponent::timerCallback()
 
 void MainComponent::setMixerShown (bool m)
 {
-    showView (m ? MainView::mixer : sessionShown ? MainView::session : MainView::arrange);
+    showView (m ? MainView::mixer : songView());
 }
 
 void MainComponent::showView (MainView v)
 {
     mixerShown = v == MainView::mixer;
     if (! mixerShown)
+    {
         sessionShown = v == MainView::session;
+        loopShown = v == MainView::loops;
+    }
     transport.setView (v);
     arrangement.setVisible (v == MainView::arrange);
     session.setVisible (v == MainView::session);
+    loopView.setVisible (v == MainView::loops);
     mixer.setVisible (mixerShown);
     if (v == MainView::mixer)        mixer.refresh();
     else if (v == MainView::session) session.refresh();
+    else if (v == MainView::loops)   loopView.refresh();
     else                             arrangement.refresh();
     resized();   // the Launch panel comes and goes with the Launch view
     menuItemsChanged();
@@ -2304,6 +2319,7 @@ void MainComponent::resized()
 
     arrangement.setBounds (r);
     session.setBounds (r);
+    loopView.setBounds (r);
     mixer.setBounds (r);
     songArea = r;
     placeGettingStarted();
@@ -2464,6 +2480,8 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
             item (menu::selectAllClips, "Select All Notes", cmd + "A", true);
             return m;
         }
+        if (loopShown)
+            return m;   // the rings have their own buttons and menus, and clips you can't see aren't touched
         if (sessionShown)
         {
             // The Launch view: the same commands act on its slots.
@@ -2528,8 +2546,9 @@ PopupMenu MainComponent::getMenuForIndex (int index, const String&)
     }
     else if (index == 3)
     {
-        item (menu::showArrangement, "Arrangement", sessionShown || mixerShown ? "Tab" : "", true, ! mixerShown && ! sessionShown);
-        item (menu::showSession, "Launch", sessionShown || mixerShown ? "" : "Tab", true, ! mixerShown && sessionShown);
+        item (menu::showArrangement, "Arrangement", sessionShown || loopShown || mixerShown ? "Tab" : "", true, ! mixerShown && ! sessionShown && ! loopShown);
+        item (menu::showSession, "Launch", sessionShown || loopShown || mixerShown ? "" : "Tab", true, ! mixerShown && sessionShown);
+        item (menu::showLoops, "Looper", {}, true, ! mixerShown && loopShown);
         item (menu::showMixer, "Mixer", "Shift+Tab", true, mixerShown);
         m.addSeparator();
         item (menu::toggleDetail, "Show Bottom Panel", {}, true, detailShown);
@@ -2587,6 +2606,11 @@ void MainComponent::menuItemSelected (int id, int)
     }
     // While the piano roll has the keys, the Edit menu's commands act on its notes.
     const bool onNotes = pianoRollShown && pianoRoll.editsNotes();
+    if (loopShown && ! onNotes)   // in the Looper, the arrangement's clips can't be seen: they aren't touched
+        for (int clipsOnly : { menu::deleteClip, menu::duplicate, menu::split, menu::cutClips, menu::copyClips, menu::pasteClips,
+                               menu::joinClips, menu::selectAllClips, menu::bounceRange })
+            if (id == clipsOnly)
+                return;
 
     if (id >= menu::recentBase)
     {
@@ -2715,6 +2739,7 @@ void MainComponent::menuItemSelected (int id, int)
 
         case menu::showArrangement: showView (MainView::arrange); break;
         case menu::showSession:   showView (MainView::session); break;
+        case menu::showLoops:     showView (MainView::loops); break;
         case menu::showMixer:     showView (MainView::mixer); break;
         case menu::toggleDetail:  detailShown = ! detailShown; resized(); menuItemsChanged(); break;
         case menu::followPlayhead: ctx.setFollowPlayhead (! ctx.followPlayhead); menuItemsChanged(); break;
@@ -2799,7 +2824,7 @@ void MainComponent::renameSelected()
 {
     using Picked = AppContext::Selection::Picked;
     const auto& s = ctx.selection;
-    const auto picked = mixerShown ? Picked::track : s.picked;   // the mixer shows only tracks
+    const auto picked = mixerShown || loopShown ? Picked::track : s.picked;   // the mixer and the looper show only tracks
 
     if (picked == Picked::scene && sessionShown)
     {
@@ -2848,6 +2873,13 @@ void MainComponent::renameSelected()
         setStatus ("Click a clip or a track's name first, then rename it.");
 }
 
+bool MainComponent::keyStateChanged (bool isKeyDown)
+{
+    if (! isKeyDown)
+        loopView.numberKeysChanged();   // holding a ring's key is different from tapping it
+    return false;
+}
+
 bool MainComponent::keyPressed (const KeyPress& k)
 {
     const auto mods = k.getModifiers();
@@ -2871,7 +2903,7 @@ bool MainComponent::keyPressed (const KeyPress& k)
         // Tab: the arrangement or the session. Shift+Tab: the mixer, and back.
         if (shift)           setMixerShown (! mixerShown);
         else if (mixerShown) setMixerShown (false);
-        else                 showView (sessionShown ? MainView::arrange : MainView::session);
+        else                 showView (sessionShown || loopShown ? MainView::arrange : MainView::session);
         return true;
     }
 
@@ -2904,9 +2936,12 @@ bool MainComponent::keyPressed (const KeyPress& k)
         return false;
     }
 
+    if (loopShown && ! mixerShown && loopView.numberKeyPressed (k))
+        return true;
+
     if (code == KeyPress::deleteKey || code == KeyPress::backspaceKey)
-        return sessionShown ? session.deleteSelected() : arrangement.deleteSelectedClip();
-    if (code == KeyPress::escapeKey && ! sessionShown && ! mixerShown && arrangement.hasRange())
+        return loopShown ? false : sessionShown ? session.deleteSelected() : arrangement.deleteSelectedClip();
+    if (code == KeyPress::escapeKey && ! sessionShown && ! loopShown && ! mixerShown && arrangement.hasRange())
     {
         arrangement.clearRange();
         return true;
@@ -3842,18 +3877,96 @@ void MainComponent::runDocShots (const File& outDir, const File& song, std::func
                         shot (me, "docs-launch-settings.jpg", me.launchPanel.getBounds());
                         me.engine.stop();
                         me.engine.backToArrangement();
-                        me.showView (MainView::arrange);
                         me.showDetail (false);
-                        me.detailShown = false;
-                        me.edit.clearUndo();
-                        me.edit.dirty = false;
-                        me.resized();
-                        done (run->ok, run->written);
+                        me.startLooperShot();
+
+                        Timer::callAfterDelay (900, [self, run, shot, done]   // (the waveforms are read in the background)
+                        {
+                            if (self == nullptr) return;
+                            auto& me = *self;
+                            me.loopView.refresh();
+                            me.loopView.tick();
+                            shot (me, "docs-looper.jpg");
+                            me.engine.stop();
+                            me.engine.backToArrangement();
+                            me.showView (MainView::arrange);
+                            me.detailShown = false;
+                            me.edit.clearUndo();
+                            me.edit.dirty = false;
+                            me.resized();
+                            done (run->ok, run->written);
+                        });
                     });
                 });
             });
         });
     });
+}
+
+/** The Looper's picture: five rings of different lengths, recorded from the demo song's own tracks, with a
+    layer being added to one. Nothing plays in a screenshot run, so the engine is handed its blocks here. */
+void MainComponent::startLooperShot()
+{
+    struct Plan { const char* name; int bars, beats; };
+    const Plan plans[] { { "Beat", 2, 4 }, { "Low", 1, 8 }, { "Riff", 3, 4 }, { "Voice", 1, 5 }, { "Wide", 4, 4 } };
+    std::vector<std::shared_ptr<Track>> sources;
+    for (auto& t : edit.tracks)
+        if (t->isAudio() && ! t->clips.empty())   // (the demo song's MIDI tracks have no instruments)
+            sources.push_back (t);
+    if (sources.empty())
+        return;
+    edit.loopEnabled = false;
+    edit.setUpLooper (numElementsInArray (plans), sources.front()->id, 0, false);
+    const auto rings = edit.rings();
+    for (size_t i = 0; i < rings.size(); ++i)
+    {
+        rings[i]->name = plans[i].name;
+        rings[i]->loopSetup.bars = plans[i].bars;
+        rings[i]->loopSetup.beatsInBar = plans[i].beats;
+        rings[i]->input.track = sources[i % sources.size()]->id;
+    }
+    edit.changed();
+    edit.needsRebuild = false;
+    engine.rebuild();
+    edit.insertMarker = 16.0;
+    engine.seekTo (16.0);   // past the intro, where everyone plays
+    AudioBuffer<float> out (8, 128);
+    auto play = [&] (double seconds)
+    {
+        for (int i = 0; i < (int) (seconds * 48000.0 / 128.0); ++i)
+        {
+            engine.audioDeviceIOCallbackWithContext (nullptr, 0, out.getArrayOfWritePointers(), 8, 128, {});
+            if (i % 40 == 0)
+            {
+                engine.waitForLoopFiles();
+                engine.serviceLoops();
+            }
+        }
+    };
+    auto tap = [&] (const Track& t)
+    {
+        engine.loopPress (t.id, -1, 0);
+        play (0.05);
+        engine.loopRelease (t.id, 0);
+    };
+    engine.serviceLoops();
+    engine.play();
+    play (0.05);
+    for (auto& t : rings)
+        tap (*t);
+    const double beat = 60.0 / edit.tempo;
+    play (beat * 21.0);
+    tap (*rings[0]);
+    play (beat * 8.0);
+    tap (*rings[0]);
+    play (beat * 3.3);
+    edit.needsRebuild = false;
+    engine.rebuild();
+    play (beat * 2.0);
+    for (auto& t : rings)
+        t->input.track = rings[0]->input.track;
+    showView (MainView::loops);
+    ctx.selectTrack (sources.front()->id);
 }
 
 void MainComponent::runAssistantShots (const File& outDir, const File& work, std::function<void (bool, StringArray)> done)

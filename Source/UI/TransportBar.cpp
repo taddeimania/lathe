@@ -32,7 +32,7 @@ void DragNumber::paint (Graphics& g)
 
     if (editor == nullptr)
     {
-        g.setColour (theme::text);
+        g.setColour (waiting ? theme::accent : theme::text);
         g.setFont (theme::font (14.0f));
         g.drawText (String (value, decimals) + suffix, getLocalBounds(), Justification::centred);
     }
@@ -262,7 +262,7 @@ TransportBar::TransportBar (AppContext& c) : ctx (c)
     }
     position.setTooltip ("Bar . beat . sixteenth");
 
-    for (auto* b : { &arrangeButton, &sessionButton, &mixButton })
+    for (auto* b : { &arrangeButton, &sessionButton, &loopsButton, &mixButton })
     {
         b->setClickingTogglesState (false);
         b->setWantsKeyboardFocus (false);
@@ -273,9 +273,11 @@ TransportBar::TransportBar (AppContext& c) : ctx (c)
     addAndMakeVisible (notesButton);
     arrangeButton.setTooltip ("Arrangement  (Tab)");
     sessionButton.setTooltip ("Launch: a grid of clips to launch  (Tab)");
+    loopsButton.setTooltip ("Looper: record loops and layer them, each with its own length");
     mixButton.setTooltip ("Mixer  (Shift+Tab)");
     arrangeButton.onClick = [this] { if (onViewChange) onViewChange (MainView::arrange); };
     sessionButton.onClick = [this] { if (onViewChange) onViewChange (MainView::session); };
+    loopsButton.onClick   = [this] { if (onViewChange) onViewChange (MainView::loops); };
     mixButton.onClick     = [this] { if (onViewChange) onViewChange (MainView::mixer); };
     setView (MainView::arrange);
 
@@ -318,6 +320,7 @@ void TransportBar::setView (MainView v)
 {
     arrangeButton.setToggleState (v == MainView::arrange, dontSendNotification);
     sessionButton.setToggleState (v == MainView::session, dontSendNotification);
+    loopsButton.setToggleState (v == MainView::loops, dontSendNotification);
     mixButton.setToggleState (v == MainView::mixer, dontSendNotification);
 }
 
@@ -432,7 +435,11 @@ void TransportBar::refresh()
             backToAutomation.setTooltip (tip);
     }
 
-    tempo.setValue (e.tempoAt (eng.getHereBeats()), false);
+    // While loops play, a new tempo waits for them to be fitted to it, and for a bar.
+    tempo.setValue (eng.isTempoWaiting() ? eng.getWaitingTempo() : e.tempoAt (eng.getHereBeats()), false);
+    tempo.setWaiting (eng.isTempoWaiting());
+    if (const String tip = eng.isTempoWaiting() ? "The loops are being fitted to this tempo. It changes on a bar, in a moment." : ""; tempo.getTooltip() != tip)
+        tempo.setTooltip (tip);
     sigNum.setValue (e.timeSigNum, false);
     sigDen.setValue (e.timeSigDen, false);
 
@@ -497,7 +504,7 @@ void TransportBar::resized()
     // What gives way, in this order, until the rest fits. Play, Stop, Record, Loop, the position, the
     // tempo and the view buttons always stay: the window can't get narrower than they need.
     int deviceWidth = 230, commentsWidth = 118;
-    bool showTime = true, showFollow = true, showCpu = true, shortBack = false;
+    bool showTime = true, showFollow = true, showCpu = true, shortBack = false, tightViews = false;
     const bool toAutomation = backToAutomation.isVisible(), toArrangement = backToArrangement.isVisible();
 
     auto automationWidth  = [&] { return shortBack ? 60 : 100; };
@@ -507,7 +514,7 @@ void TransportBar::resized()
     {
         const int left = 92 + 8 + 30 + 10 + 30 + 12 + 44 + 18 + 10 + (toAutomation ? automationWidth() + 6 : 0)
                          + (toArrangement ? arrangementWidth() + 6 : 0);
-        const int right = (deviceWidth > 0 ? deviceWidth + 8 : 0) + (showCpu ? 62 + 12 : 0) + 48 + 64 + 66
+        const int right = (deviceWidth > 0 ? deviceWidth + 8 : 0) + (showCpu ? 62 + 12 : 0) + (tightViews ? 36 + 54 + 54 + 58 : 48 + 64 + 64 + 66)
                           + (commentsWidth > 0 ? 12 + commentsWidth : 0) + 8;
         return r.getWidth() - left - clusterWidth() - right;
     };
@@ -523,6 +530,7 @@ void TransportBar::resized()
     if (spare() < 0) deviceWidth = 64;
     if (spare() < 0) commentsWidth = 0;
     if (spare() < 0) deviceWidth = 0;
+    if (spare() < 0) tightViews = true;
 
     tempo.setBounds (r.removeFromLeft (92));
     r.removeFromLeft (8);
@@ -559,9 +567,10 @@ void TransportBar::resized()
         cpu.setBounds (r.removeFromRight (62));
         r.removeFromRight (12);
     }
-    mixButton.setBounds (r.removeFromRight (48));
-    sessionButton.setBounds (r.removeFromRight (64));
-    arrangeButton.setBounds (r.removeFromRight (66));
+    mixButton.setBounds (r.removeFromRight (tightViews ? 36 : 48));
+    loopsButton.setBounds (r.removeFromRight (tightViews ? 54 : 64));
+    sessionButton.setBounds (r.removeFromRight (tightViews ? 54 : 64));
+    arrangeButton.setBounds (r.removeFromRight (tightViews ? 58 : 66));
     notesButton.setVisible (commentsWidth > 0);
     if (commentsWidth > 0)
     {

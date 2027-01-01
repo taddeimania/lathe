@@ -36,6 +36,9 @@ enum class Action
     shift, setMode,
     // a mode while the button is held (back when it's let go): Clear, Duplicate, Quantise
     holdMode,
+    // the looper: a ring's own button (tap, hold and double-tap, so it needs the control's let-go too),
+    // and the buttons under it
+    loopRing, loopUndo, loopRedo, loopStop, loopHalf, loopReverse,
 };
 
 /** "launch_slot", "volume"...: the permanent name. */
@@ -66,6 +69,8 @@ struct ActionSpec
     int send = 0;               // send: 1-based return; 0 = the one the surface has picked (Send mode).
                                 // selectSend: the return to pick (in a grid, where its pads start)
     int knob = 1;               // deviceKnob: 1 to 8
+    int ring = 1;               // loopRing and the other looper actions: 1 to 8, as the Loop view numbers them (in a grid,
+                                // where its pads start)
     int columns = 0, rows = 0;  // moveBox: how far
     String group, value;        // setMode, holdMode: the mode group and the value it picks
 
@@ -161,6 +166,8 @@ struct Map
 /** Does the action work on a track (launch_slot, volume, mute...)? On a row (launch_slot, launch_scene)? */
 bool usesTrack (Action) noexcept;
 bool usesRow (Action) noexcept;
+/** On one of the looper's rings (loop_ring, loop_undo...)? */
+bool usesRing (Action) noexcept;
 /** For people: "Launches the clip at track 3, row 2 of the session box". `grid`: the action of a
     grid, where a track or row is where the grid starts. */
 String describeSpec (const ActionSpec&, bool grid = false);

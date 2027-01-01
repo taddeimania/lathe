@@ -160,14 +160,15 @@ public:
     int finishSlotRecordings();
     static constexpr int kMaxSessionTracks = 256;
 
-    // --- the looper (docs/looper.md, LooperEngine.cpp). A ring is an audio track with its looper flag on.
+    // --- the looper (docs/looper-engine.md, LooperEngine.cpp). A ring is an audio track with its looper flag on.
     // Any thread, like the launches above; what a tap means is worked out on the audio thread, for the
     // moment the button went down.
     /** The ring's button goes down, and comes up. Row -1: the loop the ring is on (the one playing, or
         the last one used); a row picks that scene's. Every press needs its release. `samplesAgo` is for
-        tests: when it happened, counted back from the next block (-1: by the clock). */
-    void loopPress (int trackId, int row = -1, int samplesAgo = -1);
-    void loopRelease (int trackId, int samplesAgo = -1);
+        tests: when it happened, counted back from the next block (-1: by the clock). `atMs`: when it happened, by
+        Time::getMillisecondCounterHiRes, for a pedal that was heard a moment ago (-1: now). */
+    void loopPress (int trackId, int row = -1, int samplesAgo = -1, double atMs = -1.0);
+    void loopRelease (int trackId, int samplesAgo = -1, double atMs = -1.0);
     /** What a menu or another button asks for, straight away. None of these starts a recording of a loop;
         `layer` starts or ends adding a layer to the one playing. */
     void loopAction (int trackId, loops::Action, int row = -1);
@@ -181,8 +182,12 @@ public:
         float level = 0.0f;           // the loudest its input has been since this was last asked
         bool busy = false;            // something of it isn't in the song yet
     };
-    /** Message thread. */
-    LoopStatus getLoopStatus (int trackId);
+    /** Message thread. `takeLevel`: starts `level` again from nothing; only the Loop view does, as it's the one drawing it. */
+    LoopStatus getLoopStatus (int trackId, bool takeLevel = false);
+    /** A ring's other buttons, from the Loop view, a pedal or a pad: takes off the newest layer, brings one back,
+        stops, and plays at half speed or backwards, or not (an undo step; not while it's recording). */
+    enum class RingButton { undo, redo, stop, half, reverse };
+    void pressRingButton (int trackId, RingButton);
     /** Puts what the rings have recorded, undone and cleared into the song (an undo step each), and keeps
         them supplied. Message thread; the engine's timer calls it, tests call it themselves. Returns how
         many changes it made. */

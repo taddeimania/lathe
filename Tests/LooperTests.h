@@ -1,6 +1,6 @@
 #pragma once
 
-// The looper's tests (docs/looper.md), with EngineTests.cpp's helpers. LatheTests --looper runs just these.
+// The looper's tests (docs/looper-engine.md), with EngineTests.cpp's helpers. LatheTests --looper runs just these.
 
 #include "Engine/Looper.h"
 
@@ -904,6 +904,273 @@ void looperSongTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, 
     }
 }
 
+/** What the Loop view stands on: setting up, when loops meet, waveforms, sizes, and pedals and pads. */
+void looperViewTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    std::cout << "Looper: the view" << std::endl;
+    {
+        Edit e;
+        auto drums = e.addTrack (TrackKind::audio, "Drums");
+        e.commitUndoStep();
+        auto in = e.setUpLooper (5, -1, 2, true);
+        e.changed();
+        e.commitUndoStep();
+        const auto rings = e.rings();
+        check (rings.size() == 5 && in != nullptr && in->name == "Input" && in->input.channel == 2 && in->input.stereo && e.loopSource() == in
+                   && rings[0]->name == "Loop 1" && rings[4]->name == "Loop 5", "setting up makes an Input and five rings");
+        bool listen = true;
+        for (auto& r : rings)
+            listen = listen && r->input.track == in->id && r->looper && ! r->arm.load() && r->monitor.load() == (int) Monitor::off;
+        std::set<uint32> colours { in->colour.getARGB() };
+        for (auto& r : rings)
+            colours.insert (r->colour.getARGB());
+        check (colours.size() == 6, "...each with a colour of its own");
+        check (listen && ! drums->looper, "every ring records the Input, and isn't armed or monitored");
+        e.undo();
+        check (e.rings().empty() && e.tracks.size() == 1, "setting up is one undo step");
+        e.redo();
+
+        auto synth = e.addTrack (TrackKind::midi, "Synth");
+        check (e.setUpLooper (5, synth->id, 0, false) == synth && e.rings().size() == 5 && e.loopSource() == synth, "an existing track can be the Input, and rings there are kept");
+        e.rings()[4]->loopSetup.onSound = true;
+        e.rings()[4]->loopSetup.sensitivityDb = -20.0f;
+        auto six = e.addRing();
+        check (six != nullptr && six->name == "Loop 6" && six->input.track == synth->id && six->loopSetup.onSound && six->loopSetup.sensitivityDb == -20.0f && e.rings().back() == six,
+               "a ring added goes last and listens as the others do");
+        e.addRing();
+        e.addRing();
+        check (e.rings().size() == 8 && e.addRing() == nullptr, "eight rings at most");
+    }
+    {
+        using loopview::togetherIn;
+        auto is = [] (std::optional<double> v, double want) { return v.has_value() && std::abs (*v - want) < 0.05; };
+        check (is (togetherIn ({ { 16, 0 }, { 8, 0 }, { 12, 0 }, { 5, 0 }, { 4, 0 } }), 240.0), "16, 8, 12, 5 and 4 beats meet every 240");
+        check (is (togetherIn ({ { 4, 3 }, { 5, 3 } }), 17.0), "...counted from now");
+        check (is (togetherIn ({ { 4, 1 }, { 8, 5 } }), 3.0), "a loop that came in later");
+        check (is (togetherIn ({ { 6, 0 }, { 4, 2 } }), 6.0) && ! togetherIn ({ { 4, 0 }, { 4, 2 } }).has_value() && ! togetherIn ({ { 6, 1 }, { 4, 2 } }).has_value(),
+               "some meet though they started apart, and some never do");
+        check (! togetherIn ({ { 4, 0 } }).has_value() && ! togetherIn ({}).has_value(), "one loop has nothing to meet");
+        check (! togetherIn ({ { 4, 0 }, { 4, 0.5 + 1.0 / 32.0 } }).has_value(), "one started off the beat never does");
+        // By trying every beat: the same answer.
+        Random r (5);
+        bool same = true;
+        for (int n = 0; n < 300; ++n)
+        {
+            std::vector<loopview::Going> g;
+            const int count = 2 + r.nextInt (3);
+            for (int i = 0; i < count; ++i)
+            {
+                const int period = 1 + r.nextInt (12);
+                g.push_back ({ (double) period, (double) r.nextInt (period) });
+            }
+            std::optional<double> slow;
+            for (int b = 1; b <= 30000 && ! slow; ++b)
+                if (std::all_of (g.begin(), g.end(), [b] (auto& l) { return ((int) l.beats + b) % (int) l.period == 0; }))
+                    slow = b;
+            const auto fast = togetherIn (g);
+            same = same && slow.has_value() == fast.has_value() && (! slow || std::abs (*slow - *fast) < 0.01);
+        }
+        check (same, "the same as trying every beat, for 300 sets of loops");
+    }
+    {
+        // A loop of 4 beats at 120: 96000 samples, in 8 parts.
+        Clip c;
+        c.loop.length = 4.0;
+        LoopLayer l;
+        l.bpm = 120.0;
+        l.length = 96000;
+        auto ramp = [] (int64, int64 to) { return (float) to / 96000.0f; };
+        auto bins = [&] (const LoopLayer& x, const std::function<float (int64, int64)>& peak)
+        {
+            std::vector<float> b (8, 0.0f);
+            loopview::addLayer (b, c, x, 48000.0, peak);
+            return b;
+        };
+        auto b = bins (l, ramp);
+        check (std::abs (b[0] - 0.125f) < 0.01f && std::abs (b[7] - 1.0f) < 0.01f, "a layer's waveform goes round its loop");
+        auto back = l;
+        back.reverse = true;
+        b = bins (back, ramp);
+        check (std::abs (b[7] - 0.125f) < 0.01f && std::abs (b[0] - 1.0f) < 0.01f, "one recorded backwards is the other way round");
+        auto late = l;
+        late.start = 48000;
+        late.length = 24000;
+        b = bins (late, [] (int64, int64) { return 1.0f; });
+        check (b[3] == 0.0f && b[4] == 1.0f && b[5] == 1.0f && b[6] == 0.0f, "a short layer is where it was played");
+        late.start = -12000;
+        b = bins (late, [] (int64, int64) { return 1.0f; });
+        check (b[7] == 1.0f && b[0] == 1.0f && b[1] == 0.0f, "a pickup is at the loop's end");
+        auto slow = l;
+        slow.half = true;
+        slow.length = 192000;
+        b = bins (slow, [] (int64 from, int64) { return from < 96000 ? 1.0f : 0.5f; });
+        check (b[3] == 1.0f && b[4] == 0.5f, "one recorded at half speed takes the whole of it");
+    }
+    {
+        bool fits = true, sensible = true;
+        for (int w = 660; w <= 2600; w += 20)
+            for (int h = 200; h <= 1300; h += 20)
+                for (int n = 1; n <= 8; ++n)
+                {
+                    const auto p = looplayout::plan (w, h, n);
+                    const int space = w - 2 * looplayout::margin - looplayout::inputWidth - looplayout::gap;
+                    const int below = h - looplayout::toolbar - 2 * looplayout::margin - (p.scrollsSideways ? looplayout::scrollBar : 0)
+                                    - (p.strip ? looplayout::stripHeight (n) + looplayout::gap : 0);
+                    fits = fits && (p.scrollsSideways || p.contentWidth <= space) && (p.scrollsDown || p.cardHeight <= below);
+                    sensible = sensible && p.ring >= looplayout::ringMinimum && p.ring <= p.cardWidth && p.cardHeight == p.rows() + p.ring;
+                }
+        check (fits && sensible, "the Loop view fits every window size, or scrolls");
+        const auto usual = looplayout::plan (1280, 620, 5);
+        check (usual.strip && usual.layers && usual.volume && ! usual.scrollsSideways && ! usual.scrollsDown, "five rings fit an ordinary window with everything showing");
+    }
+    std::cout << "Looper: pedals and pads" << std::endl;
+    {
+        using namespace control;
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 2);
+        rig.play = loopNoise;
+        const auto maps = dir.getChildFile ("ring maps");
+        maps.createDirectory();
+        UserMaps mine (maps);
+        ControlSurfaces s (rig.edit, rig.engine, nullptr);
+        s.openOutput = [] (const String&) { return std::unique_ptr<SurfaceOutput>(); };
+        s.setUserMaps (&mine);
+        s.refresh ({ "Pedals" }, {});
+        String id;
+        check (s.newUserMap ("Pedals", {}, "Pedals", id).wasOk(), "a map for the pedals");
+        Map m;
+        check (parseMap (JSON::toString (JSON::parse (R"({"format":1,"id":")" + id + R"(","name":"Pedals","ports":{"in":["Pedals"]},"controls":[
+            {"label":"Ring 1","midi":"cc","channel":1,"number":64,"kind":"button","action":{"do":"loop_ring","ring":1}},
+            {"label":"Pads","midi":"note","channel":1,"number":36,"kind":"button","columns":2,"rows":1,"column_step":1,"action":"loop_ring"},
+            {"label":"Undo","midi":"note","channel":1,"number":40,"kind":"button","action":{"do":"loop_undo","ring":1}},
+            {"label":"Half","midi":"note","channel":1,"number":41,"kind":"button","action":{"do":"loop_half_speed","ring":1}},
+            {"label":"Stop","midi":"note","channel":1,"number":42,"kind":"button","action":{"do":"loop_stop","ring":1}}]})")), m).wasOk(), "a map with the looper's actions reads");
+        Map again;
+        check (parseMap (JSON::toString (toVar (m)), again).wasOk() && again.controls.size() == m.controls.size() && again.controls[0].action == m.controls[0].action
+                   && JSON::toString (toVar (again)) == JSON::toString (toVar (m)), "...and writes back the same");
+        check (s.updateUserMap (m).wasOk() && s.numDevices() == 1, "the pedals use it");
+        auto cc = [&] (int v) { s.handleMidi (0, MidiMessage::controllerEvent (1, 64, v)); };
+        auto pad = [&] (int n, int v) { s.handleMidi (0, v > 0 ? MidiMessage::noteOn (1, n, (uint8) v) : MidiMessage::noteOff (1, n)); };
+        // By the clock: the engine times these from when they came, so they're given real time apart.
+        auto wait = [&] (int ms)
+        {
+            const auto until = Time::getMillisecondCounterHiRes() + ms;
+            while (Time::getMillisecondCounterHiRes() < until)
+            {
+                rig.run (rig.wall + 256);
+                Thread::sleep (4);
+            }
+        };
+        rig.run (rig.wall + 256);
+        cc (127);
+        rig.run (rig.wall + 512);
+        check (rig.state (0) == State::recording || rig.state (0) == State::armed, "pressing a pedal records");
+        cc (0);
+        rig.run (rig.wall + 96000 - 2048);
+        wait (400);   // not a double-tap
+        cc (127);
+        cc (0);
+        rig.run (rig.wall + 192000);
+        rig.settle();
+        check (rig.clip (0) != nullptr && rig.state (0) == State::playing, "a tap closes the loop");
+        if (rig.clip (0) == nullptr)
+            return;
+        check (rig.state (1) == State::empty, "the other ring isn't touched");
+
+        // Hold: the let-go reaches the engine, or this tap would count as a hold.
+        wait (400);
+        pad (36, 100);
+        rig.run (rig.wall + 512);
+        check (rig.state (0) == State::adding, "a pad on the same ring adds a layer");
+        pad (36, 0);
+        rig.run (rig.wall + 30000);
+        check (rig.state (0) == State::adding, "...and keeps adding once it's let go");
+        wait (400);
+        pad (36, 90);
+        pad (36, 0);
+        rig.run (rig.wall + 9600);
+        rig.settle();
+        check (rig.clip (0)->layers.size() == 2, "tapped again, the layer is kept");
+        pad (40, 100);
+        pad (40, 0);
+        rig.run (rig.wall + 9600);
+        rig.settle();
+        check (rig.clip (0)->layers.size() == 2 && rig.clip (0)->layers[1].undone, "the undo pad takes it off, once");
+        pad (41, 100);
+        pad (41, 0);
+        check (rig.clip (0)->loop.half, "half speed");
+        rig.edit.undo();
+        check (! rig.clip (0)->loop.half, "...is an undo step");
+        rig.engine.rebuild();
+
+        wait (400);
+        pad (36, 100);
+        rig.run (rig.wall + 40000);   // held
+        pad (36, 0);
+        rig.run (rig.wall + 9600);
+        rig.settle();
+        check (! rig.clip (0)->layers[1].undone, "holding a pad undoes, and holding it again brings the layer back");
+
+        pad (42, 100);
+        pad (42, 0);
+        rig.run (rig.wall + 9600);
+        check (rig.state (0) == State::stopped, "the stop pad");
+
+        // A pedal that sends its whole travel is one press.
+        wait (400);
+        for (int v : { 20, 50, 70, 90, 127, 100, 70, 30, 0 })
+            cc (v);
+        rig.run (rig.wall + 96000);
+        check (rig.state (0) == State::playing, "a pedal that sends its travel is one tap");
+
+        // This song only, and a ring that's gone.
+        SongMapping song;
+        song.controller = id;
+        song.port = "Pedals";
+        song.cc = false;
+        song.channel = 1;
+        song.number = 50;
+        song.kind = "button";
+        song.track = rig.loops[1]->uid;
+        song.target = "loop_ring";
+        String why;
+        SongMapping read;
+        check (SongMapping::fromVar (song.toVar(), read, why) && read.target == "loop_ring" && rig.edit.describeTarget (read).contains ("Ring 2"), "a song mapping to a ring saves");
+        auto knob = song;
+        knob.kind = "knob";
+        knob.cc = true;
+        check (! SongMapping::fromVar (knob.toVar(), read, why), "...and needs a button");
+        rig.edit.setSongMapping (song);
+        s.songMappingsChanged();
+        wait (400);
+        pad (50, 100);
+        rig.run (rig.wall + 512);
+        const auto second = rig.state (1);
+        check (second == State::recording || second == State::armed, "a pad mapped in this song records on its ring");
+        rig.edit.setLooper (*rig.loops[1], false);
+        rig.edit.changed();
+        rig.engine.rebuild();
+        pad (50, 0);
+        pad (50, 100);
+        pad (50, 0);
+        pad (37, 100);
+        pad (37, 0);
+        rig.run (rig.wall + 512);
+        check (rig.edit.rings().size() == 1, "a pad for a ring that's gone does nothing");
+        s.setUserMaps (nullptr);
+    }
+    {
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 1);
+        assistant::Tools tools (rig.edit, rig.engine);
+        String said;
+        auto call = [&] (const String& json) { return tools.call ("looper", JSON::parse (json), said); };
+        auto failed = [] (const var& v) { return (bool) v.getProperty ("isError", false); };
+        check (! failed (call ("{\"action\":\"setup\",\"rings\":4}")) && rig.edit.rings().size() == 4 && rig.edit.loopSource() == rig.source, "the assistant sets up rings beside those there");
+        check (failed (call ("{\"action\":\"setup\",\"rings\":9}")) && failed (call ("{\"action\":\"setup\",\"track\":\"Ring 1\"}")), "...but not nine, or a ring listening to a ring");
+        rig.edit.undo();
+        check (rig.edit.rings().size() == 1, "...in one undo step");
+    }
+}
+
 /** The audio on its own thread, as it is for real, with the button, the song and the disk all busy meanwhile. */
 void looperThreadTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
 {
@@ -995,6 +1262,7 @@ void looperTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, cons
     if (want ("timing"))  looperTimingTests (host, pool, props, dir);
     if (want ("threads")) looperThreadTests (host, pool, props, dir);
     if (want ("long"))    looperLongTests (host, pool, props, dir);
+    if (want ("view"))    looperViewTests (host, pool, props, dir);
     if (want ("song"))    looperSongTests (host, pool, props, dir);
 }
 } // namespace

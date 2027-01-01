@@ -6,7 +6,7 @@
 namespace lathe::loops
 {
 //==============================================================================
-// The looper's engine (docs/looper.md). A loop is a launch clip with layers, and the Launch
+// The looper's engine (docs/looper-engine.md). A loop is a launch clip with layers, and the Launch
 // view's own machinery plays it; what's here is what a looper needs on top: an input that's
 // always being kept, recording into memory so a loop comes round on the very sample it closes,
 // layers, and what a tap, a hold and a double-tap mean.

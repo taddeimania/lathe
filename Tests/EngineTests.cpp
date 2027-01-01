@@ -42,6 +42,7 @@
 #include "UI/PlayAlong.h"
 #include "UI/GettingStartedCard.h"
 #include "UI/StripLayout.h"
+#include "UI/LoopLayout.h"
 #include "UI/GlobalKeys.h"
 #include "Model/StemFolder.h"
 #include "Model/AudioToMidi.h"
@@ -5934,7 +5935,9 @@ void controlSurfaceTests (PluginHost& host, AudioPool& pool, PropertiesFile& pro
         refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":7,"action":{"do":"set_mode","group":"g","value":"v"}}]})", "mode group");
         refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":7,"action":{"do":"launch_slot","track":"master"}}]})", "master");
         check (parseAction ("Back To Arrangement") == Action::backToArrangement && ! parseAction ("nope").has_value()
-                   && String (actionName (Action::deviceKnob)) == "device_knob" && allActions().size() == 30,
+                   && String (actionName (Action::deviceKnob)) == "device_knob" && allActions().size() == 36
+                   && parseAction ("loop_ring") == Action::loopRing && parseAction ("loop_undo") == Action::loopUndo && parseAction ("loop_redo") == Action::loopRedo
+                   && parseAction ("loop_stop") == Action::loopStop && parseAction ("loop_half_speed") == Action::loopHalf && parseAction ("loop_reverse") == Action::loopReverse,
                "the action list, with permanent names");
         check (portMatches ("*APC mini mk2 Contr*", "APC mini mk2 Control") && portMatches ("APC mini mk2", "apc MINI mk2")
                    && ! portMatches ("APC mini mk2", "APC mini mk2 Notes"),

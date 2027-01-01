@@ -17,7 +17,7 @@ From left to right:
 - **Follow** (**F**) keeps the playhead in view while the song plays. Turn it off to scroll anywhere while it plays.
 - The **position**, in bar, beat and sixteenth, and the time in minutes and seconds.
 - **Comments** opens the song's comments (see [Lathe Cloud](lathe-cloud.md#comments-and-conversations)).
-- **Arrange**, **Launch** and **Mix** choose what fills the middle of the window: the arrangement, the grid of clips to launch, or the mixer. **Tab** swaps the first two; **Shift+Tab** shows the mixer.
+- **Arrange**, **Launch**, **Looper** and **Mix** choose what fills the middle of the window: the arrangement, the grid of clips to launch, [the Looper](looper.md), or the mixer. **Tab** swaps the first two; **Shift+Tab** shows the mixer.
 - **Back to Arrangement** appears while tracks play clips from the Launch view. Click it to hear the arrangement again.
 - **CPU** is how much of each audio block's time Lathe needs: see [Performance](performance.md#the-cpu-meter).
 - The **audio interface**, its sample rate and buffer size. Click it to change them.

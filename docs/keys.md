@@ -9,7 +9,8 @@ Every shortcut in one place. On the Mac use Cmd; on Windows and Linux, Ctrl.
 | C | Metronome |
 | L | Loop on/off (drag in the top strip of the ruler to set the loop) |
 | F | Follow Playhead on/off. On, the arrangement scrolls to keep the playhead in view while playing; off, you can scroll anywhere while it plays. Also the transport's **Follow** button and View > Follow Playhead; Lathe remembers it. |
-| Tab | Arrangement / [Launch view](launch.md) |
+| Tab | Arrangement / [Launch view](launch.md). From the Looper, back to the arrangement. |
+| 1 to 8 | In [the Looper](looper.md), the rings: tap to record, close and add a layer, hold to undo, double-tap to stop |
 | Shift+Tab | Mixer, and back |
 | Cmd/Ctrl+S, +Shift+S | Save / Save As. These and the other File shortcuts (Cmd/Ctrl+O open, Cmd/Ctrl+N new, Cmd/Ctrl+Shift+E export audio) also work with a plug-in's window in front; the plug-in keeps the rest of its keys (its own undo and copy, say). |
 | Cmd/Ctrl+B | Plug-in browser |

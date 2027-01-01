@@ -1,6 +1,7 @@
 #include "Edit.h"
+#include <numeric>
 
-// The looper's model (docs/looper.md): a loop's layers and settings, in memory and in the file.
+// The looper's model (docs/looper-engine.md): a loop's layers and settings, in memory and in the file.
 
 namespace lathe
 {
@@ -185,4 +186,146 @@ void Edit::setLoopSpeed (Clip& c, bool half, bool reverse) const
     c.loop.half = half;
     c.loop.reverse = reverse;
 }
+
+//==============================================================================
+std::vector<std::shared_ptr<Track>> Edit::rings() const
+{
+    std::vector<std::shared_ptr<Track>> out;
+    for (auto& t : tracks)
+        if (t->looper && t->isAudio() && (int) out.size() < loopview::kMaxRings)
+            out.push_back (t);
+    return out;
+}
+
+std::shared_ptr<Track> Edit::loopSource() const
+{
+    for (auto& r : rings())
+        for (auto& t : tracks)
+            if (t->id == r->input.track)
+                return t;
+    return {};
+}
+
+std::shared_ptr<Track> Edit::addRing (int sourceTrackId)
+{
+    const auto now = rings();
+    if ((int) now.size() >= loopview::kMaxRings)
+        return {};
+    // By its place, or the next number no track has.
+    String name;
+    for (int n = (int) now.size() + 1; name.isEmpty(); ++n)
+        if (const auto tryName = "Loop " + String (n); std::none_of (tracks.begin(), tracks.end(), [&] (auto& t) { return t->name == tryName; }))
+            name = tryName;
+    auto t = now.empty() ? addTrack (TrackKind::audio, name) : addTrackBelow (*now.back(), name);
+    if (! now.empty())
+    {
+        t->input = now.back()->input;
+        t->loopSetup.onSound = now.back()->loopSetup.onSound;
+        t->loopSetup.sensitivityDb = now.back()->loopSetup.sensitivityDb;
+    }
+    if (sourceTrackId >= 0)
+        t->input.track = sourceTrackId;
+    // A colour of its own among the rings and their Input, while there is one.
+    auto used = [&]
+    {
+        const auto source = t->input.isTrack() ? findTrack (t->input.track) : nullptr;
+        return (source != nullptr && source->colour == t->colour) || std::any_of (now.begin(), now.end(), [&] (auto& r) { return r->colour == t->colour; });
+    };
+    for (int tries = 0; tries < getTrackPalette().size() && used(); ++tries)
+        t->colour = nextColour();
+    setLooper (*t, true);
+    return t;
+}
+
+std::shared_ptr<Track> Edit::setUpLooper (int count, int sourceTrackId, int channel, bool stereo)
+{
+    std::shared_ptr<Track> source;
+    for (auto& t : tracks)
+        if (t->id == sourceTrackId && t->holdsClips() && ! t->looper)
+            source = t;
+    if (source == nullptr)
+    {
+        source = addTrack (TrackKind::audio, "Input");
+        source->input.channel = channel;
+        source->input.stereo = stereo;
+    }
+    while ((int) rings().size() < jlimit (1, loopview::kMaxRings, count))
+        addRing (source->id);
+    for (auto& r : rings())
+        r->input.track = source->id;
+    return source;
+}
+
+//==============================================================================
+namespace loopview
+{
+std::optional<double> togetherIn (const std::vector<Going>& loops)
+{
+    if (loops.size() < 2)
+        return std::nullopt;
+    // In sixteenths of a beat: loops by the bars are whole beats long, and start on them.
+    constexpr double kGrid = 16.0;
+    constexpr int64 kLongest = (int64) (20000.0 * kGrid);
+    int64 at = 0, step = 1;   // every moment the loops so far start together is at + n * step
+    const double first = loops.front().beats;
+    for (auto& l : loops)
+    {
+        const auto period = (int64) std::llround (l.period * kGrid);
+        if (period <= 0 || std::abs (l.period * kGrid - (double) period) > 0.01)
+            return std::nullopt;
+        // Their starts, measured from the first loop's own.
+        const double offset = (first - l.beats) * kGrid;
+        const auto start = (int64) std::llround (offset);
+        if (std::abs (offset - (double) start) > 0.4)
+            return std::nullopt;
+        int tries = 0;
+        while (((at - start) % period + period) % period != 0)
+        {
+            at += step;
+            if (at > kLongest || ++tries > 100000)
+                return std::nullopt;
+        }
+        step = step / std::gcd (step, period) * period;
+        if (step > kLongest * 4)
+            return std::nullopt;
+    }
+    // From the first loop's start to now, and on to the next time.
+    double wait = (double) at / kGrid - first;
+    const double every = (double) step / kGrid;
+    wait -= std::floor (wait / every) * every;
+    if (wait < 0.02)
+        wait += every;
+    if (wait * kGrid > (double) kLongest)
+        return std::nullopt;
+    return wait;
+}
+
+void addLayer (std::vector<float>& bins, const Clip& c, const LoopLayer& l, double sampleRate, const std::function<float (int64, int64)>& peak)
+{
+    const auto n = (int64) bins.size();
+    if (n == 0 || l.length <= 0)
+        return;
+    // Once round, in the samples it was recorded at.
+    double round = c.loop.isFree() ? (double) c.loop.samples : c.loop.length * 60.0 / (l.bpm > 0.0 ? l.bpm : 120.0) * sampleRate;
+    if (l.half)
+        round *= 2.0;
+    const double bin = round / (double) n;
+    if (! (bin > 0.0))
+        return;
+    const auto first = (int64) std::floor ((double) l.start / bin);
+    // One left adding for an hour went round many times: the last few say what it looks like.
+    const auto end = (int64) std::ceil ((double) (l.start + l.length) / bin);
+    for (auto i = jmax (first, end - 8 * n); i < end; ++i)
+    {
+        const auto from = jmax ((int64) 0, (int64) ((double) i * bin) - l.start), to = jmin (l.length, (int64) ((double) (i + 1) * bin) - l.start);
+        if (to <= from)
+            continue;
+        auto at = ((i % n) + n) % n;
+        if (l.reverse)
+            at = n - 1 - at;
+        auto& v = bins[(size_t) at];
+        v = jmax (v, peak (l.offset + from, l.offset + to) * Decibels::decibelsToGain (l.gainDb));
+    }
+}
+} // namespace loopview
 } // namespace lathe

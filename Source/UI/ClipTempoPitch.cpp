@@ -321,9 +321,17 @@ private:
 };
 } // namespace
 
+/** A loop follows the song's tempo by itself, each layer from its own recording. */
+static bool isLoopHere (AppContext& ctx, const Clip& c)
+{
+    if (c.isLoop() && ctx.showStatus)
+        ctx.showStatus ("\"" + c.name + "\" is a loop: it follows the song's tempo by itself, and its tempo and pitch can't be set here.");
+    return c.isLoop();
+}
+
 void showClipTempoPitch (AppContext& ctx, int trackId, int clipId, Rectangle<int> screenArea)
 {
-    if (findClip (ctx, trackId, clipId) == nullptr)
+    if (auto* c = findClip (ctx, trackId, clipId); c == nullptr || isLoopHere (ctx, *c))
         return;
     CallOutBox::launchAsynchronously (std::make_unique<TempoPitchPanel> (ctx, trackId, clipId), screenArea, nullptr);
 }
@@ -331,7 +339,7 @@ void showClipTempoPitch (AppContext& ctx, int trackId, int clipId, Rectangle<int
 bool toggleFollowSongTempo (AppContext& ctx, int trackId, int clipId)
 {
     auto* c = findClip (ctx, trackId, clipId);
-    if (c == nullptr || c->kind != ClipKind::audio)
+    if (c == nullptr || c->kind != ClipKind::audio || isLoopHere (ctx, *c))
         return false;
     double bpm = c->sourceBpm;
     const bool on = ! c->isWarped();
@@ -357,7 +365,7 @@ bool matchSongKey (AppContext& ctx, int trackId, int clipId)
 {
     auto t = ctx.edit.findTrack (trackId);
     auto* c = t != nullptr ? t->findAnyClip (clipId) : nullptr;
-    if (c == nullptr)
+    if (c == nullptr || isLoopHere (ctx, *c))
         return false;
     const auto move = ctx.edit.semitonesToSongKey (*t, *c);
     if (! move.has_value())
@@ -376,7 +384,7 @@ bool matchSongKey (AppContext& ctx, int trackId, int clipId)
 
 String tempoPitchBadge (const Edit& edit, const Clip& c)
 {
-    if (c.kind != ClipKind::audio)
+    if (c.kind != ClipKind::audio || c.isLoop())
         return {};
     StringArray parts;
     if (c.isWarped())

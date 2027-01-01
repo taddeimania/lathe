@@ -5,7 +5,7 @@
 namespace lathe
 {
 //==============================================================================
-// The looper's model (docs/looper.md). A loop is a launch clip with layers, on an audio track
+// The looper's model (docs/looper-engine.md). A loop is a launch clip with layers, on an audio track
 // whose `looper` flag makes it a ring. Everything here is saved with the song, undone, and found
 // again when its files go missing, as any clip is.
 //==============================================================================
@@ -68,4 +68,26 @@ struct LoopSetup
     /** "Auto of 4 beats", "2 bars of 8 beats", "Free". */
     String describe() const;
 };
+
+struct Clip;
+
+//==============================================================================
+/** What the Loop view draws, worked out without drawing it. */
+namespace loopview
+{
+    /** The Loop view has up to this many rings (keys 1 to 8). */
+    constexpr int kMaxRings = 8, kUsualRings = 5;
+
+    /** A loop going round: how long once round takes, and how far into it it is (beats, as played). */
+    struct Going { double period = 4.0, beats = 0.0; };
+    /** Beats until they all start again at the same moment; nothing with fewer than two, or when they
+        never do (one started off the beat), or not for a very long time. */
+    std::optional<double> togetherIn (const std::vector<Going>&);
+
+    /** A layer's loudness round its loop: raises each of `bins` (the loop from its start, forwards, at
+        normal speed) to the loudest of the recording there. `peak` gives the loudest between two samples
+        of the layer's file. */
+    void addLayer (std::vector<float>& bins, const Clip& loop, const LoopLayer&, double sampleRate,
+                   const std::function<float (int64 from, int64 to)>& peak);
+}
 } // namespace lathe

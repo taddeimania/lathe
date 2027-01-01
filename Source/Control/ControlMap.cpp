@@ -37,6 +37,12 @@ namespace
         { Action::shift,             "shift",               "Shift: held, other controls do their Shift action", false },
         { Action::setMode,           "set_mode",            "Picks what a group of controls does (a mode)", false },
         { Action::holdMode,          "hold_mode",           "Picks a mode while held, and goes back when let go (Clear, Duplicate)", false },
+        { Action::loopRing,          "loop_ring",           "A ring in the looper, as its button: tap, hold or double-tap", false },
+        { Action::loopUndo,          "loop_undo",           "Takes the newest layer off a loop", false },
+        { Action::loopRedo,          "loop_redo",           "Brings back a loop's layer", false },
+        { Action::loopStop,          "loop_stop",           "Stops a loop", false },
+        { Action::loopHalf,          "loop_half_speed",     "Plays a loop at half speed, or not", false },
+        { Action::loopReverse,       "loop_reverse",        "Plays a loop backwards, or not", false },
     };
 
     const ActionInfo* infoFor (Action a)
@@ -187,7 +193,7 @@ const char* lightStateName (LightState s) noexcept
 
 bool ActionSpec::operator== (const ActionSpec& o) const
 {
-    return action == o.action && track == o.track && row == o.row && send == o.send && knob == o.knob
+    return action == o.action && track == o.track && row == o.row && send == o.send && knob == o.knob && ring == o.ring
         && columns == o.columns && rows == o.rows && group == o.group && value == o.value;
 }
 
@@ -258,6 +264,8 @@ bool usesRow (Action a) noexcept
         || a == Action::doubleClip || a == Action::quantizeClip;
 }
 
+bool usesRing (Action a) noexcept   { return a >= Action::loopRing && a <= Action::loopReverse; }
+
 int Map::boxColumns() const
 {
     int n = 0;
@@ -308,6 +316,7 @@ var toVar (const ActionSpec& a)
     if (a.row > 0)       o->setProperty ("row", a.row);
     if (a.send > 0)      o->setProperty ("send", a.send);
     if (a.action == Action::deviceKnob) o->setProperty ("knob", a.knob);
+    if (usesRing (a.action)) o->setProperty ("ring", a.ring);
     if (a.columns != 0)  o->setProperty ("columns", a.columns);
     if (a.rows != 0)     o->setProperty ("rows", a.rows);
     if (a.group.isNotEmpty()) o->setProperty ("group", a.group);
@@ -361,7 +370,7 @@ Result parseActionSpec (const var& v, ActionSpec& out, String& why)
             }
         }
         if (! readInt (o, "row", 1, 64, out.row, why, where) || ! readInt (o, "send", 1, 64, out.send, why, where)
-            || ! readInt (o, "knob", 1, 8, out.knob, why, where) || ! readInt (o, "columns", -64, 64, out.columns, why, where)
+            || ! readInt (o, "knob", 1, 8, out.knob, why, where) || ! readInt (o, "ring", 1, 8, out.ring, why, where) || ! readInt (o, "columns", -64, 64, out.columns, why, where)
             || ! readInt (o, "rows", -64, 64, out.rows, why, where))
             return Result::fail (why);
         out.group = o.getProperty ("group", {}).toString().trim();
@@ -706,6 +715,19 @@ String describeSpec (const ActionSpec& a, bool grid)
         case Action::quantizeClip:      return "quantize the clip at " + trackWords() + ", " + rowWords();
         case Action::selectSend:        return grid ? "pick the return (each one its own" + (a.send > 1 ? ", from " + String (a.send) : String()) + ")"
                                                     : "pick return " + String (jmax (1, a.send)) + " for Send mode";
+        case Action::loopRing: case Action::loopUndo: case Action::loopRedo: case Action::loopStop: case Action::loopHalf: case Action::loopReverse:
+        {
+            const auto which = grid ? "the looper's rings (each one its own" + (a.ring > 1 ? ", from " + String (a.ring) : String()) + ")" : "ring " + String (a.ring) + " in the looper";
+            switch (a.action)
+            {
+                case Action::loopUndo:    return "undo a layer on " + which;
+                case Action::loopRedo:    return "bring back a layer on " + which;
+                case Action::loopStop:    return "stop " + which;
+                case Action::loopHalf:    return "half speed on " + which;
+                case Action::loopReverse: return "reverse " + which;
+                default:                  return which + ": tap, hold or double-tap";
+            }
+        }
         case Action::play: case Action::stop: case Action::record: case Action::loop: case Action::metronome:
         case Action::tapTempo: case Action::undo: case Action::redo: case Action::stopAll: case Action::backToArrangement: case Action::shift:
             break;

@@ -1,7 +1,7 @@
 #include "AssistantTools.h"
 #include "AssistantShared.h"
 
-// The `looper` tool: the looper for the AI assistant (docs/looper.md, docs/ai-assistant.md). It sets
+// The `looper` tool: the looper for the AI assistant (docs/looper-engine.md, docs/ai-assistant.md). It sets
 // rings up and works on what's been recorded; only the person starts a recording or a layer.
 
 namespace lathe::assistant
@@ -122,9 +122,9 @@ var Tools::looper (const var& args, String& status)
             set (o, "tempo_changes", "This song has tempo changes, so only Free loops can be recorded in it.");
         return toolText (JSON::toString (o, true, 4));
     }
-    static const StringArray actions { "set", "set_loop", "set_layer", "undo", "redo", "clear", "play", "stop" };
+    static const StringArray actions { "setup", "set", "set_loop", "set_layer", "undo", "redo", "clear", "play", "stop" };
     if (! actions.contains (action))
-        return toolText ("action must be get, set, set_loop, set_layer, undo, redo, clear, play or stop. Recording is the person's: they tap the ring.", true);
+        return toolText ("action must be get, setup, set, set_loop, set_layer, undo, redo, clear, play or stop. Recording is the person's: they tap the ring.", true);
     if (engine.isRecording() || engine.isCountingIn())
         return toolText ("Lathe is recording. Stop first (the stop tool keeps the take).", true);
 
@@ -137,6 +137,30 @@ var Tools::looper (const var& args, String& status)
         status = "AI assistant: " + what;
         return toolText (what + ". In Lathe this is one undo step (Cmd/Ctrl+Z).");
     };
+
+    if (action == "setup")
+    {
+        const int count = has ("rings") ? (int) args["rings"] : loopview::kUsualRings;
+        if (count < 1 || count > loopview::kMaxRings)
+            return toolText ("rings is 1 to " + String (loopview::kMaxRings) + ".", true);
+        int source = -1;
+        if (has ("track"))
+        {
+            auto t = findTrack (args["track"]);
+            if (t == nullptr || ! t->holdsClips() || t->looper)
+                return toolText ("The Input has to be an audio or MIDI track that isn't a ring. Leave track out to make a new one.", true);
+            source = t->id;
+        }
+        else if (auto now = edit.loopSource(); now != nullptr && ! has ("input"))
+            source = now->id;
+        const int channel = has ("input") ? (int) args["input"] - 1 : 0, inputs = engine.getInputChannelNames().size();
+        const bool stereo = has ("stereo") && (bool) args["stereo"];
+        if (channel < 0 || (inputs > 0 && channel + (stereo ? 2 : 1) > inputs))
+            return toolText ("input is 1 to " + String (jmax (1, inputs)) + (stereo ? ", with one after it for stereo." : "."), true);
+        edit.commitUndoStep();
+        const auto input = edit.setUpLooper (count, source, channel, stereo);
+        return done ("Set up the looper: " + String ((int) edit.rings().size()) + " rings recording " + q (input->name));
+    }
 
     // The song's own settings.
     if (action == "set" && ! has ("track"))
@@ -228,11 +252,13 @@ var Tools::looper (const var& args, String& status)
     if (action == "set_loop")
     {
         const bool half = has ("half_speed") ? (bool) args["half_speed"] : c->loop.half, reverse = has ("reverse") ? (bool) args["reverse"] : c->loop.reverse;
-        if (half == c->loop.half && reverse == c->loop.reverse)
-            return toolText ("Nothing to change: give half_speed or reverse.", true);
+        const bool once = has ("once") ? (bool) args["once"] : ! c->launch.loop;
+        if (half == c->loop.half && reverse == c->loop.reverse && once == ! c->launch.loop)
+            return toolText ("Nothing to change: give half_speed, reverse or once.", true);
         edit.commitUndoStep();
         edit.setLoopSpeed (*c, half, reverse);
-        return done ("Set the loop on " + q (t->name) + " to " + (half ? "half speed" : "normal speed") + (reverse ? ", backwards" : ", forwards"));
+        c->launch.loop = ! once;
+        return done ("Set the loop on " + q (t->name) + " to " + (half ? "half speed" : "normal speed") + (reverse ? ", backwards" : ", forwards") + (once ? ", once a tap" : ""));
     }
     if (action == "set_layer")
     {

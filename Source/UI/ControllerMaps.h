@@ -24,6 +24,8 @@ namespace learn
     /** A slot (track index, row) and a scene (row): by place in the box; null outside it. */
     std::optional<control::LearnTarget> slotTarget (AppContext&, int trackIndex, int row);
     std::optional<control::LearnTarget> sceneTarget (AppContext&, int row);
+    /** A ring in the looper, or one of its buttons: by its number for the map, or that track for this song. */
+    std::optional<control::LearnTarget> ringTarget (AppContext&, const Track&, control::Action);
     /** Play, Stop, Stop All...: the same everywhere. */
     control::LearnTarget simple (control::Action, const String& label);
 }
@@ -39,6 +41,8 @@ public:
 
     /** Shows it (learning has begun). */
     void start();
+    /** As clicking something does: what the next control moved is for. */
+    void pick (control::LearnTarget, Rectangle<int> area);
     /** What learn says, in the bar. */
     void setMessage (const String&);
     /** Done was pressed (or Escape): learning has ended. */
@@ -56,7 +60,6 @@ private:
     void audioProcessorChanged (AudioProcessor*, const ChangeDetails&) override {}
     void audioProcessorParameterChangeGestureBegin (AudioProcessor*, int index) override;
     void parameterTouched (AudioProcessor*, int index);
-    void pick (control::LearnTarget, Rectangle<int> area);
     void attachPlugins();
     void detachPlugins();
     void finish();

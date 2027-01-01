@@ -471,6 +471,7 @@ void ControlSurfaces::start (Device& d)
 
 void ControlSurfaces::stopDevice (Device& d)
 {
+    letGoOfRings (d);
     lightsOff (d.map != nullptr ? (int) (std::find_if (devices.begin(), devices.end(), [&] (auto& p) { return p.get() == &d; }) - devices.begin()) : -1);
     if (d.out != nullptr)
     {
@@ -550,6 +551,7 @@ void ControlSurfaces::controlMidi (const String& portName, const MidiMessage& m)
         auto& slot = queue[(size_t) (w.blockSize1 > 0 ? w.startIndex1 : w.startIndex2)];
         slot.device = device;
         slot.size = m.getRawDataSize();
+        slot.ms = Time::getMillisecondCounterHiRes();
         std::memcpy (slot.data, m.getRawData(), (size_t) slot.size);
     }
     triggerAsyncUpdate();
@@ -567,7 +569,10 @@ void ControlSurfaces::processPending()
             in = queue[(size_t) (r.blockSize1 > 0 ? r.startIndex1 : r.startIndex2)];
         }
         if (isPositiveAndBelow (in.device, numDevices()) && in.size > 0)
+        {
+            const ScopedValueSetter<double> when (arrivedMs, in.ms, -1.0);
             handleMidi (in.device, MidiMessage (in.data, in.size));
+        }
     }
 }
 
@@ -681,6 +686,11 @@ void ControlSurfaces::handleMidi (int device, const MidiMessage& m)
         return;
     }
 
+    if (isRingHeld (d, m))   // let go of a ring, even if Shift, a mode or the song has changed what the button does
+    {
+        ringButton (d, m, nullptr);
+        return;
+    }
     if (applySongMapping (d, m))   // the open song's mapping of this control wins over the map's
         return;
     const auto r = findControl (d, m);
@@ -690,6 +700,11 @@ void ControlSurfaces::handleMidi (int device, const MidiMessage& m)
     const auto& a = actionFor (d, c);
     if (c.kind == Control::Kind::button)
     {
+        if (a.action == Action::loopRing)
+        {
+            ringButton (d, m, ringFor (a, r.column, r.row));
+            return;
+        }
         const bool down = m.isNoteOn() || (m.isController() && m.getControllerValue() > 0);
         if (a.action == Action::shift)
         {
@@ -718,6 +733,98 @@ void ControlSurfaces::handleMidi (int device, const MidiMessage& m)
     move (d, a, r, m.isController() ? m.getControllerValue() : m.getVelocity());
 }
 
+//==============================================================================
+namespace
+{
+    /** The message a button sends, whether it's pressed or let go. */
+    int buttonKey (const MidiMessage& m)
+    {
+        return (m.isController() ? 1 << 16 : 0) | m.getChannel() << 8 | (m.isController() ? m.getControllerNumber() : m.getNoteNumber());
+    }
+}
+
+std::shared_ptr<Track> ControlSurfaces::ringFor (const ActionSpec& a, int column, int row) const
+{
+    const auto rings = edit.rings();
+    const int which = a.ring - 1 + column + row;
+    return isPositiveAndBelow (which, (int) rings.size()) ? rings[(size_t) which] : nullptr;
+}
+
+bool ControlSurfaces::isRingHeld (const Device& d, const MidiMessage& m) const
+{
+    return (m.isNoteOnOrOff() || m.isController()) && d.heldRings.count (buttonKey (m)) > 0;
+}
+
+void ControlSurfaces::ringButton (Device& d, const MidiMessage& m, const std::shared_ptr<Track>& track)
+{
+    const int value = m.isController() ? m.getControllerValue() : m.isNoteOn() ? (int) m.getVelocity() : 0;
+    // A pad is down at any velocity. A pedal that sends its travel is down past halfway.
+    const bool down = m.isController() ? value >= 64 : value > 0;
+    const int key = buttonKey (m);
+    if (auto held = d.heldRings.find (key); held != d.heldRings.end())
+    {
+        const auto was = held->second;
+        if (down && value != was.value)
+        {
+            held->second.value = value;   // a pedal on its way down, or back up
+            return;
+        }
+        engine.loopRelease (was.trackId, -1, arrivedMs);
+        d.heldRings.erase (held);
+        if (down)   // pressed again and never let go: a button that only sends its presses
+        {
+            d.heldRings[key] = { was.trackId, value };
+            engine.loopPress (was.trackId, -1, -1, arrivedMs);
+        }
+        return;
+    }
+    if (! down || track == nullptr)
+        return;
+    prepareLaunch();
+    d.heldRings[key] = { track->id, value };
+    engine.loopPress (track->id, -1, -1, arrivedMs);
+}
+
+void ControlSurfaces::letGoOfRings (Device& d)
+{
+    for (auto& [key, held] : d.heldRings)
+        engine.loopRelease (held.trackId);
+    d.heldRings.clear();
+}
+
+void ControlSurfaces::pressLoopButton (Action a, const Track& t)
+{
+    using B = Engine::RingButton;
+    engine.pressRingButton (t.id, a == Action::loopUndo ? B::undo : a == Action::loopRedo ? B::redo : a == Action::loopHalf ? B::half
+                                  : a == Action::loopReverse ? B::reverse : B::stop);
+}
+
+LightState ControlSurfaces::ringLight (Action a, const Track& t) const
+{
+    const auto st = engine.getLoopStatus (t.id);
+    const auto* c = st.row >= 0 && st.row < (int) edit.scenes.size() ? edit.slotClip (t, st.row) : nullptr;
+    auto onIf = [] (bool b) { return b ? LightState::on : LightState::off; };
+    using S = loops::State;
+    switch (a)
+    {
+        case Action::loopUndo:    return onIf (st.layers > 1);
+        case Action::loopRedo:    return onIf (st.undone > 0);
+        case Action::loopStop:    return onIf (st.state == S::playing || st.state == S::adding || st.state == S::recording);
+        case Action::loopHalf:    return onIf (c != nullptr && c->loop.half);
+        case Action::loopReverse: return onIf (c != nullptr && c->loop.reverse);
+        default: break;
+    }
+    switch (st.state)
+    {
+        case S::empty:     return LightState::armed;
+        case S::listening: case S::armed: case S::starting:  return LightState::queued;
+        case S::recording: case S::closing: case S::adding:  return LightState::recording;
+        case S::playing:   return LightState::playing;
+        case S::stopped:   return LightState::clip;
+    }
+    return LightState::off;
+}
+
 void ControlSurfaces::press (Device& d, const ActionSpec& a, const Resolved& r)
 {
     const int index = (int) (std::find_if (devices.begin(), devices.end(), [&] (auto& p) { return p.get() == &d; }) - devices.begin());
@@ -726,7 +833,12 @@ void ControlSurfaces::press (Device& d, const ActionSpec& a, const Resolved& r)
     {
         case Action::none: case Action::shift:
         case Action::volume: case Action::pan: case Action::send: case Action::deviceKnob:
+        case Action::loopRing:   // (ringButton)
             return;
+        case Action::loopUndo: case Action::loopRedo: case Action::loopStop: case Action::loopHalf: case Action::loopReverse:
+            if (auto ring = ringFor (a, r.column, r.row))
+                pressLoopButton (a.action, *ring);
+            break;
         case Action::play:   engine.togglePlay(); break;
         case Action::stop:   engine.stop(); break;
         case Action::record: engine.toggleRecord(); break;
@@ -1113,6 +1225,12 @@ bool ControlSurfaces::applySongMapping (Device& d, const MidiMessage& m)
             || ! (sm.controller == d.map->id || (sm.port.isNotEmpty() && sm.port == d.inputPort)))
             continue;
         const int value = cc ? m.getControllerValue() : (m.isNoteOn() ? m.getVelocity() : 0);
+        if (sm.target == "loop_ring")
+        {
+            auto track = edit.mappingTrack (sm);
+            ringButton (d, m, track != nullptr && track->looper ? track : nullptr);
+            return true;
+        }
         if (sm.kind == "button")
         {
             if (value == 0)
@@ -1120,7 +1238,9 @@ bool ControlSurfaces::applySongMapping (Device& d, const MidiMessage& m)
             auto track = edit.mappingTrack (sm);
             if (track == nullptr)
                 return true;
-            if (sm.target == "mute")
+            if (const auto action = parseAction (sm.target); action && usesRing (*action))
+                pressLoopButton (*action, *track);
+            else if (sm.target == "mute")
             {
                 takeOver (edit, *track, AutoTarget::mute());
                 track->mute = ! track->mute.load();
@@ -1223,6 +1343,11 @@ LightState ControlSurfaces::lightState (const Device& d, const ActionSpec& a, in
             const_cast<ControlSurfaces*> (this)->clampBox (probe);
             return onIf (probe.trackOffset != d.trackOffset || probe.rowOffset != d.rowOffset);
         }
+        case Action::loopRing: case Action::loopUndo: case Action::loopRedo: case Action::loopStop: case Action::loopHalf: case Action::loopReverse:
+        {
+            auto t = ringFor (a, column, row);
+            return t != nullptr ? ringLight (a.action, *t) : LightState::off;
+        }
         case Action::play:              return onIf (engine.isPlaying());
         case Action::record:            return onIf (engine.isRecording());
         case Action::loop:              return onIf (edit.loopEnabled);
@@ -1292,6 +1417,11 @@ void ControlSurfaces::updateLights (bool force)
                             const int which = jmax (0, a.send - 1) + row + col;
                             if (isPositiveAndBelow (which, (int) edit.buses.size()))
                                 colour = edit.buses[(size_t) which]->colour;
+                        }
+                        else if (a.action == Action::loopRing)
+                        {
+                            if (auto ring = ringFor (a, col, row))
+                                colour = ring->colour;
                         }
                         else if (auto t = usesTrack (a.action) ? trackFor (d, a, col) : nullptr)   // scene buttons, modes: white
                         {
@@ -1390,6 +1520,9 @@ namespace
             case Action::launchSlot:  return "Pad " + String (a.track.number) + "-" + String (jmax (1, a.row));
             case Action::launchScene: return "Scene " + String (jmax (1, a.row));
             case Action::deviceKnob:  return "Device knob " + String (a.knob);
+            case Action::loopRing:    return "Ring " + String (a.ring);
+            case Action::loopUndo: case Action::loopRedo: case Action::loopStop: case Action::loopHalf: case Action::loopReverse:
+                return words (a.action) + " " + String (a.ring);
             case Action::send:        return "Send" + (a.send > 0 ? " " + String (a.send) : String()) + track();
             default: break;
         }
@@ -1432,6 +1565,7 @@ Result ControlSurfaces::beginLearn (const String& port)
         learning = {};
         return Result::fail ("Couldn't start learning on \"" + port + "\".");
     }
+    letGoOfRings (*devices[(size_t) learning.device]);
     applyClaims();
     changed();
     if (onLearned)

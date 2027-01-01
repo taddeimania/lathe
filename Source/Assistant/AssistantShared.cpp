@@ -836,20 +836,24 @@ var toolDefinitions()
                          "Input track or an interface input) and plays it round and round. A loop is a launch clip with layers, each its own "
                          "recording. Every loop has its own length, so loops of different lengths drift against each other and meet again. "
                          "Only the person records: you can set a ring up, and work on what's been recorded, but not start a recording or a "
-                         "layer. Actions: get (every ring: what it's doing, its settings for the next recording, and its loops with their "
+                         "layer. The person plays it in the Loop view (the Looper button; keys 1 to 8 are the rings). Actions: setup (makes the Input track and "
+                         "the rings, or takes an existing track as the Input; rings already there stay); get (every ring: what it's doing, its settings for the next recording, and its loops with their "
                          "layers); set (track: turn its looper on or off, and what its next recording is: bars, beats_in_bar, free, once, "
                          "start_on_sound, sensitivity_db; without a track, the song's own settings: loops_start_on and then_add); set_loop (a "
-                         "loop's half_speed and reverse); set_layer (layer: its gain_db, muted, or remove); undo and redo (takes off the "
+                         "loop's half_speed, reverse and once); set_layer (layer: its gain_db, muted, or remove); undo and redo (takes off the "
                          "newest layer, or brings it back); clear (removes the loop); play and stop (play starts the song if it's stopped; "
                          "these aren't undo steps). Every other change is one undo step. In a song with tempo changes only Free loops can be recorded.",
-                         schema ({ { "action", prop ("string", "get (default), set, set_loop, set_layer, undo, redo, clear, play or stop") },
-                                   { "track", prop ("string", "The ring's track: name or id") },
+                         schema ({ { "action", prop ("string", "get (default), setup, set, set_loop, set_layer, undo, redo, clear, play or stop") },
+                                   { "track", prop ("string", "The ring's track: name or id. setup: an existing track (an instrument, say) to be the Input") },
                                    { "scene", prop ("integer", "Which of the track's loops, by its scene's row (1 is the top). Default: the one playing, or its first") },
                                    { "on", prop ("boolean", "set: the track's looper on or off (off keeps its loops)") },
                                    { "bars", any ("set: \"auto\" (closed by a tap, on a bar) or 1, 2, 3, 4, 8, 16 or 32, which close by themselves") },
                                    { "beats_in_bar", prop ("integer", "set: 1 to 32, for this ring (default 4)") },
                                    { "free", prop ("boolean", "set: off the grid: starts at once and ends exactly where it's tapped, down to 20 ms") },
-                                   { "once", prop ("boolean", "set: plays once a tap instead of round and round") },
+                                   { "rings", prop ("integer", "setup: how many rings, 1 to 8 (default 5)") },
+                                   { "input", prop ("integer", "setup: the interface input the new Input track listens to, 1 is the first (default 1)") },
+                                   { "stereo", prop ("boolean", "setup: that input and the next as a pair") },
+                                   { "once", prop ("boolean", "set, set_loop: plays once a tap instead of round and round") },
                                    { "start_on_sound", prop ("boolean", "set: recording starts when it hears something, after the person taps") },
                                    { "sensitivity_db", prop ("number", "set: how loud that has to be, -60 to 0 dB (default -30)") },
                                    { "loops_start_on", prop ("string", "set without a track: where loops start: none, 1/4 (a beat), 1 bar (default), 2 bars or 4 bars") },
@@ -927,7 +931,8 @@ var toolDefinitions()
                          "a control already on those messages is refused unless replace is true: ask the person first), clear_control "
                          "(index, or midi/channel/number), new_map (for a port, empty or copy_of another map, e.g. a built-in one, which "
                          "can't be changed itself), delete_map, assign (port + map, or \"none\"). song_mappings: a control tied to one "
-                         "exact setting in the open song (a track's volume, pan, mute, solo, arm, send, or a plug-in parameter), saved in "
+                         "exact setting in the open song (a track's volume, pan, mute, solo, arm, send, or a plug-in parameter; on a looper "
+                         "ring's track, loop_ring (its button: tap, hold, double-tap), loop_undo, loop_redo, loop_stop, loop_half_speed or loop_reverse), saved in "
                          "the song and winning over the map's action for that control while the song is open: op get, set (controller, "
                          "midi, channel, number, kind, track, target, return for a send, plugin and param for a parameter) or clear (that "
                          "control, or all). Song mappings are undo steps; maps aren't (they're not in the song). Learning (move a control "
@@ -951,7 +956,7 @@ var toolDefinitions()
                                    { "number", prop ("integer", "song_mappings, clear_control: the note or CC number, 0-127") },
                                    { "kind", prop ("string", "song_mappings set: button, fader, knob (default for a CC) or endless") },
                                    { "track", prop ("string", "song_mappings set: the track (name or id; master for the master)") },
-                                   { "target", prop ("string", "song_mappings set: volume, pan, mute, solo, arm, send or param") },
+                                   { "target", prop ("string", "song_mappings set: volume, pan, mute, solo, arm, send or param; on a ring's track also loop_ring, loop_undo, loop_redo, loop_stop, loop_half_speed, loop_reverse") },
                                    { "return", prop ("string", "song_mappings set with target send: the return track") },
                                    { "plugin", prop ("string", "song_mappings set with target param: the plug-in on the track (default: its only one)") },
                                    { "param", prop ("string", "song_mappings set with target param: the parameter's name (get_plugin_params lists them)") },

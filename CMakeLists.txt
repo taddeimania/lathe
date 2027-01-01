@@ -232,6 +232,7 @@ target_sources(Lathe PRIVATE
     Source/UI/TransportBar.cpp
     Source/UI/Arrangement.cpp
     Source/UI/LaunchView.cpp
+    Source/UI/LoopView.cpp
     Source/UI/ControllerMaps.cpp
     Source/UI/ClipTempoPitch.cpp
     Source/UI/AutomationLane.cpp

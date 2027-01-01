@@ -149,6 +149,7 @@ An action is a name, or an object with `do` and its target. Targets go by positi
 |---|---|
 | `play`, `stop`, `record`, `loop`, `metronome`, `tap_tempo`, `undo`, `redo` | The transport |
 | `launch_slot`, `launch_scene`, `stop_track`, `stop_all`, `back_to_arrangement` | The Launch view |
+| `loop_ring`, `loop_undo`, `loop_redo`, `loop_stop`, `loop_half_speed`, `loop_reverse` | [The Looper](looper.md): a ring (tap, hold and double-tap), and its buttons. `ring` is 1 to 8 |
 | `delete_clip`, `duplicate_clip`, `double_clip`, `quantize_clip` | A slot's clip: delete it, copy it into the next free slot below, double it (MIDI), quantize it to 1/16s (MIDI) |
 | `select_send` | Picks the return Send mode works on (`send`; in a grid, each pad the next return) |
 | `move_box` | Moves the session box (`columns`, `rows`) |
@@ -192,7 +193,7 @@ Lights are either a controller's own colours (`"style": "apc_mk2_rgb"` or `"laun
 Any MIDI controller can have a map: a keyboard's knobs, a fader box, a pad controller Lathe doesn't know.
 
 1. Plug it in and open **Settings > Control surfaces**. Press **Map** beside it.
-2. Settings closes and Lathe tints over: you're mapping. Click what a control should do: a slot or a scene button in the Launch view, a track's stop, mute, solo or arm button, a mixer fader, pan or send, Play, Stop, Record, Loop or the metronome. The thing you click is outlined, and it doesn't do what it normally would.
+2. Settings closes and Lathe tints over: you're mapping. Click what a control should do: a slot or a scene button in the Launch view, a track's stop, mute, solo or arm button, a ring in [the Looper](looper.md), a mixer fader, pan or send, Play, Stop, Record, Loop or the metronome. The thing you click is outlined, and it doesn't do what it normally would.
 3. Move a control on the controller. The bar along the bottom says what it now does ("Note 36 now launches the clip at track 1, row 1 of the session box").
 4. Click the next thing, move the next control, and so on. Press **Done** (or Escape) when you've finished. The map's list of controls opens.
 
@@ -256,7 +257,7 @@ Sometimes a control should move one exact thing in one song: the cutoff of the s
 
 Song mappings are saved in the song. While the song is open, a song mapping wins over the map for that control. They travel with the song through Lathe Cloud, and each one added or removed is an undo step. The map's list shows the open song's mappings for that controller, with **Remove** beside each.
 
-A song mapping can set a track's (or the master's) volume, pan, a send, mute, solo or arm, or any plug-in parameter Lathe can automate. Faders and knobs pick up as above; a button flips mute, solo, arm or an on/off parameter. Songs with song mappings open in older versions of Lathe, which keep the mappings without using them.
+A song mapping can set a track's (or the master's) volume, pan, a send, mute, solo or arm, or any plug-in parameter Lathe can automate. It can also be one of the Looper's rings or its buttons. Faders and knobs pick up as above; a button flips mute, solo, arm or an on/off parameter. Songs with song mappings open in older versions of Lathe, which keep the mappings without using them.
 
 ## If a surface isn't found
 

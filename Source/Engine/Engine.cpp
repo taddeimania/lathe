@@ -4523,7 +4523,7 @@ void Engine::dropWaitingLaunches (int before)
 }
 
 //==============================================================================
-// The looper, on the audio thread (docs/looper.md; the rest is in LooperEngine.cpp and Looper.cpp)
+// The looper, on the audio thread (docs/looper-engine.md; the rest is in LooperEngine.cpp and Looper.cpp)
 
 namespace
 {
