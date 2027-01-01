@@ -3,6 +3,24 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.32.0
+
+Meet the Looper: play something, and it goes round. Play over it, and it builds up.
+
+- **Five rings, one button each.** Tap to record, tap to close the loop, tap again to add a layer. Hold to undo,
+  double-tap to stop. Use the mouse, the number keys, or a pedal or pad. Find it under **Looper**, next to Launch.
+- **Every loop has its own length.** Let it close on a bar when you tap, pick 1 to 32 bars, or change how many beats are
+  in a bar: 5 beats turning against 4. A strip along the bottom shows when they all meet again.
+- **You don't have to be exact.** A tap a little late still gets the whole bar, and a loop closes without a gap.
+- **Free loops** are off the grid: a sound effect, or a few notes, ending exactly where you tap. They can play once per
+  tap instead of going round.
+- **Start when I play:** tap a ring, and it waits until it hears you.
+- **Layers** you can mute, turn down or take away one by one. Half speed and reverse, too.
+- **Pedals and pads:** right-click a ring and choose **Learn a Pedal or Pad**.
+- **Loops are saved in the song** as clips in the Launch view, so you can record them onto the arrangement. Songs with
+  loops need Lathe 0.32 on Lathe Cloud.
+- **The AI assistant** can set the looper up and work on your loops with the new `looper` tool. Only you can record.
+
 ## New in 0.31.3
 
 - **The piano roll and Drum Sequencer follow the clip you click.** With one open, clicking another MIDI clip shows that
