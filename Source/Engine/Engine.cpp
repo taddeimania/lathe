@@ -2783,6 +2783,7 @@ void Engine::watchTakes()
             const auto why = cantWrite (t->rec.file);
             const bool kept = t->rec.disk->written > t->offset;
             stop();
+            takeWaitsOnDisk = false;
             if (onRecordingProblem)
                 onRecordingProblem (why, kept);
             return;
@@ -2796,7 +2797,9 @@ void Engine::watchTakes()
         {
             const auto why = cantWrite (t->file);
             const auto file = t->file;
+            const bool noted = recordSession->noteFile != File();
             stop();
+            takeWaitsOnDisk = noted && edit->isAway();
             if (onRecordingProblem)
                 onRecordingProblem (why, file.existsAsFile());   // (one with nothing in it is gone)
             return;

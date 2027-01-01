@@ -12,7 +12,7 @@ To get notes onto a track you can record them ([Recording](recording.md#midi)), 
 
 ## The piano roll
 
-Double-click a MIDI clip (or right-click it > **Edit notes...**) to open it. **Escape** closes it (or, with a [range](arranging.md#a-range-inside-a-clip) selected, lets go of the range first). The menu in its toolbar switches between the **Piano Roll** and the [Drum Sequencer](#the-drum-sequencer); Lathe remembers which one for each track, and saves it with the song.
+Double-click a MIDI clip (or right-click it > **Edit notes...**) to open it. While it's open, clicking another MIDI clip shows that clip's notes instead. **Escape** closes it (or, with a [range](arranging.md#a-range-inside-a-clip) selected, lets go of the range first). The menu in its toolbar switches between the **Piano Roll** and the [Drum Sequencer](#the-drum-sequencer); Lathe remembers which one for each track, and saves it with the song.
 
 ![The piano roll on the lead line, with the keyboard on the left, the notes in the middle and the velocity lane underneath.](https://getlathe.app/img/daw/daw-pianoroll.jpg)
 

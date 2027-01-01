@@ -1044,6 +1044,50 @@ std::shared_ptr<Track> duplicateTrack (AppContext& ctx, int trackId)
     return copy;
 }
 
+std::pair<int, int> AppContext::pickedMidiClip (bool launch) const
+{
+    if (launch)
+    {
+        if (selection.slots.size() == 1)
+            if (auto t = edit.findTrack (selection.slot.trackId))
+                if (auto* c = edit.slotClip (*t, selection.slot.row); c != nullptr && c->kind == ClipKind::midi)
+                    return { t->id, c->id };
+    }
+    else if (selection.clips.size() == 1)
+    {
+        const auto [trackId, clipId] = *selection.clips.begin();
+        if (auto t = edit.findTrack (trackId))
+            if (auto* c = t->findClip (clipId); c != nullptr && c->kind == ClipKind::midi)
+                return { trackId, clipId };
+    }
+    return { -1, -1 };
+}
+
+void deleteTrack (AppContext& ctx, std::shared_ptr<Track> track)
+{
+    if (track == nullptr || track->isMaster())
+        return;
+    const auto name = track->name;
+    // Its take would have nowhere to go; Undo waits for the recording to stop too.
+    if (ctx.engine.isRecordingOn (track->id))
+    {
+        ctx.showStatus (name + " is recording. Stop first, then delete it.");
+        return;
+    }
+    ctx.edit.removeTrack (track->id);
+    ctx.showStatus ("Deleted " + name + ". Undo (Cmd/Ctrl+Z) brings it back.");
+}
+
+bool keysGoNowhere (const Component& content)
+{
+    auto* window = content.getTopLevelComponent();
+    auto* peer = window->getPeer();
+    if (peer == nullptr || ! peer->isFocused() || Component::getNumCurrentlyModalComponents() > 0)
+        return false;
+    auto* has = Component::getCurrentlyFocusedComponent();
+    return has == nullptr || has == window;
+}
+
 void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> track, Rectangle<int> part)
 {
     const auto at = part.isEmpty() ? anchor.getScreenBounds() : anchor.localAreaToGlobal (part);
@@ -1183,15 +1227,7 @@ void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> t
         }
         else if (r == 4)
         {
-            const auto name = track->name;
-            // Its take would have nowhere to go; Undo waits for the recording to stop too.
-            if (context->engine.isRecordingOn (track->id))
-            {
-                context->showStatus (name + " is recording. Stop first, then delete it.");
-                return;
-            }
-            edit.removeTrack (track->id);
-            context->showStatus ("Deleted " + name + ". Undo (Cmd/Ctrl+Z) brings it back.");
+            deleteTrack (*context, track);
         }
     });
 }

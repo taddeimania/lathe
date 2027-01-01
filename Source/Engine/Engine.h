@@ -353,6 +353,9 @@ public:
     /** The recording had to stop, and why: the disk is full. `kept`: what was recorded up to then is
         in the song (false: there was no room for any of it). */
     std::function<void (const String& why, bool kept)> onRecordingProblem;
+    /** In onRecordingProblem: the song's disk was pulled out with the take on it, and the take's note
+        beside the song. takes::recover puts it on its track once the disk is back. */
+    bool takeWaitsOnDisk = false;
     int64 diskRoomForTests = -1;   // samples a take can write before the disk is "full"
     void watchTakesForTests()   { watchTakes(); }   // what the timer does, where no messages are pumped
 

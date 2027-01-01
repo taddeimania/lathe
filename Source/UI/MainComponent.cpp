@@ -362,7 +362,11 @@ MainComponent::MainComponent (PropertiesFile& s, bool screenshots)
     {
         setStatus ("Recording stopped: " + why);
         AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Recording stopped",
-                                          why + (kept ? "\n\nWhat was recorded up to then is in the song. Make some room before you go on, "
+                                          why + (engine.takeWaitsOnDisk ? "\n\nWhat was recorded up to then is still on it. When it's back, Lathe puts "
+                                                                          "the take on its track."
+                                                 : edit.isAway() ? "\n\nThe take couldn't be kept. What was recorded of it may be in the song's Audio "
+                                                                   "folder when that's back."
+                                                 : kept ? "\n\nWhat was recorded up to then is in the song. Make some room before you go on, "
                                                         "and save the song."
                                                       : "\n\nNothing could be recorded. Make some room, then try again."));
     };
@@ -773,6 +777,8 @@ void MainComponent::recoverSafetyCopy (const File& song, const File& copy, std::
                     return;   // it didn't open
                 edit.dirty = true;
                 setStatus ("Recovered your changes. Save the song to keep them.");
+                if (! edit.isAway())
+                    recoverTakes (edit.takesFile(), true);
                 checkAway();
                 updateTitle();
             });
@@ -784,11 +790,14 @@ void MainComponent::recoverSafetyCopy (const File& song, const File& copy, std::
     });
 }
 
-void MainComponent::recoverTakes (const File& noteFile)
+bool MainComponent::recoverTakes (const File& noteFile, bool audioOnly)
 {
     if (! noteFile.existsAsFile())
-        return;
-    const auto names = takes::recover (edit, takes::Note::fromVar (JSON::parse (noteFile)));
+        return false;
+    auto note = takes::Note::fromVar (JSON::parse (noteFile));
+    if (audioOnly)
+        note.midi.clear();
+    const auto names = takes::recover (edit, note);
     if (! names.isEmpty())
     {
         engine.rebuild();
@@ -799,6 +808,7 @@ void MainComponent::recoverTakes (const File& noteFile)
         autosaveNow();   // before the note goes, so it's never in neither
     }
     noteFile.deleteFile();
+    return ! names.isEmpty();
 }
 
 void MainComponent::openLastOrNew()
@@ -1567,11 +1577,14 @@ void MainComponent::checkAway()
     }
     else if (back)
     {
+        // A take that was running when it went. (MIDI takes are in the song: they don't need a disk.)
+        const bool tookBack = ! engine.isRecording() && recoverTakes (edit.takesFile(), true);
         if (edit.dirty)
             autosaveNow();   // beside the song again
         if (! edit.dirty || edit.autosaveFile().existsAsFile())
             Edit::safetyCopyFor (edit.projectFile).deleteFile();
-        setStatus ("\"" + edit.getName() + "\" is back." + (edit.dirty ? " Save it to keep your changes." : ""));
+        if (! tookBack)   // (it has said so)
+            setStatus ("\"" + edit.getName() + "\" is back." + (edit.dirty ? " Save it to keep your changes." : ""));
     }
     awayBar.text.setText ("The disk or folder \"" + edit.getName() + "\" is on is gone. Plug it back in to go on. "
                           "Until then, Lathe keeps your changes on this computer.", dontSendNotification);
@@ -1885,6 +1898,9 @@ void MainComponent::timerCallback()
         dragHover = 0;
     else if (++dragHover == 10)
         showView (*over);
+    followPickedClip();
+    if (keysGoNowhere (*this))
+        grabKeyboardFocus();
     if (pianoRollShown)
     {
         if (drumsShown) drumSequencer.tick();
@@ -1958,7 +1974,7 @@ void MainComponent::dragOperationEnded (const DragAndDropTarget::SourceDetails&)
     arrangement.repaint();
 }
 
-void MainComponent::showDetail (bool roll)
+void MainComponent::showDetail (bool roll, bool takeKeys)
 {
     pianoRollShown = roll;
     detailShown = true;
@@ -1970,21 +1986,35 @@ void MainComponent::showDetail (bool roll)
     if (roll && detailHeight < 240)
         detailHeight = 280;
     resized();
-    if (roll)
+    if (roll && takeKeys)
     {
         if (drumsShown) drumSequencer.grabKeyboardFocus();
         else            pianoRoll.grabKeyboardFocus();
     }
 }
 
-void MainComponent::openNoteEditor (int trackId, int clipId, NoteView view)
+void MainComponent::openNoteEditor (int trackId, int clipId, NoteView view, bool takeKeys)
 {
     drumsShown = view == NoteView::drums;
     if (drumsShown)
         drumSequencer.setClip (trackId, clipId);
     else
         pianoRoll.setClip (trackId, clipId);
-    showDetail (true);
+    showDetail (true, takeKeys);
+}
+
+void MainComponent::followPickedClip()
+{
+    const auto picked = ctx.pickedMidiClip (sessionShown);
+    if (picked == lastPicked)
+        return;   // (only a new pick: an editor opened some other way stays where it is)
+    lastPicked = picked;
+    const std::pair<int, int> open { drumsShown ? drumSequencer.getTrackId() : pianoRoll.getTrackId(),
+                                     drumsShown ? drumSequencer.getClipId() : pianoRoll.getClipId() };
+    if (! pianoRollShown || picked.second < 0 || picked == open)
+        return;
+    // The keys stay where you clicked, so Delete and Copy still mean the clip.
+    openNoteEditor (picked.first, picked.second, edit.findTrack (picked.first)->effectiveNoteView(), false);
 }
 
 void MainComponent::showPadInSequencer (devices::DrumSampler& d, int pad)
@@ -2680,8 +2710,7 @@ void MainComponent::menuItemSelected (int id, int)
                 edit.ungroup (t->groupId);
             break;
         case menu::deleteTrack:
-            if (auto t = edit.findTrack (ctx.selection.trackId); t != nullptr && ! t->isMaster())
-                showTrackMenu (ctx, *this, t);
+            deleteTrack (ctx, edit.findTrack (ctx.selection.trackId));
             break;
 
         case menu::showArrangement: showView (MainView::arrange); break;

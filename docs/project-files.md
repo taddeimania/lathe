@@ -29,6 +29,8 @@ If the disk or folder a song is on goes away while it's open, a bar under the tr
 
 If Lathe closes in the meantime, it offers you the changes the next time you start it, or when you open the song.
 
+If you were recording audio onto the arrangement, the recording stops and Lathe says so. What was recorded up to then is still on the disk: when it's back, Lathe puts the take on its track.
+
 ## Missing files and plug-ins
 
 If a song uses audio files that were moved or deleted, or plug-ins that aren't on this computer, a bar under the transport says so when it opens. The song still opens, and nothing is lost: missing audio is silent, and missing plug-ins keep their settings. **Hide** puts the bar away until you open a song again.

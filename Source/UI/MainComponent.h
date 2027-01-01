@@ -90,9 +90,12 @@ private:
     void setMixerShown (bool);
     void showView (MainView);
     void dragOperationEnded (const DragAndDropTarget::SourceDetails&) override;
-    void showDetail (bool pianoRoll);
+    void showDetail (bool pianoRoll, bool takeKeys = true);
     /** Opens a MIDI clip in the piano roll or the Drum Sequencer. */
-    void openNoteEditor (int trackId, int clipId, NoteView);
+    void openNoteEditor (int trackId, int clipId, NoteView, bool takeKeys = true);
+    /** With a clip's notes open, picking another MIDI clip shows its notes instead. */
+    void followPickedClip();
+    std::pair<int, int> lastPicked { -1, -1 };
     /** The Drum Sampler's way back: its track's drum part in the Drum Sequencer, at a pad. */
     void showPadInSequencer (devices::DrumSampler&, int pad);
     void loadProjectFile (const File& file, const File& readFrom);   // all at once: the assistant and screenshots wait for it
@@ -130,7 +133,7 @@ private:
     void recoverUnsavedSong (std::function<void()> otherwise);
     void openLastOrNew();
     /** After a crash in the middle of a recording: puts the takes in the note into the song. */
-    void recoverTakes (const File& note);
+    bool recoverTakes (const File& note, bool audioOnly = false);   // whether there were any
     File autosaveFileFor (const File& project) const   { return Edit::autosaveFileFor (project); }
 
     PropertiesFile& settings;

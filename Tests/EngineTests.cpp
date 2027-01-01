@@ -9320,6 +9320,59 @@ static void testKeepingTakes (PluginHost& host, AudioPool& pool, PropertiesFile&
 }
 
 /** Missing audio files and plug-ins: finding them, the assistant's missing_files, exports. */
+/** What an open piano roll follows, and Track > Delete Selected Track. */
+static void testPickingAndDeleting (PluginHost& host, AudioPool& pool, PropertiesFile& props)
+{
+    std::cout << "Picking clips, and deleting a track" << std::endl;
+    Edit e;
+    e.ensureScenes();
+    auto lead = e.addTrack (TrackKind::midi, "Lead"), vox = e.addTrack (TrackKind::audio, "Vox");
+    auto clip = [&e] (ClipKind kind, double start)
+    {
+        Clip c;
+        c.id = e.newId();
+        c.kind = kind;
+        c.start = start;
+        c.length = 4.0;
+        return c;
+    };
+    lead->clips = { clip (ClipKind::midi, 0.0), clip (ClipKind::midi, 4.0) };
+    vox->clips = { clip (ClipKind::audio, 0.0) };
+    Engine eng (host, pool, props);
+    eng.setEdit (&e);
+    {
+        AppContext ctx { e, eng, host, pool, props };
+        String status;
+        ctx.showStatus = [&status] (const String& s) { status = s; };
+        const std::pair<int, int> none { -1, -1 }, first { lead->id, lead->clips[0].id }, second { lead->id, lead->clips[1].id };
+        check (ctx.pickedMidiClip (false) == none, "nothing picked: an open piano roll stays");
+        ctx.selectClip (first.first, first.second);
+        check (ctx.pickedMidiClip (false) == first, "a MIDI clip is picked: it shows that one");
+        ctx.selectClip (second.first, second.second);
+        check (ctx.pickedMidiClip (false) == second && ctx.pickedMidiClip (true) == none, "then another, in the arrangement only");
+        ctx.toggleClip (first.first, first.second);
+        check (ctx.pickedMidiClip (false) == none, "two clips: it stays");
+        ctx.selectClip (vox->id, vox->clips[0].id);
+        check (ctx.pickedMidiClip (false) == none, "an audio clip: it stays");
+
+        const int id = lead->id;
+        ctx.selectTrack (id);
+        e.commitUndoStep();
+        deleteTrack (ctx, lead);
+        check (e.findTrack (id) == nullptr && e.tracks.size() == 1 && status.startsWith ("Deleted Lead"), "deleting a track deletes it, and says so");
+        check (ctx.pickedMidiClip (false) == none, "a clip that's gone isn't picked");
+        e.commitUndoStep();
+        e.undo();
+        check (e.tracks.size() == 2 && e.findTrack (id) != nullptr && e.findTrack (id)->clips.size() == 2, "undo brings it back whole");
+        deleteTrack (ctx, e.master);
+        deleteTrack (ctx, nullptr);
+        check (e.tracks.size() == 2, "the master, or none, is left alone");
+        Component loose;
+        check (! keysGoNowhere (loose), "something that isn't in a window has no keys to take");
+    }
+    eng.setEdit (nullptr);
+}
+
 /** The disk a song is on is unplugged: it keeps its name, nothing crashes, and what's heard comes back with it. */
 static void testDiskGone (PluginHost& host, AudioPool& pool, PropertiesFile& props)
 {
@@ -9996,6 +10049,7 @@ int main (int argc, char** argv)
     testMissing (host, pool, props);
     testImportKeepsClips (host, pool, props);
     testDiskGone (host, pool, props);
+    testPickingAndDeleting (host, pool, props);
 
     std::cout << "Asking for text, and scrolling over faders" << std::endl;
     {

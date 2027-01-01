@@ -195,6 +195,9 @@ struct AppContext
             std::tie (selection.clipTrackId, selection.clipId) = *selection.clips.begin();
         if (selectionChanged) selectionChanged();
     }
+    /** The one MIDI clip that's selected, as (trackId, clipId), for an open note editor to follow:
+        in the arrangement, or (`launch`) in the Launch view's slots. {-1, -1} when it isn't just one. */
+    std::pair<int, int> pickedMidiClip (bool launch) const;
     bool isClipSelected (int clipId) const
     {
         if (selection.clipId == clipId)
@@ -324,6 +327,11 @@ void movePlugin (AppContext&, Track&, const std::shared_ptr<PluginSlot>&, int de
 
 /** Track context menu (rename, colour, group, delete, ...). */
 /** Opens at the anchor, or at `part` of it (in its own coordinates): a header the anchor draws itself. */
+/** Deletes a track (not while it's recording) and says so. One undo step. */
+void deleteTrack (AppContext&, std::shared_ptr<Track>);
+/** A window that was in front has closed, and the keys go nowhere (to no component, or to the bare
+    window around `content`): `content` should take them, or its shortcuts are dead until a click. */
+bool keysGoNowhere (const Component& content);
 void showTrackMenu (AppContext&, Component& anchor, std::shared_ptr<Track>, Rectangle<int> part = {});
 /** Track menu > Duplicate Track: a copy just below it, selected (Edit::duplicateTrack). One undo step. */
 std::shared_ptr<Track> duplicateTrack (AppContext&, int trackId);
