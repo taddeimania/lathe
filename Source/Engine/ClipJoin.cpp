@@ -91,6 +91,11 @@ JoinPlan planJoin (Edit& edit, const Track& track, const std::vector<int>& clipI
             plan.problem = "Audio and MIDI clips can't be joined together.";
             return plan;
         }
+        if (c.isLoop())
+        {
+            plan.problem = "A loop from the looper can't be joined to other clips yet.";
+            return plan;
+        }
         plan.start = jmin (plan.start, c.start);
         plan.end = jmax (plan.end, c.end());
     }

@@ -156,6 +156,10 @@ private:
     double longestClip (const Clip&) const;
     /** A track's launch clips for describe_track; void when it has none. */
     var slotsOf (const Track&) const;
+    /** The looper's rings (the looper tool, LooperTool.cpp). */
+    var looper (const var& args, String& status);
+    var looperSummary() const;
+    var ringOf (const Track&) const;
     /** One line about the session for describe_session; void when the song has none. */
     var sessionSummary() const;
     /** The connected control surfaces: map, on or off, ports and the session box. */

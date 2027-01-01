@@ -147,6 +147,11 @@ bool SessionWatch::changesSong (const String& tool, const var& args)
         const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
         return action != "get" && action != "launch";
     }
+    if (tool == "looper")   // get, play and stop leave it as it is
+    {
+        const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
+        return action != "get" && action != "play" && action != "stop";
+    }
     if (tool == "controller_map")   // only song mappings are in the song; maps are kept on the computer
     {
         const auto op = args.getProperty ("op", "get").toString().trim().toLowerCase();

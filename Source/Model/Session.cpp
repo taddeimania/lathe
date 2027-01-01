@@ -257,7 +257,7 @@ bool Edit::hasSessionClips() const
 
 bool Edit::hasSession() const
 {
-    if (hasSessionClips() || launchQuantize != LaunchQuantize::bar)
+    if (hasSessionClips() || launchQuantize != LaunchQuantize::bar || loopsStartOn != LaunchQuantize::bar || loopsThenAdd)
         return true;
     if (scenes.empty())
         return false;
@@ -677,12 +677,15 @@ std::vector<int> Edit::writeLaunchRecording (const std::vector<LaunchSpan>& span
                             return x;
                     return jmax ((int64) 0, guess);
                 };
-                for (int64 k = firstPass; r.launchedAt + k * pass < r.to; ++k)
+                // (A loop's passes each start on the nearest sample, so they don't drift: loops::Cycle.)
+                const double exact = src.length * spb;
+                auto startOf = [&] (int64 k) { return r.launchedAt + (src.isLoop() ? (int64) std::llround ((double) k * exact) : k * pass); };
+                for (int64 k = jmax ((int64) 0, firstPass - (src.isLoop() ? 1 : 0)); startOf (k) < r.to; ++k)
                 {
                     if (k > 0 && ! loops)
                         break;
-                    const int64 at = r.launchedAt + k * pass;
-                    const int64 from = jmax (r.from, at), to = jmin (r.to, at + pass);
+                    const int64 at = startOf (k);
+                    const int64 from = jmax (r.from, at), to = jmin (r.to, startOf (k + 1));
                     if (to <= from)
                         continue;
                     Clip c = src;

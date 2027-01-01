@@ -750,7 +750,7 @@ void ControlSurfaces::press (Device& d, const ActionSpec& a, const Resolved& r)
             if (d.taps.size() >= 2)
             {
                 const double beatMs = (d.taps.back() - d.taps.front()) / (double) (d.taps.size() - 1);
-                edit.setTempoAt (engine.getHereBeats(), jlimit (20.0, 300.0, std::round (60000.0 / beatMs * 10.0) / 10.0));
+                engine.changeTempo (engine.getHereBeats(), jlimit (20.0, 300.0, std::round (60000.0 / beatMs * 10.0) / 10.0));
             }
             break;
         }

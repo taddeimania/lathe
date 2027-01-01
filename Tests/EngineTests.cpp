@@ -9716,6 +9716,8 @@ static void testMissing (PluginHost& host, AudioPool& pool, PropertiesFile& prop
     dir.deleteRecursively();
 }
 
+#include "LooperTests.h"
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI juce;
@@ -9830,6 +9832,16 @@ int main (int argc, char** argv)
         tempoTests (host, pool, props, dir);
         tempoLaunchTests (host, pool, props, dir);
         tempoFileTests (host, pool, props, dir);
+        return failures == 0 ? 0 : 1;
+    }
+
+    if (argc >= 2 && String (argv[1]) == "--looper")   // LatheTests --looper: just the looper's tests
+    {
+        engine.setEdit (nullptr);
+        if (argc >= 3 && String (argv[2]) == "cost")
+            looperCost (host, pool, props, dir);
+        else
+            looperTests (host, pool, props, dir, argc >= 3 ? String (argv[2]) : String());
         return failures == 0 ? 0 : 1;
     }
 
@@ -16716,7 +16728,7 @@ int main (int argc, char** argv)
                "initialize: agrees on the client's protocol version and offers tools");
         check (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", bearer).status == 202, "notifications get 202, no body");
         const auto listed = JSON::parse (post (R"({"jsonrpc":"2.0","id":"a","method":"tools/list"})", bearer).body);
-        check (listed["result"]["tools"].size() == 33 && listed["id"].toString() == "a", "tools/list has the thirty-three tools (missing_files is the newest)");
+        check (listed["result"]["tools"].size() == 34 && listed["id"].toString() == "a", "tools/list has the thirty-four tools (looper is the newest)");
 
         String body;
         const int code = postToLathe (*ep, R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_track","arguments":{"track":"Synth"}}})", body, 5000);
@@ -17512,6 +17524,7 @@ int main (int argc, char** argv)
     tempoTests (host, pool, props, dir);
     tempoLaunchTests (host, pool, props, dir);
     tempoFileTests (host, pool, props, dir);
+    looperTests (host, pool, props, dir);
 
     engine.setEdit (nullptr);
     std::cout << (failures == 0 ? "\nAll tests passed." : "\n" + String (failures) + " test(s) FAILED.") << std::endl;

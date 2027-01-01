@@ -831,6 +831,36 @@ var toolDefinitions()
                                    { "view", prop ("string", "set_view: drum_sequencer, piano_roll or auto") } },
                                  { "track" }),
                          false));
+        tools.add (tool ("looper", "Loops with layers: settings, layers, play and stop",
+                         "Lathe's looper: an audio track with its looper on is a ring, which records what comes into the track (set_input gives it an "
+                         "Input track or an interface input) and plays it round and round. A loop is a launch clip with layers, each its own "
+                         "recording. Every loop has its own length, so loops of different lengths drift against each other and meet again. "
+                         "Only the person records: you can set a ring up, and work on what's been recorded, but not start a recording or a "
+                         "layer. Actions: get (every ring: what it's doing, its settings for the next recording, and its loops with their "
+                         "layers); set (track: turn its looper on or off, and what its next recording is: bars, beats_in_bar, free, once, "
+                         "start_on_sound, sensitivity_db; without a track, the song's own settings: loops_start_on and then_add); set_loop (a "
+                         "loop's half_speed and reverse); set_layer (layer: its gain_db, muted, or remove); undo and redo (takes off the "
+                         "newest layer, or brings it back); clear (removes the loop); play and stop (play starts the song if it's stopped; "
+                         "these aren't undo steps). Every other change is one undo step. In a song with tempo changes only Free loops can be recorded.",
+                         schema ({ { "action", prop ("string", "get (default), set, set_loop, set_layer, undo, redo, clear, play or stop") },
+                                   { "track", prop ("string", "The ring's track: name or id") },
+                                   { "scene", prop ("integer", "Which of the track's loops, by its scene's row (1 is the top). Default: the one playing, or its first") },
+                                   { "on", prop ("boolean", "set: the track's looper on or off (off keeps its loops)") },
+                                   { "bars", any ("set: \"auto\" (closed by a tap, on a bar) or 1, 2, 3, 4, 8, 16 or 32, which close by themselves") },
+                                   { "beats_in_bar", prop ("integer", "set: 1 to 32, for this ring (default 4)") },
+                                   { "free", prop ("boolean", "set: off the grid: starts at once and ends exactly where it's tapped, down to 20 ms") },
+                                   { "once", prop ("boolean", "set: plays once a tap instead of round and round") },
+                                   { "start_on_sound", prop ("boolean", "set: recording starts when it hears something, after the person taps") },
+                                   { "sensitivity_db", prop ("number", "set: how loud that has to be, -60 to 0 dB (default -30)") },
+                                   { "loops_start_on", prop ("string", "set without a track: where loops start: none, 1/4 (a beat), 1 bar (default), 2 bars or 4 bars") },
+                                   { "then_add", prop ("boolean", "set without a track: after a loop is recorded, go straight on adding a layer") },
+                                   { "half_speed", prop ("boolean", "set_loop: half as fast and an octave down") },
+                                   { "reverse", prop ("boolean", "set_loop: backwards") },
+                                   { "layer", prop ("integer", "set_layer: which, 1 is the first recorded") },
+                                   { "gain_db", prop ("number", "set_layer: -60 to 12 dB") },
+                                   { "muted", prop ("boolean", "set_layer: silent, but kept") },
+                                   { "remove", prop ("boolean", "set_layer: take it out of the loop (the last one left can't be: use clear)") } }, {}),
+                         false));
         tools.add (tool ("launch_view", "Launch clips: slots, scenes and launching",
                          "Lathe's Launch view is a grid of clip slots: a column per audio or MIDI track, a row per scene. Launch clips "
                          "are separate from the arrangement: launching one plays it on its track (looping, or once) in time with the "

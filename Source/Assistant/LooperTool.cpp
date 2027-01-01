@@ -1,0 +1,285 @@
+#include "AssistantTools.h"
+#include "AssistantShared.h"
+
+// The `looper` tool: the looper for the AI assistant (docs/looper.md, docs/ai-assistant.md). It sets
+// rings up and works on what's been recorded; only the person starts a recording or a layer.
+
+namespace lathe::assistant
+{
+namespace
+{
+var obj()   { return var (new DynamicObject()); }
+
+void set (var& o, const char* key, const var& value)
+{
+    o.getDynamicObject()->setProperty (key, value);
+}
+
+double rounded (double x, double step)   { return std::round (x / step) * step; }
+
+String q (const String& s)   { return "\"" + s + "\""; }
+
+bool isRing (const Track& t)
+{
+    if (t.looper)
+        return true;
+    for (auto& [uid, c] : t.slots)
+        if (c.isLoop())
+            return true;
+    return false;
+}
+} // namespace
+
+var Tools::ringOf (const Track& t) const
+{
+    const auto st = engine.getLoopStatus (t.id);
+    var o = obj();
+    set (o, "track", t.name);
+    set (o, "id", t.id);
+    set (o, "looper", t.looper);
+    set (o, "input", describeInput (t));
+    set (o, "state", loops::stateName (st.state));
+    if (st.row >= 0)
+        set (o, "scene", st.row + 1);
+    if (t.looper)
+    {
+        const auto& s = t.loopSetup;
+        var so = obj();
+        set (so, "length", s.describe());
+        set (so, "bars", s.bars > 0 ? var (s.bars) : var ("auto"));
+        set (so, "beats_in_bar", s.beatsInBar);
+        set (so, "free", s.free);
+        set (so, "once", s.once);
+        set (so, "start_on_sound", s.onSound);
+        set (so, "sensitivity_db", s.sensitivityDb);
+        set (o, "next_recording", so);
+    }
+    Array<var> list;
+    for (int row = 0; row < (int) edit.scenes.size(); ++row)
+    {
+        const auto* c = edit.slotClip (t, row);
+        if (c == nullptr || ! c->isLoop())
+            continue;
+        var lo = obj();
+        set (lo, "scene", row + 1);
+        set (lo, "clip", c->id);
+        if (c->loop.isFree())
+            set (lo, "seconds", rounded ((double) c->loop.samples / (edit.sampleRate > 0.0 ? edit.sampleRate : 48000.0), 0.001));
+        else
+            set (lo, "beats", rounded (c->loop.length, 0.001));
+        set (lo, "half_speed", c->loop.half);
+        set (lo, "reverse", c->loop.reverse);
+        set (lo, "once", ! c->launch.loop);
+        Array<var> layers;
+        for (size_t i = 0; i < c->layers.size(); ++i)
+        {
+            const auto& l = c->layers[i];
+            var layer = obj();
+            set (layer, "layer", (int) i + 1);
+            set (layer, "file", l.file.getFileName());
+            set (layer, "gain_db", rounded (l.gainDb, 0.1));
+            if (l.muted)
+                set (layer, "muted", true);
+            if (l.undone)
+                set (layer, "undone", true);
+            layers.add (layer);
+        }
+        set (lo, "layers", layers);
+        list.add (lo);
+    }
+    set (o, "loops", list);
+    return o;
+}
+
+var Tools::looperSummary() const
+{
+    StringArray rings;
+    for (auto& t : edit.tracks)
+        if (isRing (*t))
+            rings.add (t->name + " (" + loops::stateName (engine.getLoopStatus (t->id).state).toLowerCase() + ")");
+    if (rings.isEmpty())
+        return {};
+    return rings.joinIntoString (", ") + ". The looper tool (get) shows their loops and layers.";
+}
+
+var Tools::looper (const var& args, String& status)
+{
+    const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
+    auto has = [&] (const char* key) { return args.hasProperty (key) && ! args[key].isVoid(); };
+    if (action == "get")
+    {
+        Array<var> rings;
+        for (auto& t : edit.tracks)
+            if (isRing (*t))
+                rings.add (ringOf (*t));
+        var o = obj();
+        set (o, "loops_start_on", session::quantizeName (edit.loopsStartOn));
+        set (o, "then_add", edit.loopsThenAdd);
+        set (o, "rings", rings);
+        if (rings.isEmpty())
+            set (o, "note", "No track has its looper on. set (track, on) turns an audio track's on; give it an input with edit_session's set_input.");
+        if (edit.hasTempoLane())
+            set (o, "tempo_changes", "This song has tempo changes, so only Free loops can be recorded in it.");
+        return toolText (JSON::toString (o, true, 4));
+    }
+    static const StringArray actions { "set", "set_loop", "set_layer", "undo", "redo", "clear", "play", "stop" };
+    if (! actions.contains (action))
+        return toolText ("action must be get, set, set_loop, set_layer, undo, redo, clear, play or stop. Recording is the person's: they tap the ring.", true);
+    if (engine.isRecording() || engine.isCountingIn())
+        return toolText ("Lathe is recording. Stop first (the stop tool keeps the take).", true);
+
+    auto done = [&] (const String& what)
+    {
+        edit.changed();
+        edit.labelNextStep (what, true);
+        edit.commitUndoStep();
+        engine.rebuild();
+        status = "AI assistant: " + what;
+        return toolText (what + ". In Lathe this is one undo step (Cmd/Ctrl+Z).");
+    };
+
+    // The song's own settings.
+    if (action == "set" && ! has ("track"))
+    {
+        if (! has ("loops_start_on") && ! has ("then_add"))
+            return toolText ("Say which track, or give loops_start_on or then_add (the song's own settings).", true);
+        const auto on = has ("loops_start_on") ? session::parseQuantize (args["loops_start_on"].toString()) : std::optional (edit.loopsStartOn);
+        if (! on.has_value() || *on == LaunchQuantize::song)
+            return toolText ("loops_start_on is none, 1/4, 1 bar, 2 bars or 4 bars.", true);
+        edit.commitUndoStep();
+        if (has ("loops_start_on"))
+            edit.loopsStartOn = *on;
+        if (has ("then_add"))
+            edit.loopsThenAdd = (bool) args["then_add"];
+        return done ("Changed the looper's settings");
+    }
+
+    auto t = findTrack (args.getProperty ("track", {}));
+    if (t == nullptr)
+        return toolText (has ("track") ? "No track called " + q (args["track"].toString()) + ". describe_session lists them." : String ("Say which track."), true);
+    if (! t->isAudio())
+        return toolText (q (t->name) + " isn't an audio track: only those can be loopers.", true);
+
+    const auto st = engine.getLoopStatus (t->id);
+    using State = loops::State;
+    if (st.state == State::listening || st.state == State::armed || st.state == State::recording || st.state == State::closing || st.state == State::adding)
+        return toolText (q (t->name) + " is recording a loop (" + loops::stateName (st.state).toLowerCase() + "). Wait until the person has finished.", true);
+    if (st.busy)
+        return toolText ("A recording on " + q (t->name) + " is still going into the song. Try again in a moment.", true);
+
+    if (action == "set")
+    {
+        auto s = t->loopSetup;
+        if (has ("bars"))
+        {
+            const auto text = args["bars"].toString().trim();
+            s.bars = text.equalsIgnoreCase ("auto") ? 0 : text.getIntValue();
+            if (! text.equalsIgnoreCase ("auto") && (s.bars <= 0 || ! LoopSetup::barChoices().contains (s.bars)))
+                return toolText ("bars is \"auto\", 1, 2, 3, 4, 8, 16 or 32.", true);
+        }
+        if (has ("beats_in_bar"))
+        {
+            s.beatsInBar = (int) args["beats_in_bar"];
+            if (s.beatsInBar < 1 || s.beatsInBar > 32)
+                return toolText ("beats_in_bar is 1 to 32.", true);
+        }
+        if (has ("sensitivity_db"))
+        {
+            const double db = (double) args["sensitivity_db"];
+            if (! (db >= -60.0 && db <= 0.0))
+                return toolText ("sensitivity_db is -60 to 0.", true);
+            s.sensitivityDb = (float) db;
+        }
+        if (has ("free"))            s.free = (bool) args["free"];
+        if (has ("once"))            s.once = (bool) args["once"];
+        if (has ("start_on_sound"))  s.onSound = (bool) args["start_on_sound"];
+        const bool on = has ("on") ? (bool) args["on"] : t->looper;
+        if (on == t->looper && s == t->loopSetup)
+            return toolText ("Nothing to change: give on, bars, beats_in_bar, free, once, start_on_sound or sensitivity_db.", true);
+        edit.commitUndoStep();
+        edit.setLooper (*t, on);
+        t->loopSetup = s;
+        return done (! on ? "Turned the looper off on " + q (t->name) : "Set the looper on " + q (t->name) + " to " + s.describe());
+    }
+
+    // Which loop.
+    int row = has ("scene") ? (int) args["scene"] - 1 : st.row;
+    if (has ("scene") && (row < 0 || row >= (int) edit.scenes.size()))
+        return toolText ("There's no scene " + args["scene"].toString() + ".", true);
+    auto* c = edit.slotClip (*t, row);
+    if (! has ("scene"))
+        for (int i = 0; (c == nullptr || ! c->isLoop()) && i < (int) edit.scenes.size(); ++i)
+            if (auto* other = edit.slotClip (*t, i); other != nullptr && other->isLoop())
+            {
+                c = other;
+                row = i;
+            }
+    if (c == nullptr || ! c->isLoop())
+        return toolText (q (t->name) + " has no loop " + (has ("scene") ? "in scene " + args["scene"].toString() : String ("yet")) + ". Only the person can record one.", true);
+
+    if (action == "play" || action == "stop")
+    {
+        engine.loopAction (t->id, action == "play" ? loops::Action::play : loops::Action::stop, row);
+        status = "AI assistant: " + String (action == "play" ? "played" : "stopped") + " the loop on " + q (t->name);
+        return toolText ((action == "play" ? "Playing the loop on " : "Stopped the loop on ") + q (t->name)
+                         + (action == "play" ? " from the next point loops start on." : "."));
+    }
+
+    if (action == "set_loop")
+    {
+        const bool half = has ("half_speed") ? (bool) args["half_speed"] : c->loop.half, reverse = has ("reverse") ? (bool) args["reverse"] : c->loop.reverse;
+        if (half == c->loop.half && reverse == c->loop.reverse)
+            return toolText ("Nothing to change: give half_speed or reverse.", true);
+        edit.commitUndoStep();
+        edit.setLoopSpeed (*c, half, reverse);
+        return done ("Set the loop on " + q (t->name) + " to " + (half ? "half speed" : "normal speed") + (reverse ? ", backwards" : ", forwards"));
+    }
+    if (action == "set_layer")
+    {
+        const int index = (int) args.getProperty ("layer", 0) - 1;
+        if (index < 0 || index >= (int) c->layers.size())
+            return toolText ("layer is 1 to " + String ((int) c->layers.size()) + ".", true);
+        const auto which = "layer " + String (index + 1) + " of the loop on " + q (t->name);
+        if ((bool) args.getProperty ("remove", false))
+        {
+            if (c->layers.size() < 2)
+                return toolText ("That's the loop's only layer. Use clear to remove the loop.", true);
+            edit.commitUndoStep();
+            c->layers.erase (c->layers.begin() + index);
+            edit.updateLoopClip (*c);
+            return done ("Removed " + which);
+        }
+        const double gain = has ("gain_db") ? (double) args["gain_db"] : 0.0;
+        if (! has ("gain_db") && ! has ("muted"))
+            return toolText ("Give gain_db, muted or remove.", true);
+        if (! (gain >= -60.0 && gain <= 12.0))
+            return toolText ("gain_db is -60 to 12.", true);
+        edit.commitUndoStep();
+        auto& l = c->layers[(size_t) index];
+        if (has ("gain_db"))
+            l.gainDb = (float) gain;
+        if (has ("muted"))
+            l.muted = (bool) args["muted"];
+        return done ("Changed " + which);
+    }
+    if (action == "clear")
+    {
+        edit.commitUndoStep();
+        edit.clearSlot (*t, row);
+        return done ("Cleared the loop on " + q (t->name));
+    }
+
+    // undo, redo: as the ring's own. The first recording stays (clear removes the loop).
+    LoopLayer* target = nullptr;
+    for (size_t i = 1; i < c->layers.size(); ++i)
+        if (action == "undo" && ! c->layers[i].undone)
+            target = &c->layers[i];
+        else if (action == "redo" && c->layers[i].undone && target == nullptr)
+            target = &c->layers[i];
+    if (target == nullptr)
+        return toolText (action == "undo" ? "That loop has no layer to undo (clear removes the whole loop)." : "There's no undone layer to bring back.", true);
+    edit.commitUndoStep();
+    target->undone = action == "undo";
+    return done ((action == "undo" ? "Undid a layer on " : "Brought back a layer on ") + q (t->name));
+}
+} // namespace lathe::assistant

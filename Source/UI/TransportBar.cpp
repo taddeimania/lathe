@@ -238,7 +238,7 @@ TransportBar::TransportBar (AppContext& c) : ctx (c)
     addChildComponent (backToArrangement);
 
     tempo.suffix = " BPM";
-    tempo.onChange = [this] (double v) { ctx.edit.setTempoAt (ctx.engine.getHereBeats(), v); };
+    tempo.onChange = [this] (double v) { ctx.engine.changeTempo (ctx.engine.getHereBeats(), v); };   // (waits for a bar while loops play)
     sigNum.onChange = [this] (double v) { ctx.edit.timeSigNum = (int) v; ctx.edit.changed(); };
     sigDen.onChange = [this] (double v)
     {

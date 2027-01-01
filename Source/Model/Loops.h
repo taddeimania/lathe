@@ -1,0 +1,71 @@
+#pragma once
+
+#include "../Common.h"
+
+namespace lathe
+{
+//==============================================================================
+// The looper's model (docs/looper.md). A loop is a launch clip with layers, on an audio track
+// whose `looper` flag makes it a ring. Everything here is saved with the song, undone, and found
+// again when its files go missing, as any clip is.
+//==============================================================================
+
+/** One recording in a loop. It plays `length` samples of its file from `offset`, the first of them
+    at loop position `start`; longer than the loop, it goes round on top of itself (a layer that was
+    left adding). Just outside both ends it fades over `fade` samples more of the file. */
+struct LoopLayer
+{
+    int64 uid = 0;
+    File file;
+    int64 offset = 0, start = 0, length = 0;   // in samples, at the tempo it was recorded at
+    int fade = 0;
+    float gainDb = 0.0f;
+    bool muted = false;
+    /** Undone, and kept so it can be brought back; the next layer recorded drops it. */
+    bool undone = false;
+    /** How the loop was going round when this was recorded: it's stored as it was played. */
+    bool half = false, reverse = false;
+    double bpm = 0.0;          // the song's tempo then
+    int pass = 0;              // which time round the loop it began in
+
+    bool operator== (const LoopLayer& o) const noexcept;
+    bool operator!= (const LoopLayer& o) const noexcept   { return ! (*this == o); }
+};
+
+/** What a clip that's a loop has besides its layers. */
+struct LoopInfo
+{
+    double length = 0.0;       // beats, once round at normal speed (0: Free, see samples)
+    int64 samples = 0;         // Free: exactly this long, whatever the tempo
+    int bars = 0;              // as it was set: 0 Auto, or a number of bars
+    int beatsInBar = 4;
+    bool half = false, reverse = false;
+    /** How much older layers lose each time round, and how much darker they get (0..1). Kept for
+        later: nothing uses them yet. */
+    float fade = 0.0f, wear = 0.0f;
+
+    bool isFree() const noexcept   { return samples > 0; }
+    bool operator== (const LoopInfo& o) const noexcept;
+    bool operator!= (const LoopInfo& o) const noexcept   { return ! (*this == o); }
+};
+
+/** What's set for a ring's next recording (Track::loopSetup). */
+struct LoopSetup
+{
+    int bars = 0;              // 0: Auto (close it where you tap), else it closes itself
+    int beatsInBar = 4;        // 1..32
+    bool free = false;         // off the grid: starts at once, ends exactly where you tap
+    bool once = false;         // plays once a tap instead of round and round
+    bool onSound = false;      // recording starts when it hears you
+    float sensitivityDb = -30.0f;   // ...this loud
+
+    static const Array<int>& barChoices();   // 1, 2, 3, 4, 8, 16, 32
+    bool isDefault() const noexcept   { return *this == LoopSetup(); }
+    bool operator== (const LoopSetup& o) const noexcept;
+    bool operator!= (const LoopSetup& o) const noexcept   { return ! (*this == o); }
+    var toVar() const;
+    static LoopSetup fromVar (const var&);
+    /** "Auto of 4 beats", "2 bars of 8 beats", "Free". */
+    String describe() const;
+};
+} // namespace lathe

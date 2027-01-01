@@ -187,6 +187,7 @@ target_sources(Lathe PRIVATE
     Source/Model/Session.cpp
     Source/Model/Range.cpp
     Source/Model/Missing.cpp
+    Source/Model/Loops.cpp
     Source/Control/ControlMap.cpp
     Source/Control/ControlSurfaces.cpp
     Source/Control/BuiltinMaps.cpp
@@ -223,6 +224,8 @@ target_sources(Lathe PRIVATE
     Source/Cloud/Contact.cpp
     Source/Engine/RenderPool.cpp
     Source/Engine/ClipJoin.cpp
+    Source/Engine/Looper.cpp
+    Source/Engine/LooperEngine.cpp
     Source/UI/Theme.cpp
     Source/UI/Widgets.cpp
     Source/UI/GlobalKeys.cpp
@@ -259,6 +262,7 @@ target_sources(Lathe PRIVATE
     Source/Assistant/AssistantServer.cpp
     Source/Assistant/AssistantTools.cpp
     Source/Assistant/SessionTool.cpp
+    Source/Assistant/LooperTool.cpp
     Source/Assistant/ControllerTool.cpp
     Source/Assistant/RangeTool.cpp
     Source/Assistant/Notation.cpp
@@ -435,6 +439,7 @@ if(LATHE_BUILD_TESTS)
         Source/Assistant/AssistantServer.cpp
         Source/Assistant/AssistantTools.cpp
         Source/Assistant/SessionTool.cpp
+        Source/Assistant/LooperTool.cpp
         Source/Assistant/ControllerTool.cpp
         Source/Assistant/RangeTool.cpp
     Source/Assistant/Notation.cpp
@@ -447,6 +452,7 @@ if(LATHE_BUILD_TESTS)
         Source/Model/Session.cpp
         Source/Model/Range.cpp
         Source/Model/Missing.cpp
+        Source/Model/Loops.cpp
         Source/Control/ControlMap.cpp
         Source/Control/ControlSurfaces.cpp
         Source/Control/BuiltinMaps.cpp
@@ -484,6 +490,8 @@ if(LATHE_BUILD_TESTS)
         Source/Cloud/Contact.cpp
         Source/Engine/RenderPool.cpp
         Source/Engine/ClipJoin.cpp
+        Source/Engine/Looper.cpp
+        Source/Engine/LooperEngine.cpp
         Source/Patcher/Updater.cpp
         # The Cloud menu and windows, for the sign-in / sign-out tests.
         Source/UI/CloudUI.cpp

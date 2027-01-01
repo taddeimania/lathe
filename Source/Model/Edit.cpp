@@ -198,6 +198,8 @@ void Edit::reset()
     localNotes.clear();
     extras.clear();
     scenes.clear();
+    loopsStartOn = LaunchQuantize::bar;
+    loopsThenAdd = false;
     launchQuantize = LaunchQuantize::bar;
     songMappings.clear();
     loadedFormat = kFormatVersion;
@@ -1124,6 +1126,8 @@ struct TrackState
     std::vector<KeyChange> keys;
     std::vector<Clip> clips;
     std::map<String, Clip> slots;   // launch clips
+    bool looper = false;
+    LoopSetup loopSetup;
     std::vector<AutoLane> automation;
     // The mix controls: fader, pan, send levels (parallel to sends) and the channel EQ.
     float volumeDb = 0.0f, pan = 0.0f;
@@ -1157,7 +1161,8 @@ struct EditSnapshot
     std::vector<GroupState> groups;
     std::vector<CueState> cues;
     std::vector<Scene> scenes;
-    LaunchQuantize launchQuantize = LaunchQuantize::bar;
+    LaunchQuantize launchQuantize = LaunchQuantize::bar, loopsStartOn = LaunchQuantize::bar;
+    bool loopsThenAdd = false;
     std::vector<SongMapping> songMappings;
 };
 
@@ -1186,6 +1191,8 @@ static TrackState captureTrack (const std::shared_ptr<Track>& t)
     }
     s.clips = t->clips;
     s.slots = t->slots;
+    s.looper = t->looper;
+    s.loopSetup = t->loopSetup;
     s.automation = t->automation;
     s.volumeDb = t->volumeDb.load();
     s.pan = t->pan.load();
@@ -1226,6 +1233,8 @@ static void restoreTrack (const TrackState& s)
             u->restoreUndoRecord (s.settings[i]);
     t.clips = s.clips;
     t.slots = s.slots;
+    t.looper = s.looper;
+    t.loopSetup = s.loopSetup;
     {
         // The lanes come back; how they're shown stays as it is now (and so do rows opened
         // since, with nothing drawn on them).
@@ -1298,7 +1307,8 @@ static bool sameClips (const std::vector<Clip>& a, const std::vector<Clip>& b)
             || ! exactlyEqual (x.gainDb, y.gainDb) || ! sameNotes (x.notes, y.notes) || ! sameEvents (x.events, y.events)
             || x.laneLoops != y.laneLoops || ! exactlyEqual (x.sourceBpm, y.sourceBpm) || x.warp != y.warp
             || x.pitchSemitones != y.pitchSemitones || x.pitchCents != y.pitchCents || x.keyRoot != y.keyRoot
-            || (x.hasKey() && x.keyScale != y.keyScale) || x.launch != y.launch)
+            || (x.hasKey() && x.keyScale != y.keyScale) || x.launch != y.launch
+            || x.layers != y.layers || x.loop != y.loop)
             return false;
     }
     return true;
@@ -1362,7 +1372,7 @@ static bool sameTrack (const TrackState& a, const TrackState& b)
         && a.output.kind == b.output.kind && a.output.busId == b.output.busId
         && a.output.channel == b.output.channel && a.output.stereo == b.output.stereo
         && a.sends == b.sends && a.plugins == b.plugins && a.bypassed == b.bypassed && a.settings == b.settings && a.eqPosition == b.eqPosition
-        && a.keys == b.keys && sameClips (a.clips, b.clips) && sameSlots (a.slots, b.slots) && sameLanes (a.automation, b.automation)
+        && a.keys == b.keys && sameClips (a.clips, b.clips) && sameSlots (a.slots, b.slots) && a.looper == b.looper && a.loopSetup == b.loopSetup && sameLanes (a.automation, b.automation)
         && exactlyEqual (a.volumeDb, b.volumeDb) && exactlyEqual (a.pan, b.pan) && a.sendLevels == b.sendLevels
         && sameEq (a.eq, b.eq);
 }
@@ -1405,7 +1415,8 @@ static bool sameSnapshot (const EditSnapshot& a, const EditSnapshot& b)
     if (! exactlyEqual (a.tempo, b.tempo) || ! sameTempoLane (a.tempoLane, b.tempoLane) || a.timeSigNum != b.timeSigNum || a.timeSigDen != b.timeSigDen
         || a.keys != b.keys || ! sameTracks (a.tracks, b.tracks) || ! sameTracks (a.buses, b.buses) || ! sameTrack (a.master, b.master)
         || a.groups.size() != b.groups.size() || a.cues.size() != b.cues.size()
-        || ! sameScenes (a.scenes, b.scenes) || a.launchQuantize != b.launchQuantize || a.songMappings != b.songMappings)
+        || ! sameScenes (a.scenes, b.scenes) || a.launchQuantize != b.launchQuantize || a.loopsStartOn != b.loopsStartOn || a.loopsThenAdd != b.loopsThenAdd
+        || a.songMappings != b.songMappings)
         return false;
     for (size_t i = 0; i < a.groups.size(); ++i)
         if (a.groups[i].group != b.groups[i].group || a.groups[i].name != b.groups[i].name
@@ -1652,12 +1663,16 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
                     if (c.id != d.id || ! exactlyEqual (c.start, d.start) || ! exactlyEqual (c.length, d.length)
                         || c.sourceOffset != d.sourceOffset || ! exactlyEqual (c.gainDb, d.gainDb) || c.file != d.file
                         || ! exactlyEqual (c.sourceBpm, d.sourceBpm) || c.warp != d.warp || c.pitchSemitones != d.pitchSemitones
-                        || c.pitchCents != d.pitchCents || c.keyRoot != d.keyRoot || c.keyScale != d.keyScale)
+                        || c.pitchCents != d.pitchCents || c.keyRoot != d.keyRoot || c.keyScale != d.keyScale || c.layers != d.layers || c.loop != d.loop)
                         notesOnly = false;
                 }
                 out.add ((notesOnly ? "Edited notes on " : "Edited clips on ") + q (name));
             }
         }
+        if (x.looper != y.looper)
+            out.add ((y.looper ? "Made a ring of " : "Took the ring off ") + q (name));
+        else if (x.loopSetup != y.loopSetup)
+            out.add ("Loop settings of " + q (name));
         if (! sameSlots (x.slots, y.slots))
         {
             // "Launch clip in "Chorus" on "Bass"": the scene by its name, or its row.
@@ -1717,6 +1732,8 @@ static String describeStep (const EditSnapshot& a, const EditSnapshot& b)
         out.add ("Cue mixes");
     if (a.launchQuantize != b.launchQuantize)
         out.add ("Launch quantize " + session::quantizeName (b.launchQuantize));
+    if (a.loopsStartOn != b.loopsStartOn || a.loopsThenAdd != b.loopsThenAdd)
+        out.add ("Looper settings");
     if (a.songMappings != b.songMappings)
     {
         // "Mapped Knob 3 on APC Key 25 mk2 to this song", "Removed a song mapping"
@@ -1768,6 +1785,8 @@ std::shared_ptr<const EditSnapshot> Edit::capture() const
     for (auto& c : cues)   s->cues.push_back ({ c, c->name, c->colour });
     s->scenes = scenes;
     s->launchQuantize = launchQuantize;
+    s->loopsStartOn = loopsStartOn;
+    s->loopsThenAdd = loopsThenAdd;
     s->songMappings = songMappings;
     return s;
 }
@@ -1829,6 +1848,8 @@ void Edit::restore (const EditSnapshot& s)
     }
     scenes = s.scenes;
     launchQuantize = s.launchQuantize;
+    loopsStartOn = s.loopsStartOn;
+    loopsThenAdd = s.loopsThenAdd;
     songMappings = s.songMappings;
 }
 
@@ -2005,6 +2026,10 @@ static int monitorFromString (const String& s)
     return s == "in" ? (int) Monitor::in : s == "off" ? (int) Monitor::off : (int) Monitor::automatic;
 }
 
+// Loops.cpp: a loop's layers and settings in a clip's object.
+void loopToVar (DynamicObject&, const Clip&, const std::function<String (const File&)>& path);
+void loopFromVar (const var&, Clip&, const File& baseDir);
+
 var Edit::clipToVar (const Clip& c, bool fullPaths) const
 {
     DynamicObject::Ptr o = new DynamicObject();
@@ -2035,6 +2060,12 @@ var Edit::clipToVar (const Clip& c, bool fullPaths) const
             o->setProperty ("cents", c.pitchCents);
         if (c.hasKey())
             o->setProperty ("key", keys::keyName (c.keyRoot, c.keyScale));
+        if (c.isLoop())
+            loopToVar (*o, c, [&] (const File& f)
+            {
+                return ! fullPaths && workDir != File() && f.isAChildOf (workDir) ? f.getRelativePathFrom (workDir).replaceCharacter ('\\', '/')
+                                                                                  : f.getFullPathName();
+            });
     }
     else
     {
@@ -2115,6 +2146,7 @@ Clip Edit::clipFromVar (const var& v, const File& baseDir) const
             c.keyRoot = k->first;
             c.keyScale = k->second;
         }
+        loopFromVar (v, c, base);
     }
     else
     {
@@ -2294,6 +2326,11 @@ var Edit::trackToVar (const Track& t, bool asTemplate) const
         o->setProperty ("eq", eq);
     }
 
+    if (t.looper)
+        o->setProperty ("looper", true);
+    if (! t.loopSetup.isDefault())
+        o->setProperty ("loopSetup", t.loopSetup.toVar());
+
     if (! asTemplate && t.holdsClips())
     {
         Array<var> clips;
@@ -2359,14 +2396,15 @@ namespace
     {
         static const std::set<String> keys { "id", "uid", "kind", "name", "colour", "volume", "pan", "mute", "solo", "arm",
                                              "monitor", "input", "group", "keys", "midiInput", "midiInputChannel", "midiOutput", "midiChannel",
-                                             "output", "sends", "plugins", "eq", "clips", "automation", "showAutomation", "noteEditor", "slots" };
+                                             "output", "sends", "plugins", "eq", "clips", "automation", "showAutomation", "noteEditor", "slots",
+                                             "looper", "loopSetup" };
         return keys;
     }
     const std::set<String>& knownProjectKeys()
     {
         static const std::set<String> keys { "format", "version", "needs", "sampleRate", "tempo", "tempoLane", "timeSignature", "loop",
                                              "insertMarker", "keys", "notes", "tracks", "groups", "returns", "master", "cues",
-                                             "clickInMain", "scenes", "launchQuantize", "songMappings" };
+                                             "clickInMain", "scenes", "launchQuantize", "loops", "songMappings" };
         return keys;
     }
 }
@@ -2474,6 +2512,9 @@ std::shared_ptr<Track> Edit::trackFromVar (const var& v, const File& baseDir, co
             }
         }
     }
+
+    t->looper = t->isAudio() && (bool) v.getProperty ("looper", false);
+    t->loopSetup = LoopSetup::fromVar (v["loopSetup"]);
 
     t->eq.fromVar (v["eq"]);
     t->eqPosition = v["eq"].hasProperty ("position") ? jmax (-1, (int) v["eq"]["position"]) : -1;
@@ -2644,6 +2685,13 @@ var Edit::toVar (bool asTemplate) const
         o->setProperty ("scenes", sceneList);
         if (launchQuantize != LaunchQuantize::bar)
             o->setProperty ("launchQuantize", session::quantizeName (launchQuantize));
+        if (loopsStartOn != LaunchQuantize::bar || loopsThenAdd)
+        {
+            DynamicObject::Ptr lo = new DynamicObject();
+            if (loopsStartOn != LaunchQuantize::bar) lo->setProperty ("startOn", session::quantizeName (loopsStartOn));
+            if (loopsThenAdd)                        lo->setProperty ("thenAdd", true);
+            o->setProperty ("loops", var (lo.get()));
+        }
     }
     // Song mappings (docs/controllers.md): written only when there are any. No format bump and no
     // Cloud requires: an older Lathe keeps them (unknown properties are written back), it just
@@ -2754,6 +2802,10 @@ Result Edit::loadFrom (const var& data, const File& baseDir, const PluginFactory
             scenes.push_back (sc);
         }
     launchQuantize = LaunchQuantize::bar;
+    loopsStartOn = LaunchQuantize::bar;
+    if (auto q = session::parseQuantize (data["loops"].getProperty ("startOn", "1 bar").toString()); q && *q != LaunchQuantize::song)
+        loopsStartOn = *q;
+    loopsThenAdd = (bool) data["loops"].getProperty ("thenAdd", false);
     if (auto q = session::parseQuantize (data.getProperty ("launchQuantize", "1 bar").toString()); q && *q != LaunchQuantize::song)
         launchQuantize = *q;
 
@@ -3217,6 +3269,13 @@ std::vector<File> Edit::audioFilesUsed() const
         for (auto& [uid, c] : t->slots)
             if (c.kind == ClipKind::audio)
                 out.push_back (c.file);
+        auto layers = [&out] (const Clip& c)
+        {
+            for (auto& l : c.layers)
+                out.push_back (l.file);
+        };
+        for (auto& c : t->clips) layers (c);
+        for (auto& [uid, c] : t->slots) layers (c);
         for (auto& p : t->plugins)
             if (auto* u = dynamic_cast<UsesAudioFiles*> (p->instance.get()))
                 for (auto& f : u->audioFiles())
@@ -3238,6 +3297,9 @@ void Edit::relinkAudioFiles (const std::map<String, File>& moved)
         if (c.kind == ClipKind::audio)
             if (auto it = moved.find (c.file.getFullPathName()); it != moved.end())
                 c.file = it->second;
+        for (auto& l : c.layers)
+            if (auto it = moved.find (l.file.getFullPathName()); it != moved.end())
+                l.file = it->second;
     };
     for (auto& t : allTracks())
     {

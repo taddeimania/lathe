@@ -14,6 +14,8 @@ Source/
                         side is in Engine.cpp's "Session" section (launch queue, quantized launches, follow
                         actions, recording into a slot, the launch log), the assistant's in Assistant/SessionTool.cpp;
                         writeLaunchRecording puts a recorded performance on the arrangement
+  Model/Loops.*         the looper's model (docs/looper.md): a loop is a launch clip with layers (LoopLayer, LoopInfo), a looper track's
+                        settings for its next recording (LoopSetup), and their JSON
   Control/ControlMap.*  controller maps (docs/controllers.md): the map format (JSON), the action list with permanent names, parsing that refuses bad maps
   Control/ControlSurfaces.* control surfaces: finds a map's ports, the MIDI thread only queues, the message thread runs actions (launches
                         through Engine's launch queue), fader pickup, the session box, lights every 30 ms; BuiltinMaps.cpp holds the
@@ -40,6 +42,10 @@ Source/
   UI/TempoLane.*        the Tempo lane under the bar numbers
   UI/ClipTempoPitch.*   the clip menu's Tempo and Pitch panel, Follow Song Tempo, Match Song Key, the clip's title-bar badge
   Engine/Engine.*       audio callback, render snapshot, PDC, recording, metronome, export, launch clips
+  Engine/Looper.*       the looper on the audio thread (docs/looper.md): the rolling input, recording into memory with the file alongside
+                        (Take, Tape), what a tap, hold and double-tap do (Ring), loops and layers as they play (LoopPlay, LayerPlay)
+  Engine/LooperEngine.* the looper on the message thread: presses going down, recordings and undos going into the song, tempo changes that
+                        wait for the loops, the crash note
   Engine/TakeNote.*     the note of running takes that brings them back after a crash (Song.lathe-takes)
   Engine/Bounce.*       Bounce Group to Audio Track: a group's bus (or its tracks summed) rendered onto a new audio track; Bounce a range
                         to a sampler (planRange, renderRange, loadOntoSampler) onto a Drum Sampler pad or the Keys Sampler
@@ -57,7 +63,7 @@ Source/
                         read and do), MixAnalysis (what analyze_mix measures in an offline render), Service
                         (on/off, message thread), BridgeMain (LatheMCP, stdio <-> Lathe), Notation (the
                         note notation write_notes and get_notes use: parse and format, docs/notation.md), SessionTool
-                        (the launch_view tool: the Launch view's grid), RangeTool (the range tool: select, cut, copy,
+                        (the launch_view tool: the Launch view's grid), LooperTool (the looper tool), RangeTool (the range tool: select, cut, copy,
                         paste, delete and bounce a range of bars)
   Cloud/                cloud sharing: CloudClient (sign-in, API, uploads), Revisions (local history,
                         snapshots, push / pull), ProjectDiff (change summaries)

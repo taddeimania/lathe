@@ -228,7 +228,7 @@ String keyName (const String& key)
         { "volume", "fader" }, { "pan", "pan" }, { "mute", "mute" }, { "solo", "solo" }, { "name", "name" },
         { "colour", "colour" }, { "input", "input" }, { "output", "output" }, { "sends", "sends" }, { "eq", "EQ" },
         { "plugins", "plug-ins" }, { "group", "group" }, { "kind", "track type" }, { "midiInput", "MIDI input" }, { "midiInputChannel", "MIDI input channel" },
-        { "midiOutput", "MIDI output" }, { "midiChannel", "MIDI channel" }, { "keys", "key changes" } };
+        { "midiOutput", "MIDI output" }, { "midiChannel", "MIDI channel" }, { "keys", "key changes" }, { "looper", "looper ring" }, { "loopSetup", "loop settings" } };
     auto it = names.find (key);
     return it != names.end() ? it->second : key;
 }
@@ -366,7 +366,7 @@ private:
             {
                 const auto mine = copyOf (yours[k]);
                 conflict (key == "timeSignature" ? String ("Time signature") : key == "tempo" ? String ("Tempo") : key == "tempoLane" ? String ("Tempo changes") : key == "keys" ? String ("Key changes")
-                                                : key == "launchQuantize" ? String ("Launch quantize") : key,
+                                                : key == "launchQuantize" ? String ("Launch quantize") : key == "loops" ? String ("Looper settings") : key,
                           songWords (base, yours, key), songWords (base, theirs, key),
                           [k, mine] (var& p) { setOrRemove (p.getDynamicObject(), k, mine); });
             }

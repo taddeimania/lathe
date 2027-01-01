@@ -96,6 +96,15 @@ List find (const Edit& edit, const std::set<int>& onlyTracks)
             if (c.kind == ClipKind::audio)
                 if (entry (c.file) != nullptr)
                     ++counts[c.file.getFullPathName()].second;
+        // A loop's other layers.
+        auto layers = [&] (const Clip& c, bool launch)
+        {
+            for (size_t i = 1; i < c.layers.size(); ++i)
+                if (const auto& f = c.layers[i].file; f != c.file && entry (f) != nullptr)
+                    ++(launch ? counts[f.getFullPathName()].second : counts[f.getFullPathName()].first);
+        };
+        for (auto& c : t->clips) layers (c, false);
+        for (auto& [uid, c] : t->slots) layers (c, true);
         for (auto& [path, n] : counts)
         {
             StringArray how;

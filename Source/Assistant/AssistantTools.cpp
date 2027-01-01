@@ -277,6 +277,8 @@ var Tools::call (const String& name, const var& args, String& status)
         return gettingStarted (args, status);
     if (name == "launch_view")
         return session (args, status);
+    if (name == "looper")
+        return looper (args, status);
     if (name == "controller_map")
         return controllerMap (args, status);
     if (name == "range")
@@ -537,6 +539,8 @@ var Tools::describeSession() const
         set (o, "groups", groups);
     if (auto sessionView = sessionSummary(); ! sessionView.isVoid())
         set (o, "launch_view", sessionView);
+    if (auto loops = looperSummary(); ! loops.isVoid())
+        set (o, "looper", loops);
     if (auto list = surfacesSummary(); list.size() > 0)
         set (o, "control_surfaces", list);
     if (! edit.songMappings.empty())
@@ -1399,6 +1403,10 @@ var Tools::clipTempoPitch (const var& args, String& status)
     if (engine.isRecording() || engine.isCountingIn())
         return toolText ("Lathe is recording. Stop first (the stop tool keeps the take).", true);
 
+    for (int id : ids)
+        if (auto* c = t->findAnyClip (id); c != nullptr && c->isLoop())
+            return toolText ("Clip " + String (id) + " is a loop from the looper: it follows the song's tempo by itself, and its tempo and pitch can't be set here.", true);
+
     // Read and check everything before changing anything, so a bad value changes nothing.
     auto has = [&] (const char* key) { return args.hasProperty (key) && ! args[key].isVoid(); };
     std::optional<double> bpm;
@@ -1610,6 +1618,8 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
         return (action == "set_clip" || (action == "set_launch" && args.hasProperty ("track"))) && add (args.getProperty ("track", {}));
     }
+    if (tool == "looper")
+        return args.hasProperty ("track") && add (args["track"]);   // without one: the song's own settings
     if (tool == "convert_to_midi")
         return false;   // a new track: song-wide
 
@@ -2775,7 +2785,11 @@ var Tools::editSession (const var& args, String& status)
             if (bpm < 20.0 || bpm > 400.0) { error = "bpm is 20 to 400."; return {}; }
             const double here = engine.getHereBeats();
             const auto section = edit.tempoSectionAt (here);
-            edit.setTempoAt (here, bpm);
+            // By itself, it waits until the looper's loops are fitted to it, as the tempo box does.
+            if (changes->size() > 1)
+                edit.setTempoAt (here, bpm);
+            else if (! engine.changeTempo (here, bpm))
+                return "Tempo " + String (bpm, 2) + " BPM on a bar in a moment, once the loops that are playing are fitted to it";
             const auto line = "Tempo " + String (edit.tempoAt (section.from), 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM";
             if (section.point < 0)
                 return line + (edit.tempoLane.hasContent() ? " (the song's single tempo: its tempo changes are off)" : "");

@@ -477,6 +477,11 @@ Result convertClip (const Clip& clip, Kind kind, const TempoMap& song, AudioForm
         result.error = "That isn't an audio clip.";
         return result;
     }
+    if (clip.isLoop())
+    {
+        result.error = "A loop from the looper can't be turned into MIDI yet.";
+        return result;
+    }
     // A clip with a tempo or pitch change: convert what it plays (its render), so the notes
     // come out in its new key and on the song's beats.
     File file = clip.file;

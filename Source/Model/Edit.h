@@ -4,6 +4,7 @@
 #include <set>
 #include <tuple>
 #include "Automation.h"
+#include "Loops.h"
 #include "ChannelEq.h"
 #include "Keys.h"
 #include "Notes.h"
@@ -231,6 +232,15 @@ struct Clip
     /** Launch view: how it launches (ClipLaunch). Arrangement clips keep it but don't use it. */
     ClipLaunch launch;
 
+    /** The looper (Model/Loops.h): a clip with layers is a loop. They play instead of `file`, which
+        is the first layer's (so an older Lathe plays that); sourceOffset counts from the loop's
+        start in it, and `length` is once round as it's played (twice loop.length at half speed). */
+    std::vector<LoopLayer> layers;
+    LoopInfo loop;
+    bool isLoop() const noexcept       { return kind == ClipKind::audio && ! layers.empty(); }
+    /** Where the loop's start is in the first layer's file. */
+    int64 loopOrigin() const noexcept  { return layers.empty() ? 0 : layers.front().offset - layers.front().start; }
+
     /** Audio at its own speed keeps its seconds, not its beats, when it lands somewhere the tempo
         is different. A copy that has left the timeline (the clipboard, a drag) carries them here;
         0: go by the beats. Never saved. See Edit::liftClip and placeClip. */
@@ -402,6 +412,10 @@ struct Track
         they were. */
     NamedValueSet extras;
 
+    /** A ring in the looper: its launch clips are loops (Model/Loops.h). Audio tracks only. */
+    bool looper = false;
+    LoopSetup loopSetup;
+
     AudioInput input;
     String midiInput { "All" };   // "All", "None" or a device name
     /** Which channel of the MIDI input device reaches the track: 0 = all channels (the default,
@@ -534,6 +548,19 @@ public:
     std::vector<Scene> scenes;
     /** When launches land, unless a clip has its own setting (never `song`). Default: 1 bar. */
     LaunchQuantize launchQuantize = LaunchQuantize::bar;
+    /** The looper, for the whole song: where loops start (1/4 is one beat; none: at once), and
+        whether a loop goes straight on to adding a layer when it closes. */
+    LaunchQuantize loopsStartOn = LaunchQuantize::bar;
+    bool loopsThenAdd = false;
+    /** Turns an audio track into a ring (or back: its loops stay as launch clips). A new ring's own
+        monitoring goes off, as its input is heard where it comes from, and the song gets its first
+        scenes if it has none. False for other kinds of track. Call changed() after. */
+    bool setLooper (Track&, bool);
+    /** The loop's layers and settings, with the clip's file, offset, length and tempo following
+        from them. Call after changing either. */
+    void updateLoopClip (Clip&) const;
+    /** Plays a loop at half speed or backwards, or not. */
+    void setLoopSpeed (Clip&, bool half, bool reverse) const;
     static constexpr int kDefaultScenes = 8, kMaxScenes = 256;
 
     // --- song mappings (docs/controllers.md): controls tied to one exact setting in this song
@@ -909,6 +936,9 @@ public:
     static constexpr const char* kLfoAppVersion = "0.26.0";
     /** ...and one with a tempo lane (older Lathes refuse it: format 4). */
     static constexpr const char* kTempoAppVersion = "0.30.0";
+    /** ...and one with loops (older Lathes play only the first layer, and drop the others when
+        they save). */
+    static constexpr const char* kLooperAppVersion = "0.32.0";
 
     // --- clip editing helpers (all positions in beats)
     /** Whether no clip on the track is between from and to (one that only touches the edge is fine). */

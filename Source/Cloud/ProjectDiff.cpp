@@ -229,11 +229,23 @@ bool sameClip (const var& x, const var& y)
             o->removeProperty ("hash");
             o->setProperty ("file", c["file"].toString().replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false));
         }
+        if (auto* layers = copy["layers"].getArray())   // a loop's, the same way
+            for (auto& l : *layers)
+                if (auto* o = l.getDynamicObject())
+                {
+                    o->removeProperty ("hash");
+                    o->setProperty ("file", l["file"].toString().replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false));
+                }
         return copy;
     };
     const auto hx = x["hash"].toString(), hy = y["hash"].toString();
     if (hx.isNotEmpty() && hy.isNotEmpty() && hx != hy)
         return false;
+    if (x["layers"].size() != y["layers"].size())
+        return false;
+    for (int i = 0; i < x["layers"].size(); ++i)
+        if (const auto a = x["layers"][i]["hash"].toString(), b = y["layers"][i]["hash"].toString(); a.isNotEmpty() && b.isNotEmpty() && a != b)
+            return false;
     return same (normalised (x), normalised (y));
 }
 
@@ -487,6 +499,10 @@ StringArray channelChanges (const var& a, const var& b, const std::map<int, Stri
     diffPlugins (a["plugins"], b["plugins"], c);
     diffClips (a["clips"], b["clips"], c);
     diffSlots (a["slots"], b["slots"], dc, c);
+    if (a.hasProperty ("looper") != b.hasProperty ("looper"))
+        c.add (b.hasProperty ("looper") ? "made a ring in the looper" : "no longer a ring in the looper");
+    else if (! same (a["loopSetup"], b["loopSetup"]))
+        c.add ("loop settings changed");
     diffAutomation (a["automation"], b["automation"], dc, c, a["plugins"], b["plugins"]);
     return c;
 }
@@ -547,6 +563,8 @@ StringArray describeChanges (const var& before, const var& after)
         dc.sceneNames[arrayOf (after["scenes"])[i]["uid"].toString()] = sceneLabel (arrayOf (after["scenes"])[i], i);
     if (before.getProperty ("launchQuantize", "1 bar") != after.getProperty ("launchQuantize", "1 bar"))
         lines.add ("Launch quantize -> " + after.getProperty ("launchQuantize", "1 bar").toString());
+    if (! same (before["loops"], after["loops"]))
+        lines.add ("Looper settings changed");
     if (! same (before["scenes"], after["scenes"]))
     {
         std::map<String, var> sa, sb;

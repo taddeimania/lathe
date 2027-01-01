@@ -23,10 +23,22 @@ struct Note
 {
     struct Audio { String trackUid, trackName; File file; double start = 0.0; int64 offset = 0; };
     struct Midi  { String trackUid, trackName; double start = 0.0, length = 0.0; std::vector<Event> events; };
+    /** A loop, or a layer of one, being recorded into the looper: what a LoopLayer needs, and the loop's length. */
+    struct Loop
+    {
+        String trackUid, trackName, sceneUid;
+        File file;
+        int row = 0;
+        bool first = true;
+        LoopLayer layer;
+        LoopInfo info;      // length and samples: the loop's, when this is a layer
+        bool once = false;
+    };
     std::vector<Audio> audio;
+    std::vector<Loop> loops;
     std::vector<Midi> midi;
 
-    bool isEmpty() const   { return audio.empty() && midi.empty(); }
+    bool isEmpty() const   { return audio.empty() && midi.empty() && loops.empty(); }
     var toVar() const;
     static Note fromVar (const var&);
 };

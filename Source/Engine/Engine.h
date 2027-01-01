@@ -2,7 +2,10 @@
 
 #include "../Model/Edit.h"
 #include "AudioPool.h"
+#include "Looper.h"
 #include "PluginHost.h"
+
+namespace lathe::takes { struct Note; }
 
 namespace lathe
 {
@@ -156,6 +159,42 @@ public:
         engine's timer calls it, tests call it themselves. Returns how many it added. */
     int finishSlotRecordings();
     static constexpr int kMaxSessionTracks = 256;
+
+    // --- the looper (docs/looper.md, LooperEngine.cpp). A ring is an audio track with its looper flag on.
+    // Any thread, like the launches above; what a tap means is worked out on the audio thread, for the
+    // moment the button went down.
+    /** The ring's button goes down, and comes up. Row -1: the loop the ring is on (the one playing, or
+        the last one used); a row picks that scene's. Every press needs its release. `samplesAgo` is for
+        tests: when it happened, counted back from the next block (-1: by the clock). */
+    void loopPress (int trackId, int row = -1, int samplesAgo = -1);
+    void loopRelease (int trackId, int samplesAgo = -1);
+    /** What a menu or another button asks for, straight away. None of these starts a recording of a loop;
+        `layer` starts or ends adding a layer to the one playing. */
+    void loopAction (int trackId, loops::Action, int row = -1);
+    struct LoopStatus
+    {
+        loops::State state = loops::State::empty;
+        int row = -1;                 // the loop the button means
+        int layers = 0, undone = 0;   // heard (or muted), and there to bring back
+        double beats = 0.0;           // how far into the loop (or the recording; below 0 before it starts)
+        double length = 0.0;          // the loop's, in beats as it's played; 0 while it isn't known
+        float level = 0.0f;           // the loudest its input has been since this was last asked
+        bool busy = false;            // something of it isn't in the song yet
+    };
+    /** Message thread. */
+    LoopStatus getLoopStatus (int trackId);
+    /** Puts what the rings have recorded, undone and cleared into the song (an undo step each), and keeps
+        them supplied. Message thread; the engine's timer calls it, tests call it themselves. Returns how
+        many changes it made. */
+    int serviceLoops();
+    /** Changes the song's tempo at a beat. With loops in the song that follow it, it waits until they've
+        been stretched to fit and nothing is being recorded, then changes on a bar; `isTempoWaiting` until then.
+        One undo step, made when it happens. Returns false if it's waiting. Message thread. */
+    bool changeTempo (double beat, double bpm);
+    /** Tests, which render faster than a disk writes: waits until the recordings so far are in their files. */
+    void waitForLoopFiles();
+    bool isTempoWaiting() const noexcept     { return tempoWaiting.bpm > 0.0; }
+    double getWaitingTempo() const noexcept  { return tempoWaiting.bpm; }
 
     // --- multi-core (docs/multicore.md)
     /** How many threads render tracks: 1 = only the audio thread (the old engine), 0 = auto
@@ -386,6 +425,10 @@ private:
     void finishRecording();
     void watchTakes();
     void noteTakes();
+    void noteLoops (takes::Note&, String& which) const;
+    void finishLoops();
+    File loopNoteFile;          // the note, when loops are in it...
+    String loopsNoted;          // ...and which
     String missingInput (const Track&) const;
     static String cantWrite (const File&);
     /** The launch log as spans per track, for Edit::writeLaunchRecording. Message thread. */
@@ -422,12 +465,36 @@ private:
     void renderClips (RenderGraph&, RenderTrack&, int64 pos, int len);
     // the session (audio thread): advanceSession works out, once per chunk and in order, what
     // each track plays when (RenderTrack's segments); the tracks then render from them in parallel.
-    struct SessionCommand { int type = 0, trackId = -1, row = -1; SlotTake* take = nullptr; };
+    struct SessionCommand
+    {
+        int type = 0, trackId = -1, row = -1;
+        SlotTake* take = nullptr;
+        // the looper's: when it happened (milliseconds, or samples before the block), then on the raw clock
+        double ms = 0.0;
+        int ago = -1;
+        int64 raw = -1;
+        loops::Action action = loops::Action::none;
+    };
     void pushSessionCommand (const SessionCommand&);
     void advanceSession (RenderGraph&, int64 pos, int len, bool rolling);
     void startSessionChunk (RenderGraph&, int64 pos, int len, bool rolling);
     void applySessionCommand (RenderGraph&, const SessionCommand&, int64 pos, bool immediate);
     void logLaunches (RenderGraph&, LaunchLog&, int64 pos, int len);
+    // the looper's side of it
+    struct LoopRing;
+    void timeLoopCommands (int64 raw, double blockStartMs) noexcept;
+    bool loopsNeedSong (const RenderGraph&) const noexcept;
+    loops::Turn loopTurn (const RenderGraph&, const RenderTrack&) const noexcept;
+    void applyLoopCommand (RenderGraph&, RenderTrack&, const SessionCommand&);
+    void loopAudio (RenderTrack&, int row, int64 elapsed, int from, int count, bool lead, bool tail, int fadeIn, int fadeOut);
+    // ...and the message thread's
+    LoopRing* ringFor (const std::shared_ptr<Track>&, double rate);
+    std::shared_ptr<loops::LoopPlay> makeLoop (const Clip&, double rate, double bpm);
+    std::shared_ptr<loops::Fold> foldFor (const File&, const loops::Window&, double length);
+    bool applyLoopEvent (LoopRing&, const loops::Event&);
+    bool supplyLoops();
+    void retireRings();
+    void checkWaitingTempo();
     void arrangementAudio (RenderGraph&, RenderTrack&, int64 pos, int len);
     void arrangementMidi (RenderTrack&, int64 pos, int len);
     void sessionAudio (const RenderGraph&, RenderTrack&, int len);
@@ -502,6 +569,17 @@ private:
     void takeSessionCommands();      // sessionFifo -> sessionPending (audio thread, or with graphLock held)
     void dropWaitingLaunches (int before);   // the launches among sessionPending's first `before` (the same)
     int64 sessionClock = 0;          // audio thread: samples the transport has rolled (session time)
+    // the looper: every sample the device has handed over, rolling or not; this chunk as the rings see it
+    int64 rawClock = 0;
+    loops::Turn loopNow;
+    bool loopStartsSong = false, loopStopsSong = false;
+    loops::ChunkStore loopChunks;
+    struct LoopFeeder;
+    std::unique_ptr<LoopFeeder> loopFeeder;
+    std::vector<std::unique_ptr<LoopRing>> loopRings;   // message thread
+    std::map<String, std::shared_ptr<loops::Fold>> loopFolds;
+    bool loopFoldsWaiting = false;
+    struct { double beat = 0.0, bpm = 0.0; std::vector<std::shared_ptr<StretchedAudio>> renders; } tempoWaiting;
     bool sessionWasRolling = false;
     // The same clock in ticks of a beat, which the session goes by when the song's tempo changes
     // (SessionTime): this chunk's start and end, what to add to the song's ticks for them, and the
@@ -549,6 +627,7 @@ private:
     int graphLatency = 0;
     Array<int> lastLatencySignature;
     TimeSliceThread diskThread { "Lathe disk writer" };
+    std::unique_ptr<ThreadPool> loopJobs;   // folds (loops::renderFold)
     HostPlayHead playHead;
     int reopenCountdown = 0;
 

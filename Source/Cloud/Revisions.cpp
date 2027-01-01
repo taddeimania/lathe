@@ -22,8 +22,16 @@ bool report (const Progress& progress, const String& what, double p)
 /** Calls fn (clipVar) for every audio clip in a project JSON. */
 /** Every piece of audio a song plays from a file: its audio clips, and the samples its plug-ins
     play (a Drum Sampler's pads: "samples" on the plug-in, with "file" and "hash" like a clip). */
-void forEachAudioClip (const var& project, const std::function<void (const var&)>& fn)
+void forEachAudioClip (const var& project, const std::function<void (const var&)>& call)
 {
+    // A loop's layers (0.32.0) have a file and a hash each, as the clip they're in does.
+    const auto fn = [&call] (const var& c)
+    {
+        call (c);
+        if (auto* layers = c["layers"].getArray())
+            for (auto& l : *layers)
+                call (l);
+    };
     auto samplesOf = [&fn] (const var& t)
     {
         if (auto* plugins = t["plugins"].getArray())
@@ -348,11 +356,20 @@ Snapshot Snapshot::capture (const Edit& edit)
             }
         }
 
-        // Audio clips, to be hashed later.
+        // Audio clips, to be hashed later; a loop's layers each have a file of their own.
+        auto layersOf = [&] (const var& v, const Clip& c)
+        {
+            if (auto* layers = v["layers"].getArray())
+                for (size_t i = 0; i < c.layers.size() && (int) i < layers->size(); ++i)
+                    s.audio.push_back ({ layers->getReference ((int) i), c.layers[i].file, isTrack ? t.id : -1 });
+        };
         if (auto* clips = trackVar["clips"].getArray())
             for (size_t i = 0; i < t.clips.size() && (int) i < clips->size(); ++i)
                 if (t.clips[i].kind == ClipKind::audio)
+                {
                     s.audio.push_back ({ clips->getReference ((int) i), t.clips[i].file, isTrack ? t.id : -1 });
+                    layersOf (clips->getReference ((int) i), t.clips[i]);
+                }
 
         // Launch clips' audio too (written in row order, each with its scene's uid).
         if (auto* slots = trackVar["slots"].getArray())
@@ -360,7 +377,10 @@ Snapshot Snapshot::capture (const Edit& edit)
             {
                 auto it = t.slots.find (sl["scene"].toString());
                 if (it != t.slots.end() && it->second.kind == ClipKind::audio)
+                {
                     s.audio.push_back ({ sl["clip"], it->second.file, isTrack ? t.id : -1 });
+                    layersOf (sl["clip"], it->second);
+                }
             }
     };
 
@@ -521,6 +541,23 @@ String requiredAppVersion (const var& project)
             }
         return n;
     };
+    // Loops (0.32.0): older Lathes would play the first layer, and save the song without the rest.
+    if (project.hasProperty ("loops"))
+        return Edit::kLooperAppVersion;
+    if (auto* tracks = project["tracks"].getArray())
+        for (auto& t : *tracks)
+        {
+            if (t.hasProperty ("looper") || t.hasProperty ("loopSetup"))
+                return Edit::kLooperAppVersion;
+            if (auto* clips = t["clips"].getArray())
+                for (auto& c : *clips)
+                    if (c["layers"].size() > 0)
+                        return Edit::kLooperAppVersion;
+            if (auto* slots = t["slots"].getArray())
+                for (auto& sl : *slots)
+                    if (sl["clip"]["layers"].size() > 0)
+                        return Edit::kLooperAppVersion;
+        }
     // Tempo changes (0.30.0): older Lathes refuse the file (format 4).
     if (project["tempoLane"]["points"].size() > 0)
         return Edit::kTempoAppVersion;
