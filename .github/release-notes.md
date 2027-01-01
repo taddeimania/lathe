@@ -3,6 +3,16 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.31.3
+
+- **The piano roll and Drum Sequencer follow the clip you click.** With one open, clicking another MIDI clip shows that
+  clip's notes, so you don't edit the wrong one by mistake.
+- **Fixed: shortcuts did nothing after the first-run message or a crash report closed,** until you clicked the window.
+- **Fixed: Track > Delete Selected Track** opened a menu in the corner of the screen. It deletes the track now, and Undo
+  brings it back.
+- **Unplugging the song's disk while recording keeps the take.** Plug the disk back in and Lathe puts what was recorded
+  on its track. It used to say nothing could be recorded.
+
 ## New in 0.31.2
 
 - **Fixed: unplugging the disk a song is on could crash Lathe** while the song was playing, and lose what you hadn't
