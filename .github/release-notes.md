@@ -3,6 +3,20 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.33.0
+
+The Looper gets four knobs on every ring, and your controller becomes part of it.
+
+- **Filter, Echo and Space** on each ring: darker or thinner, echoes in time with the song, and a big room.
+- **Fade:** while you add a layer, what you played before gets quieter each time round and sinks away under what you
+  play now. Leave a layer adding and the loop slowly changes by itself. Undo the layer and the older ones come back.
+- **They're real knobs:** automate them, put a controller's knobs on them, or open **Loop Effects** for presets, the
+  echo's timing and the length of the space. It works on any track, too.
+- **APC and Launchpad:** with the Looper on screen, the pads are your rings, lit in their colours, and the faders are
+  their volumes. Works by itself on the APC mini mk2, APC Key 25 mk2 and Launchpad Pro MK3.
+- **The AI assistant** can turn the knobs too.
+- Songs that use the knobs need Lathe 0.33 on Lathe Cloud.
+
 ## New in 0.32.0
 
 Meet the Looper: play something, and it goes round. Play over it, and it builds up.
