@@ -10,6 +10,25 @@ namespace lathe
 // again when its files go missing, as any clip is.
 //==============================================================================
 
+/** What Fade was while a layer was being added: for this many times round, what was there already lost
+    `amount` (0..1) each time. */
+struct LoopFade
+{
+    int rounds = 1;
+    float amount = 0.0f;
+    bool operator== (const LoopFade& o) const noexcept   { return rounds == o.rounds && ! (amount < o.amount || amount > o.amount); }
+};
+
+/** A layer's, in order; the last one goes on for as long as the layer does. Nothing is changed in any
+    recording: this is how much quieter the layers before this one play, and its own earlier rounds. */
+namespace loopfade
+{
+    float amountIn (const std::vector<LoopFade>&, int64 round) noexcept;
+    /** How much of what was there before is left after this many times round (1: all of it). */
+    float leftAfter (const std::vector<LoopFade>&, double rounds) noexcept;
+    bool any (const std::vector<LoopFade>&) noexcept;
+}
+
 /** One recording in a loop. It plays `length` samples of its file from `offset`, the first of them
     at loop position `start`; longer than the loop, it goes round on top of itself (a layer that was
     left adding). Just outside both ends it fades over `fade` samples more of the file. */
@@ -27,6 +46,7 @@ struct LoopLayer
     bool half = false, reverse = false;
     double bpm = 0.0;          // the song's tempo then
     int pass = 0;              // which time round the loop it began in
+    std::vector<LoopFade> fades;   // how the ones before it sank while it was added; empty: they didn't
 
     bool operator== (const LoopLayer& o) const noexcept;
     bool operator!= (const LoopLayer& o) const noexcept   { return ! (*this == o); }
@@ -40,9 +60,9 @@ struct LoopInfo
     int bars = 0;              // as it was set: 0 Auto, or a number of bars
     int beatsInBar = 4;
     bool half = false, reverse = false;
-    /** How much older layers lose each time round, and how much darker they get (0..1). Kept for
-        later: nothing uses them yet. */
-    float fade = 0.0f, wear = 0.0f;
+    /** How much darker older layers get each time round (0..1). Kept for later: nothing uses it yet.
+        (How much quieter is each layer's own: LoopLayer::fades.) */
+    float wear = 0.0f;
 
     bool isFree() const noexcept   { return samples > 0; }
     bool operator== (const LoopInfo& o) const noexcept;
@@ -70,6 +90,11 @@ struct LoopSetup
 };
 
 struct Clip;
+
+/** How many times round a layer is, and how loud a loop's layer number `index` still is under the ones
+    added after it (1: as it was recorded). */
+double roundsOf (const Clip& loop, const LoopLayer&, double sampleRate);
+float leftOfLayer (const Clip& loop, size_t index, double sampleRate);
 
 //==============================================================================
 /** What the Loop view draws, worked out without drawing it. */

@@ -131,8 +131,9 @@ std::optional<LearnTarget> ringTarget (AppContext& ctx, const Track& track, Acti
             t.label = describeSpec (t.action) + " (now \"" + track.name + "\")";
             SongMapping s;
             s.track = track.uid;
-            s.target = actionName (a);
+            s.target = a == Action::loopVolume ? "volume" : actionName (a);
             t.song = s;
+            t.fader = a == Action::loopVolume;
             return t;
         }
     return std::nullopt;
@@ -471,6 +472,20 @@ namespace
                 add (knobs, "Knob " + String (k), s);
             }
             menu.addSubMenu ("The selected track's device", knobs);
+            PopupMenu looper;
+            for (auto [a, text] : { std::pair<Action, const char*> { Action::loopVolume, "Volume" }, { Action::loopFilter, "Filter" }, { Action::loopEcho, "Echo" },
+                                    { Action::loopSpace, "Space" }, { Action::loopFade, "Fade" } })
+            {
+                PopupMenu rings;
+                for (int n = 1; n <= 8; ++n)
+                {
+                    auto s = spec (a);
+                    s.ring = n;
+                    add (rings, "Ring " + String (n), s);
+                }
+                looper.addSubMenu (text, rings);
+            }
+            menu.addSubMenu ("Looper", looper);
             return;
         }
         PopupMenu transport;
@@ -546,6 +561,7 @@ namespace
             }
             looper.addSubMenu (text, rings);
         }
+        add (looper, "The Looper layout on or off", spec (Action::looperLayout));
         menu.addSubMenu ("Looper", looper);
         PopupMenu tracks;
         tracks.addSubMenu ("Mute", tracksMenu (Action::mute, true, true));

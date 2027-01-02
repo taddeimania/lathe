@@ -247,6 +247,7 @@ void ControlSurfaces::refresh (const StringArray& inputPorts, const StringArray&
             d->outputPort = out;
             d->enabled = ! off.contains (map->id);
             d->modes = map->modes;
+            d->looperLayout = looperOnScreen;
             if (d->enabled)
                 start (*d);
             anyChange = true;
@@ -598,10 +599,50 @@ ControlSurfaces::Resolved ControlSurfaces::findControl (const Device& d, const M
     return {};
 }
 
-const ActionSpec& ControlSurfaces::actionFor (const Device& d, const Control& c) const
+void ControlSurfaces::looperShown (bool shown)
+{
+    if (shown == looperOnScreen)
+        return;
+    for (int i = 0; i < numDevices(); ++i)
+        setLooperLayout (i, shown);
+    looperOnScreen = shown;
+}
+
+void ControlSurfaces::setLooperLayout (int device, bool on)
+{
+    if (! isPositiveAndBelow (device, numDevices()) || devices[(size_t) device]->looperLayout == on)
+        return;
+    devices[(size_t) device]->looperLayout = on;   // (a ring that's held stays held: isRingHeld)
+    updateLights();
+    changed();
+}
+
+bool ControlSurfaces::usesLooperLayout (const Device& d) const
+{
+    return d.looperLayout && hasLooperLayout (d) && ! edit.rings().empty();
+}
+
+bool ControlSurfaces::hasLooperLayout (const Device& d)
+{
+    return std::any_of (d.map->controls.begin(), d.map->controls.end(), [] (const Control& c) { return ! c.looper.empty(); });
+}
+
+int ControlSurfaces::actionRow (const Device& d, const Control& c, int row) const
+{
+    return c.looper.size() > 1 && ! (d.shiftHeld && c.hasShift) && usesLooperLayout (d) ? 0 : row;
+}
+
+const ActionSpec& ControlSurfaces::actionFor (const Device& d, const Control& c, int row) const
 {
     if (d.shiftHeld && c.hasShift)
         return c.shift;
+    if (! c.looper.empty() && usesLooperLayout (d))
+    {
+        if (auto mode = d.modes.find (c.modeGroup); c.modeGroup.isNotEmpty() && mode != d.modes.end())
+            if (auto it = c.looperByMode.find (mode->second); it != c.looperByMode.end())
+                return it->second;
+        return c.looper[(size_t) jlimit (0, (int) c.looper.size() - 1, row)];
+    }
     if (c.modeGroup.isNotEmpty())
         if (auto mode = d.modes.find (c.modeGroup); mode != d.modes.end())
             if (auto it = c.byMode.find (mode->second); it != c.byMode.end())
@@ -693,11 +734,12 @@ void ControlSurfaces::handleMidi (int device, const MidiMessage& m)
     }
     if (applySongMapping (d, m))   // the open song's mapping of this control wins over the map's
         return;
-    const auto r = findControl (d, m);
+    auto r = findControl (d, m);
     if (r.control == nullptr)
         return;
     const auto& c = *r.control;
-    const auto& a = actionFor (d, c);
+    const auto a = actionFor (d, c, r.row);   // (a copy: what it does can change the map or the layout)
+    r.row = actionRow (d, c, r.row);
     if (c.kind == Control::Kind::button)
     {
         if (a.action == Action::loopRing)
@@ -833,8 +875,18 @@ void ControlSurfaces::press (Device& d, const ActionSpec& a, const Resolved& r)
     {
         case Action::none: case Action::shift:
         case Action::volume: case Action::pan: case Action::send: case Action::deviceKnob:
+        case Action::loopVolume: case Action::loopFilter: case Action::loopEcho: case Action::loopSpace: case Action::loopFade:
         case Action::loopRing:   // (ringButton)
             return;
+        case Action::looperLayout:
+            if (! hasLooperLayout (d))
+                break;
+            d.looperLayout = ! d.looperLayout;
+            if (showStatus)
+                showStatus (d.map->name + ": " + (! d.looperLayout ? "the Looper layout is off" : edit.rings().empty() ? "the Looper layout is on, once the Looper has rings"
+                                                                                                                       : "the pads are the Looper's rings"));
+            changed();
+            break;
         case Action::loopUndo: case Action::loopRedo: case Action::loopStop: case Action::loopHalf: case Action::loopReverse:
             if (auto ring = ringFor (a, r.column, r.row))
                 pressLoopButton (a.action, *ring);
@@ -1062,12 +1114,13 @@ std::optional<ControlSurfaces::Level> ControlSurfaces::levelFor (Device& d, cons
 {
     if (! isContinuous (a.action))
         return std::nullopt;
-    auto track = a.action == Action::deviceKnob ? trackFor (d, selectedTrackSpec(), 0) : trackFor (d, a, column);
+    auto track = a.action == Action::deviceKnob ? trackFor (d, selectedTrackSpec(), 0) : usesRing (a.action) ? ringFor (a, column, 0) : trackFor (d, a, column);
     if (track == nullptr)
         return std::nullopt;
     SongMapping m;   // the same setting, said exactly
     m.track = track->isMaster() ? String ("master") : track->uid;
-    if (a.action == Action::volume)   m.target = "volume";
+    if (a.action == Action::volume || a.action == Action::loopVolume) m.target = "volume";
+    else if (usesRing (a.action))     m.target = actionName (a.action);
     else if (a.action == Action::pan) m.target = "pan";
     else if (a.action == Action::send)
     {
@@ -1140,6 +1193,17 @@ std::optional<ControlSurfaces::Level> ControlSurfaces::levelFor (const SongMappi
             if (fresh) edit.changed();   // a new send: the engine has to see it
             else       edit.adjusted();
         };
+        return l;
+    }
+    if (m.isLoopKnob())
+    {
+        const auto action = parseAction (m.target);
+        const auto* id = action ? loopKnobParam (*action) : nullptr;
+        if (id == nullptr || ! t.isAudio())
+            return std::nullopt;
+        l.key = m.target + " " + t.uid;
+        l.get = [track, id] { return Engine::loopKnob (*track, id); };
+        l.set = [this, track, id] (float v) { engine.setLoopKnob (track, id, v); };   // (its effects come with the first turn)
         return l;
     }
     if (m.target == "param")
@@ -1238,7 +1302,7 @@ bool ControlSurfaces::applySongMapping (Device& d, const MidiMessage& m)
             auto track = edit.mappingTrack (sm);
             if (track == nullptr)
                 return true;
-            if (const auto action = parseAction (sm.target); action && usesRing (*action))
+            if (const auto action = parseAction (sm.target); action && usesRing (*action) && ! isContinuous (*action))
                 pressLoopButton (*action, *track);
             else if (sm.target == "mute")
             {
@@ -1348,6 +1412,9 @@ LightState ControlSurfaces::lightState (const Device& d, const ActionSpec& a, in
             auto t = ringFor (a, column, row);
             return t != nullptr ? ringLight (a.action, *t) : LightState::off;
         }
+        case Action::looperLayout:      return onIf (d.looperLayout);
+        case Action::loopVolume: case Action::loopFilter: case Action::loopEcho: case Action::loopSpace: case Action::loopFade:
+            break;
         case Action::play:              return onIf (engine.isPlaying());
         case Action::record:            return onIf (engine.isRecording());
         case Action::loop:              return onIf (edit.loopEnabled);
@@ -1375,11 +1442,12 @@ void ControlSurfaces::updateLights (bool force)
         {
             if (c.lights.style == Lights::Style::none)
                 continue;
-            const auto& a = actionFor (d, c);
             for (int col = 0; col < c.columns; ++col)
-                for (int row = 0; row < c.rows; ++row)
+                for (int onPad = 0; onPad < c.rows; ++onPad)
                 {
-                    const int number = c.number + col * c.columnStep + row * c.rowStep;
+                    const auto& a = actionFor (d, c, onPad);
+                    const int number = c.number + col * c.columnStep + onPad * c.rowStep;
+                    const int row = actionRow (d, c, onPad);
                     int channel = c.lights.channel > 0 ? c.lights.channel : c.channel, value = 0;
                     if (c.lights.style == Lights::Style::level)
                     {
@@ -1389,7 +1457,7 @@ void ControlSurfaces::updateLights (bool force)
                         if (c.lights.colourChannel > 0)
                         {
                             // Its colour: the track's (the selected track's for a device knob); dark with no level.
-                            auto t = a.action == Action::deviceKnob ? trackFor (d, selectedTrackSpec(), 0) : trackFor (d, a, col);
+                            auto t = a.action == Action::deviceKnob ? trackFor (d, selectedTrackSpec(), 0) : usesRing (a.action) ? ringFor (a, col, 0) : trackFor (d, a, col);
                             const int hue = level && t != nullptr ? jmax (1, apcPaletteIndex (t->colour)) : 0;
                             const auto key = std::make_pair (0xb0 | (c.lights.colourChannel - 1), number);
                             if (auto it = d.sent.find (key); it == d.sent.end() || it->second != hue)
@@ -1407,7 +1475,9 @@ void ControlSurfaces::updateLights (bool force)
                                                                        : MidiMessage::controllerEvent (channel, number, value));
                         continue;
                     }
-                    const auto state = lightState (d, a, col, row);
+                    auto state = lightState (d, a, col, row);
+                    if (usesRing (a.action) && state == LightState::on && c.lights.style != Lights::Style::values)
+                        state = LightState::clip;   // the buttons under a ring are in its colour too
                     bool flashFromDark = false;
                     if (c.lights.style == Lights::Style::apcRgb || c.lights.style == Lights::Style::launchpadRgb)
                     {
@@ -1418,7 +1488,7 @@ void ControlSurfaces::updateLights (bool force)
                             if (isPositiveAndBelow (which, (int) edit.buses.size()))
                                 colour = edit.buses[(size_t) which]->colour;
                         }
-                        else if (a.action == Action::loopRing)
+                        else if (usesRing (a.action))
                         {
                             if (auto ring = ringFor (a, col, row))
                                 colour = ring->colour;
@@ -1522,6 +1592,7 @@ namespace
             case Action::deviceKnob:  return "Device knob " + String (a.knob);
             case Action::loopRing:    return "Ring " + String (a.ring);
             case Action::loopUndo: case Action::loopRedo: case Action::loopStop: case Action::loopHalf: case Action::loopReverse:
+            case Action::loopVolume: case Action::loopFilter: case Action::loopEcho: case Action::loopSpace: case Action::loopFade:
                 return words (a.action) + " " + String (a.ring);
             case Action::send:        return "Send" + (a.send > 0 ? " " + String (a.send) : String()) + track();
             default: break;
@@ -1778,7 +1849,7 @@ void ControlSurfaces::learnInto (const String& mapId, Heard h, LearnTarget targe
         say (r.getErrorMessage());
         return;
     }
-    if (target.fader && level)
+    if (target.fader && level && ! usesRing (target.action.action))
         said << " A fader in Lathe maps by its place in the session box, not that one track.";
     say (said);
 }

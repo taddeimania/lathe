@@ -177,6 +177,10 @@ Cuts what you play into grains and plays them back: shorter or longer, earlier o
 
 ![Grains](https://getlathe.app/img/docs/docs-device-grains.jpg)
 
+### Loop Effects
+
+The four knobs on each of [the Looper](looper.md#the-four-knobs)'s rings: **Filter** (darker to the left, thinner to the right), **Echo** in time with the song, **Space**, and **Fade**. Works on any track, except for Fade, which only means something on a ring.
+
 ### Compressor
 
 Threshold, ratio, attack, release, makeup (with auto makeup) and a parallel mix, with a gain-reduction meter.

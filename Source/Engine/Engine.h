@@ -315,6 +315,16 @@ public:
     /** `separate`: run it in its own process (LatheHost), so its crash can't take Lathe down.
         Lathe's own devices always run inside. A plug-in that won't start separately is loaded
         the usual way, with `error` saying so. */
+    /** A ring's Loop Effects (the knobs under it), or null: it gets one the first time a knob is turned. */
+    static std::shared_ptr<PluginSlot> loopEffectsOf (const Track&);
+    /** ...making it if there's none, last in the chain (an undo step). Message thread. */
+    std::shared_ptr<PluginSlot> needLoopEffects (const std::shared_ptr<Track>&);
+    /** One of the knobs under a ring (devices::loopfx's ids), 0..1 along its travel: what it's at now, lanes and all. */
+    static float loopKnob (const Track&, const char* id);
+    static AudioProcessorParameter* loopKnobParameter (const Track&, const char* id);
+    /** Turns it, as turning it by hand does: its lane, if it has one, is overridden. `gesture` false: the caller
+        says when the turning begins and ends (a drag is one undo step). Message thread. */
+    void setLoopKnob (const std::shared_ptr<Track>&, const char* id, float value, bool gesture = true);
     std::shared_ptr<PluginSlot> makeSlot (const PluginDescription&, const MemoryBlock& state, String& error, bool separate = false);
 
     /** Crash-loop guard. While a plug-in loads inside Lathe, its id is written to this file and
@@ -495,7 +505,7 @@ private:
     // ...and the message thread's
     LoopRing* ringFor (const std::shared_ptr<Track>&, double rate);
     std::shared_ptr<loops::LoopPlay> makeLoop (const Clip&, double rate, double bpm);
-    std::shared_ptr<loops::Fold> foldFor (const File&, const loops::Window&, double length);
+    std::shared_ptr<loops::Fold> foldFor (const File&, const loops::Window&, double length, const std::vector<LoopFade>& fades);
     bool applyLoopEvent (LoopRing&, const loops::Event&);
     bool supplyLoops();
     void retireRings();

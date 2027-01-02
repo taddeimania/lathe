@@ -24,6 +24,8 @@ namespace autoui
     /** Turns the track's lanes on or off in the arrangement. Showing them for a track with none
         opens an empty Volume lane. */
     void toggleLanes (AppContext&, const std::shared_ptr<Track>&);
+    /** Takes every point off a control's lane (an undo step). */
+    void clearLane (AppContext&, const std::shared_ptr<Track>&, const AutoTarget&);
     /** A control's automation menu: Show Automation, Re-enable, Clear Automation. */
     void showControlMenu (AppContext&, Component& anchor, const std::shared_ptr<Track>&, const AutoTarget&);
     /** Which targets a track can have lanes for (sends to every return, for tracks). */

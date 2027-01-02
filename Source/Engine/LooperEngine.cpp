@@ -1,5 +1,6 @@
 #include "LooperEngine.h"
 #include "TakeNote.h"
+#include "../Devices/LoopEffects.h"
 
 // The looper's side of the engine on the message thread (docs/looper-engine.md): what the button sends, and
 // what the rings have recorded, undone and cleared going into the song.
@@ -156,9 +157,72 @@ void Engine::pressRingButton (int trackId, RingButton b)
 }
 
 //==============================================================================
-std::shared_ptr<Fold> Engine::foldFor (const File& file, const Window& w, double length)
+std::shared_ptr<PluginSlot> Engine::loopEffectsOf (const Track& t)
 {
-    const auto dest = foldFileFor (file, w, length);
+    for (auto& p : t.plugins)
+        if (p->instance != nullptr && p->description.fileOrIdentifier == String ("lathe:") + devices::loopfx::kId)
+            return p;
+    return nullptr;
+}
+
+std::shared_ptr<PluginSlot> Engine::needLoopEffects (const std::shared_ptr<Track>& t)
+{
+    if (t == nullptr)
+        return nullptr;
+    if (auto slot = loopEffectsOf (*t))
+        return slot;
+    for (auto& info : devices::all())
+        if (info.id == devices::loopfx::kId)
+        {
+            String error;
+            auto slot = makeSlot (devices::describe (info), {}, error);
+            if (slot->instance == nullptr)
+                return nullptr;
+            insertPluginAt (*t, -1, slot);
+            edit->labelNextStep ("Added Loop Effects to " + t->name, false);
+            edit->changed();
+            return slot;
+        }
+    return nullptr;
+}
+
+AudioProcessorParameter* Engine::loopKnobParameter (const Track& t, const char* id)
+{
+    if (auto slot = loopEffectsOf (t))
+        for (auto* p : slot->instance->getParameters())
+            if (Edit::parameterId (*p) == id)
+                return p;
+    return nullptr;
+}
+
+float Engine::loopKnob (const Track& t, const char* id)
+{
+    if (auto* p = loopKnobParameter (t, id))
+        return p->getValue();
+    return String (id) == devices::loopfx::kFilter ? 0.5f : 0.0f;   // (the middle is off)
+}
+
+void Engine::setLoopKnob (const std::shared_ptr<Track>& t, const char* id, float value, bool gesture)
+{
+    auto slot = needLoopEffects (t);
+    auto* p = t != nullptr ? loopKnobParameter (*t, id) : nullptr;
+    if (slot == nullptr || p == nullptr)
+        return;
+    const auto target = Edit::parameterTarget (*slot, *p);
+    const bool automated = edit->isAutomated (*t, target);
+    if (gesture)
+        p->beginChangeGesture();
+    p->setValueNotifyingHost (jlimit (0.0f, 1.0f, value));
+    if (gesture)
+        p->endChangeGesture();
+    if (automated)
+        edit->overrideAutomation (*t, target);
+    edit->markDirty();
+}
+
+std::shared_ptr<Fold> Engine::foldFor (const File& file, const Window& w, double length, const std::vector<LoopFade>& fades)
+{
+    const auto dest = foldFileFor (file, w, length, fades);
     auto& fold = loopFolds[dest.getFullPathName()];
     if (fold == nullptr)
     {
@@ -171,10 +235,10 @@ std::shared_ptr<Fold> Engine::foldFor (const File& file, const Window& w, double
         {
             if (loopJobs == nullptr)
                 loopJobs = std::make_unique<ThreadPool> (1);
-            loopJobs->addJob ([fold, file, w, length]
+            loopJobs->addJob ([fold, file, w, length, fades]
             {
                 const auto r = renderFold (file, w, length, fold->file,
-                                           [] { auto* job = ThreadPoolJob::getCurrentThreadPoolJob(); return job != nullptr && job->shouldExit(); });
+                                           [] { auto* job = ThreadPoolJob::getCurrentThreadPoolJob(); return job != nullptr && job->shouldExit(); }, fades);
                 fold->state.store (r.wasOk() ? Fold::ready : Fold::failed, std::memory_order_release);
             });
         }
@@ -220,9 +284,11 @@ std::shared_ptr<LoopPlay> Engine::makeLoop (const Clip& c, double rate, double b
         p.length = loop->length * (l.half ? 2.0 : 1.0);
         File file = l.file;
         const double was = l.bpm > 0.0 || loop->free ? lengthFor (c, l, rate) : p.length;
-        if (p.window.passes (was) > kFoldPasses && file.existsAsFile())
+        p.leaves = loopfade::leftAfter (l.fades, (double) l.length / was);
+        const bool sinks = loopfade::any (l.fades) && (double) (p.window.last() - p.window.first()) > was;
+        if ((sinks || p.window.passes (was) > kFoldPasses) && file.existsAsFile())
         {
-            p.fold = foldFor (file, p.window, was);
+            p.fold = foldFor (file, p.window, was, l.fades);
             p.waiting = p.fold->state.load (std::memory_order_acquire) != Fold::ready;
             if (p.waiting)
                 loopFoldsWaiting = loopFoldsWaiting || p.fold->state.load() == Fold::working;
@@ -241,6 +307,14 @@ std::shared_ptr<LoopPlay> Engine::makeLoop (const Clip& c, double rate, double b
                 p.window = scaled (p.window, ratio);
         }
         loop->layers.push_back (std::move (p));
+    }
+    float left = 1.0f;
+    for (auto i = loop->layers.size(); i-- > 0;)
+    {
+        auto& p = loop->layers[i];
+        p.rtGain *= left;
+        if (! p.undone)
+            left *= p.leaves;
     }
     return loop;
 }
@@ -281,6 +355,8 @@ bool Engine::applyLoopEvent (LoopRing& r, const Event& e)
         layer.reverse = e.reverse;
         layer.bpm = e.free ? 0.0 : e.bpm;
         layer.pass = e.pass;
+        if (loopfade::any (e.take->fades))
+            layer.fades = e.take->fades;
     }
 
     String what;
@@ -487,6 +563,8 @@ void Engine::noteLoops (takes::Note& note, String& which) const
             l.layer.reverse = o.reverse;
             l.layer.bpm = o.bpm;
             l.layer.pass = o.pass;
+            if (o.fade > 0.0f)
+                l.layer.fades = { { 1, o.fade } };
             const double once = o.half ? o.length * 0.5 : o.length;
             l.info.samples = o.free ? jmax ((int64) 1, (int64) std::llround (once)) : 0;
             l.info.length = o.free ? 0.0 : std::round (once / o.perBeat * 1000.0) / 1000.0;

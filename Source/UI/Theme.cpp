@@ -182,7 +182,7 @@ void LatheLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int width, i
     g.strokePath (track, PathStrokeType (3.0f, PathStrokeType::curved, PathStrokeType::rounded));
 
     // Bipolar knobs (pan) fill from the centre; others from the left.
-    const bool bipolar = s.getMinimum() < 0.0 && s.getMaximum() > 0.0;
+    const bool bipolar = (s.getMinimum() < 0.0 && s.getMaximum() > 0.0) || (bool) s.getProperties()["fromMiddle"];
     const float fromAngle = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
     Path value;
     value.addCentredArc (c.getCentreX(), c.getCentreY(), radius, radius, 0.0f, jmin (fromAngle, angle), jmax (fromAngle, angle), true);

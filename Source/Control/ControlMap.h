@@ -39,6 +39,10 @@ enum class Action
     // the looper: a ring's own button (tap, hold and double-tap, so it needs the control's let-go too),
     // and the buttons under it
     loopRing, loopUndo, loopRedo, loopStop, loopHalf, loopReverse,
+    // the knobs under a ring (its volume, and its Loop Effects)
+    loopVolume, loopFilter, loopEcho, loopSpace, loopFade,
+    // the controller's Looper layout on or off (Control::looper)
+    looperLayout,
 };
 
 /** "launch_slot", "volume"...: the permanent name. */
@@ -127,6 +131,10 @@ struct Control
     /** Per mode: while the map's `modeGroup` has this value, this action instead. */
     String modeGroup;
     std::map<String, ActionSpec> byMode;
+    /** In the Looper layout (while the Looper is on screen, or looper_layout has been pressed): this instead. One
+        action, or in a grid one for each row, where each column is its own ring. Empty: as always. Shift still wins. */
+    std::vector<ActionSpec> looper;
+    std::map<String, ActionSpec> looperByMode;   // ...and for a mode of `modeGroup`, if it's different
     Lights lights;
 
     bool isGrid() const noexcept   { return columns > 1 || rows > 1; }
@@ -168,6 +176,8 @@ bool usesTrack (Action) noexcept;
 bool usesRow (Action) noexcept;
 /** On one of the looper's rings (loop_ring, loop_undo...)? */
 bool usesRing (Action) noexcept;
+/** The Loop Effects parameter a looper knob turns ("filter"), or null (loop_volume is the track's volume). */
+const char* loopKnobParam (Action) noexcept;
 /** For people: "Launches the clip at track 3, row 2 of the session box". `grid`: the action of a
     grid, where a track or row is where the grid starts. */
 String describeSpec (const ActionSpec&, bool grid = false);

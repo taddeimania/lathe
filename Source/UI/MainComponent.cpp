@@ -13,6 +13,7 @@
 #include "../Devices/Device.h"
 #include "../Devices/Sampler.h"
 #include "../Devices/KeysSampler.h"
+#include "../Devices/LoopEffects.h"
 #include "../Demo/DemoSong.h"
 #include "../Demo/Welcome.h"
 #include "../Cloud/Milestones.h"
@@ -1978,6 +1979,8 @@ void MainComponent::showView (MainView v)
     else if (v == MainView::session) session.refresh();
     else if (v == MainView::loops)   loopView.refresh();
     else                             arrangement.refresh();
+    if (surfaces != nullptr)
+        surfaces->looperShown (loopShown);   // (still, in the mixer: it's where you go to change a level and come back)
     resized();   // the Launch panel comes and goes with the Launch view
     menuItemsChanged();
 }
@@ -3925,6 +3928,10 @@ void MainComponent::startLooperShot()
         rings[i]->loopSetup.beatsInBar = plans[i].beats;
         rings[i]->input.track = sources[i % sources.size()]->id;
     }
+    engine.setLoopKnob (rings[2], devices::loopfx::kFilter, 0.32f);
+    engine.setLoopKnob (rings[3], devices::loopfx::kEcho, 0.4f);
+    engine.setLoopKnob (rings[3], devices::loopfx::kSpace, 0.55f);
+    engine.setLoopKnob (rings[4], devices::loopfx::kFade, 0.3f);
     edit.changed();
     edit.needsRebuild = false;
     engine.rebuild();

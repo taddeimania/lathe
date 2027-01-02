@@ -158,6 +158,7 @@ target_include_directories(LatheSignalsmith SYSTEM INTERFACE "${CMAKE_CURRENT_SO
 set(LATHE_DEVICE_SOURCES
     Source/Devices/Device.cpp
     Source/Devices/Effects.cpp
+    Source/Devices/LoopEffects.cpp
     Source/Devices/Instruments.cpp
     Source/Devices/Piano.cpp
     Source/Devices/Tuner.cpp

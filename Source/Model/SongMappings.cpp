@@ -14,7 +14,8 @@ namespace
 const StringArray& SongMapping::targets()
 {
     static const StringArray t { "volume", "pan", "mute", "solo", "arm", "send", "param",
-                                 "loop_ring", "loop_undo", "loop_redo", "loop_stop", "loop_half_speed", "loop_reverse" };
+                                 "loop_ring", "loop_undo", "loop_redo", "loop_stop", "loop_half_speed", "loop_reverse",
+                                 "loop_filter", "loop_echo", "loop_space", "loop_fade" };
     return t;
 }
 
@@ -156,6 +157,8 @@ String Edit::describeTarget (const SongMapping& m) const
                 }
         return on + " " + plug + ": " + name;
     }
+    if (m.isLoopKnob())
+        return on + "'s " + m.target.substring (5, 6).toUpperCase() + m.target.substring (6);
     if (m.isLoopTarget())
         return m.target == "loop_ring" ? on + "'s ring (tap, hold, double-tap)" : on + " " + m.target.fromFirstOccurrenceOf ("loop_", false, false).replaceCharacter ('_', ' ');
     return on + " " + m.target;

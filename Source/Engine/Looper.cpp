@@ -8,6 +8,7 @@ namespace
     constexpr double kLateBeats = 0.5;          // a tap this late still counts as on time
     constexpr double kSoundRunUp = 0.008;       // kept before the sound that started a recording
     constexpr float kNothing = 0.0005f;         // a recording that never gets this loud (-66 dB) isn't kept
+    constexpr float kSunk = 0.0005f;            // a layer that has sunk this far under the others is silent
     constexpr int kGainRamp = 256;              // samples from silent to full, for undo and mute
     constexpr int kLaunchFade = 64;
     constexpr double kQueueSeconds = 4.0, kInputSeconds = 4.0;
@@ -70,17 +71,43 @@ bool Tape::ensure (int64 from, int64 to, ChunkStore& store) noexcept
     return all;
 }
 
-void Tape::write (int64 at, const float* l, const float* r, int n) noexcept
+float FadeWalk::keepAt (int64 at) noexcept
+{
+    const auto since = at - window.start;
+    if (since < from || since >= to)
+    {
+        const auto round = (int64) std::floor ((double) since / length);
+        from = (int64) std::ceil ((double) round * length);
+        to = jmax (from + 1, (int64) std::ceil ((double) (round + 1) * length));
+        now = round < 0 ? 0.0f : loopfade::amountIn (fades, round);
+        before = round < 1 ? now : loopfade::amountIn (fades, round - 1);
+    }
+    float amount = now;
+    if (since - from < window.fade)   // turned since the last time round: no step
+        amount = before + (now - before) * (float) (since - from) / (float) window.fade;
+    if (since >= window.length)       // and none where the layer ends
+        amount *= window.gainAt (at);
+    return 1.0f - amount;
+}
+
+void Tape::write (int64 at, const float* l, const float* r, int n, const float* keep) noexcept
 {
     while (n > 0 && at >= 0 && at / Chunk::kSize < (int64) chunks.size())
     {
         const int in = (int) (at % Chunk::kSize), m = jmin (n, Chunk::kSize - in);
         if (auto* c = chunks[(size_t) (at / Chunk::kSize)])
         {
+            if (keep != nullptr)
+            {
+                FloatVectorOperations::multiply (c->data[0] + in, keep, m);
+                FloatVectorOperations::multiply (c->data[1] + in, keep, m);
+            }
             FloatVectorOperations::add (c->data[0] + in, l, m);
             FloatVectorOperations::add (c->data[1] + in, r, m);
         }
         at += m; l += m; r += m; n -= m;
+        if (keep != nullptr)
+            keep += m;
     }
 }
 
@@ -110,7 +137,16 @@ Take::Take (TimeSliceThread& t, double sampleRate)
     for (auto& q : queue)
         q.assign ((size_t) fifo.getTotalSize(), 0.0f);
     tape.chunks.assign ((size_t) ((int64) (sampleRate * (2.0 * kMaxSeconds + 10.0)) / Chunk::kSize + 2), nullptr);
+    fades.reserve (2048);
     thread.addTimeSliceClient (this);
+}
+
+void Take::addFade (float amount) noexcept
+{
+    if (! fades.empty() && (exactlyEqual (fades.back().amount, amount) || fades.size() == fades.capacity()))
+        ++fades.back().rounds;
+    else
+        fades.push_back ({ 1, amount });
 }
 
 Take::~Take()
@@ -246,14 +282,19 @@ Window foldWindow (double loopLength, int fade) noexcept
     return { jmin ((int64) 8192, whole), 0, whole - fade, fade };
 }
 
-File foldFileFor (const File& source, const Window& w, double loopLength)
+File foldFileFor (const File& source, const Window& w, double loopLength, const std::vector<LoopFade>& fades)
 {
+    String sinking;
+    if (loopfade::any (fades))
+        for (auto& f : fades)
+            sinking << "|" << f.rounds << "x" << String (f.amount, 4);
     const auto key = source.getFullPathName() + "|" + String (source.getSize()) + "|" + String (source.getLastModificationTime().toMilliseconds())
-                     + "|" + String (w.offset) + "|" + String (w.start) + "|" + String (w.length) + "|" + String (w.fade) + "|" + String (loopLength, 6);
+                     + "|" + String (w.offset) + "|" + String (w.start) + "|" + String (w.length) + "|" + String (w.fade) + "|" + String (loopLength, 6) + sinking;
     return stretch::getCacheDirectory().getChildFile ("loop-" + String::toHexString (key.hashCode64()) + ".wav");
 }
 
-Result renderFold (const File& source, const Window& w, double loopLength, const File& dest, const std::function<bool()>& stop)
+Result renderFold (const File& source, const Window& w, double loopLength, const File& dest, const std::function<bool()>& stop,
+                   const std::vector<LoopFade>& fades)
 {
     const auto reader = MappedReader::open (source);
     if (reader == nullptr)
@@ -262,7 +303,20 @@ Result renderFold (const File& source, const Window& w, double loopLength, const
     const int whole = (int) cycle.whole();
     AudioBuffer<float> sum (2, whole), piece (2, 1 << 16);
     sum.clear();
-    for (int64 at = w.first(); at < w.last();)
+    // With Fade up, each round sinks under the next; the ones too far down to be heard aren't even read.
+    const bool sinks = loopfade::any (fades);
+    FadeWalk walk (fades, w, loopLength);
+    std::vector<float> keep (sinks ? (size_t) piece.getNumSamples() : 0);
+    int64 begin = w.first();
+    if (sinks)
+    {
+        auto round = (int64) std::floor ((double) w.length / loopLength);
+        for (double left = 1.0; round > 0 && left > 1.0e-5; --round)
+            left *= 1.0 - (double) loopfade::amountIn (fades, round);
+        if (round > 0)
+            begin = w.start + (int64) std::floor ((double) round * loopLength);
+    }
+    for (int64 at = begin; at < w.last();)
     {
         if (stop && stop())
             return Result::fail ("Cancelled.");
@@ -280,6 +334,13 @@ Result renderFold (const File& source, const Window& w, double loopLength, const
             if (fades)
                 for (int i = 0; i < n; ++i)
                     p[i] *= w.gainAt (at + i);
+            if (sinks)
+            {
+                if (ch == 0)
+                    for (int i = 0; i < n; ++i)
+                        keep[(size_t) i] = walk.keepAt (at + i);
+                FloatVectorOperations::multiply (sum.getWritePointer (ch, (int) jmin ((int64) whole - 1, within)), keep.data(), n);
+            }
             sum.addFrom (ch, (int) jmin ((int64) whole - 1, within), p, n);
         }
         // (a pass a sample longer than the whole length keeps to it)
@@ -480,9 +541,16 @@ void renderLoop (const LoopPlay& loop, int64 elapsed, int n, float* l, float* r,
         cycle.find (elapsed + done, pass, within);
         const auto passLength = cycle.lengthOf (pass);
         const int m = (int) jmin ((int64) (n - done), passLength - within);
-        for (auto& layer : loop.layers)
-            if (! layer.muted && ! layer.undone)
-                addLayer (layer, loop.half, loop.reverse, loop.length, passLength, within, m, l + done, r + done, work, layer.gain, layer.gain);
+        float left = 1.0f;   // of the layers before this one
+        for (auto i = loop.layers.size(); i-- > 0;)
+        {
+            const auto& layer = loop.layers[i];
+            if (layer.undone)
+                continue;
+            if (const float gain = layer.gain * left; ! layer.muted && left > kSunk)
+                addLayer (layer, loop.half, loop.reverse, loop.length, passLength, within, m, l + done, r + done, work, gain, gain);
+            left *= layer.leaves;
+        }
         done += m;
     }
 }
@@ -585,6 +653,16 @@ bool Ring::isUndone (const LayerPlay& l) const noexcept
         if (changes[(size_t) i].uid == l.uid)
             return changes[(size_t) i].undone;
     return l.undone;
+}
+
+float Ring::leavesAt (const Live& l, int64 at) const noexcept
+{
+    if (l.take == nullptr || l.first || l.dropped || l.play.length <= 0.0 || l.take->fades.empty() || isUndone (l.play))
+        return 1.0f;
+    auto added = at - l.begun;
+    if (l.endAt >= 0 && (added < 0 || at > l.endAt))   // (before it: the loop has been started again since)
+        added = l.endAt - l.begun;
+    return loopfade::leftAfter (l.take->fades, (double) jmax ((int64) 0, added) / l.play.length);
 }
 
 void Ring::setUndone (int64 uid, int64 scene, bool undone) noexcept
@@ -829,6 +907,8 @@ void Ring::startLayer (const Turn& t, Player& p, int64 at) noexcept
     o.perBeat = t.perBeat;
     o.bpm = t.bpm;
     o.length = length;
+    o.fade = fadeNow;
+    l->take->fades.clear();
     int64 pass = 0;
     Cycle { length }.find (l->begun, pass, o.start);
     o.pass = (int) jlimit ((int64) 0, (int64) 1 << 30, pass);
@@ -1244,7 +1324,7 @@ void Ring::finishTakes (const Turn& t, Player& p) noexcept
         }
         if (l.sent || l.until < 0 || l.next < l.until || (l.first && rec.on && rec.take == &l))
             continue;
-        if (l.peak < kNothing)
+        if (l.peak < kNothing && (l.first || leavesAt (l, l.endAt) > 0.99f))   // (silence that lets the others sink is worth keeping)
         {
             if (l.first)
             {
@@ -1347,6 +1427,14 @@ void Ring::begin (const Turn& t, const Setup& s, ChunkStore& store, Player& p) n
     }
     if (! rec.on)
         rec.take = nullptr;
+    // What Fade is, once each time round.
+    fadeNow = s.fade;
+    if (dub != nullptr && p.playing() == row)
+        for (const auto added = t.clock + t.len - p.launchedAt() - dub->begun; added > 0 && (double) dub->rounds * dub->play.length < (double) added;)
+        {
+            ++dub->rounds;
+            dub->take->addFade (fadeNow);
+        }
     finishTakes (t, p);
 
     // Memory for what arrives in this chunk.
@@ -1422,6 +1510,8 @@ void Ring::pull (Live& l, int64 upTo) noexcept
         return;
     const auto to = l.until >= 0 ? jmin (l.until, upTo) : upTo;
     const Cycle cycle { jmax (1.0, l.play.length) };
+    const bool sinks = l.play.ring && loopfade::any (l.take->fades);
+    FadeWalk walk (l.take->fades, { 0, l.begun, l.endAt >= 0 ? l.endAt - l.begun : std::numeric_limits<int64>::max() / 4, l.play.window.fade }, cycle.length);
     while (l.next < to)
     {
         const auto in = (size_t) (l.next & inputMask);
@@ -1451,12 +1541,16 @@ void Ring::pull (Live& l, int64 upTo) noexcept
                 a = fl;
                 b = fr;
             }
+            float keep[512];
+            if (sinks)
+                for (int i = 0; i < n; ++i)
+                    keep[i] = walk.keepAt (l.streamAt + since + i);
             for (int done = 0; done < n;)
             {
                 int64 pass = 0, within = 0;
                 cycle.find (l.streamAt + since + done, pass, within);
                 const int m = (int) jmin ((int64) (n - done), cycle.lengthOf (pass) - within);
-                l.take->tape.write (within, a + done, b + done, m);
+                l.take->tape.write (within, a + done, b + done, m, sinks ? keep + done : nullptr);
                 done += m;
             }
         }
@@ -1541,9 +1635,9 @@ void Ring::render (const LoopPlay* def, int r, int64 elapsed, int n, float* l, f
                 continue;
             }
         }
-        auto play = [&] (const LayerPlay& layer, bool wanted)
+        auto play = [&] (const LayerPlay& layer, bool wanted, float left)
         {
-            const float target = wanted ? layer.gain : 0.0f;
+            const float target = wanted && left > kSunk ? layer.gain * left : 0.0f;
             int at = 0;
             while (at < m && ! exactlyEqual (layer.rtGain, target))
             {
@@ -1557,13 +1651,40 @@ void Ring::render (const LoopPlay* def, int r, int64 elapsed, int n, float* l, f
             if (at < m && target > 0.0f)
                 addLayer (layer, half, reverse, base, passLength, within + at, m - at, l + done + at, right + done + at, work, target, target, lead);
         };
+        // The newest first: each says how much is left of the ones before it.
+        const auto heardTo = elapsed + done + m;
+        auto inSong = [&] (const Live& l)   // (its file is still being got ready: the song's copy counts)
+        {
+            return def != nullptr && std::any_of (def->layers.begin(), def->layers.end(), [&] (const LayerPlay& d) { return d.uid == l.play.uid; });
+        };
+        std::array<float, std::tuple_size_v<decltype (lives)>> leaves;
+        float left = 1.0f;
+        for (size_t i = 0; i < lives.size(); ++i)
+        {
+            leaves[i] = lives[i].take != nullptr && lives[i].row == r ? leavesAt (lives[i], heardTo) : 1.0f;
+            if (leaves[i] < 1.0f && ! inSong (lives[i]))
+                left *= leaves[i];
+        }
+        for (size_t i = 0; i < lives.size(); ++i)
+        {
+            auto& layer = lives[i];
+            if (layer.take == nullptr || layer.row != r || layer.play.length <= 0.0)
+                continue;
+            float over = 1.0f;
+            for (size_t o = 0; o < lives.size(); ++o)
+                if (leaves[o] < 1.0f && lives[o].play.uid > layer.play.uid)
+                    over *= leaves[o];
+            play (layer.play, (fading && layer.play.rtGain > 0.0f) || (! layer.dropped && ! layer.play.muted && ! isUndone (layer.play)), over);
+        }
         if (def != nullptr)
-            for (auto& layer : def->layers)
+            for (auto i = def->layers.size(); i-- > 0;)
+            {
+                const auto& layer = def->layers[i];
                 if (! layer.waiting)
-                    play (layer, ! layer.muted && ! isUndone (layer) && (layer.tape != nullptr || layer.file() != nullptr));
-        for (auto& layer : lives)
-            if (layer.take != nullptr && layer.row == r && layer.play.length > 0.0)
-                play (layer.play, (fading && layer.play.rtGain > 0.0f) || (! layer.dropped && ! layer.play.muted && ! isUndone (layer.play)));
+                    play (layer, ! layer.muted && ! isUndone (layer) && (layer.tape != nullptr || layer.file() != nullptr), left);
+                if (! isUndone (layer))
+                    left *= layer.leaves;
+            }
         done += m;
     }
 }

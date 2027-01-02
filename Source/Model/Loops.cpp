@@ -5,17 +5,45 @@
 
 namespace lathe
 {
+namespace loopfade
+{
+float amountIn (const std::vector<LoopFade>& fades, int64 round) noexcept
+{
+    for (auto& f : fades)
+        if ((round -= f.rounds) < 0)
+            return f.amount;
+    return fades.empty() ? 0.0f : fades.back().amount;
+}
+
+float leftAfter (const std::vector<LoopFade>& fades, double rounds) noexcept
+{
+    double log = 0.0;
+    for (size_t i = 0; i < fades.size() && rounds > 0.0; ++i)
+    {
+        const double n = i + 1 < fades.size() ? jmin (rounds, (double) fades[i].rounds) : rounds;
+        log += n * std::log (jmax (1.0e-6, 1.0 - (double) fades[i].amount));
+        rounds -= n;
+    }
+    return (float) std::exp (log);
+}
+
+bool any (const std::vector<LoopFade>& fades) noexcept
+{
+    return std::any_of (fades.begin(), fades.end(), [] (const LoopFade& f) { return f.amount > 0.0f; });
+}
+} // namespace loopfade
+
 bool LoopLayer::operator== (const LoopLayer& o) const noexcept
 {
     return uid == o.uid && file == o.file && offset == o.offset && start == o.start && length == o.length && fade == o.fade
         && exactlyEqual (gainDb, o.gainDb) && muted == o.muted && undone == o.undone && half == o.half && reverse == o.reverse
-        && exactlyEqual (bpm, o.bpm) && pass == o.pass;
+        && exactlyEqual (bpm, o.bpm) && pass == o.pass && fades == o.fades;
 }
 
 bool LoopInfo::operator== (const LoopInfo& o) const noexcept
 {
     return exactlyEqual (length, o.length) && samples == o.samples && bars == o.bars && beatsInBar == o.beatsInBar && half == o.half
-        && reverse == o.reverse && exactlyEqual (fade, o.fade) && exactlyEqual (wear, o.wear);
+        && reverse == o.reverse && exactlyEqual (wear, o.wear);
 }
 
 bool LoopSetup::operator== (const LoopSetup& o) const noexcept
@@ -75,7 +103,6 @@ void loopToVar (DynamicObject& o, const Clip& c, const std::function<String (con
     if (i.beatsInBar != 4)   lo->setProperty ("beats", i.beatsInBar);
     if (i.half)              lo->setProperty ("half", true);
     if (i.reverse)           lo->setProperty ("reverse", true);
-    if (i.fade > 0.0f)       lo->setProperty ("fade", i.fade);
     if (i.wear > 0.0f)       lo->setProperty ("wear", i.wear);
     o.setProperty ("loop", var (lo.get()));
 
@@ -97,6 +124,17 @@ void loopToVar (DynamicObject& o, const Clip& c, const std::function<String (con
         if (l.reverse)       v->setProperty ("reverse", true);
         if (l.bpm > 0.0)     v->setProperty ("bpm", l.bpm);
         if (l.pass != 0)     v->setProperty ("pass", l.pass);
+        if (loopfade::any (l.fades))
+        {
+            // "fades": [times round, how much, times round, how much...]
+            Array<var> fades;
+            for (auto& f : l.fades)
+            {
+                fades.add (f.rounds);
+                fades.add (std::round ((double) f.amount * 10000.0) / 10000.0);
+            }
+            v->setProperty ("fades", fades);
+        }
         list.add (var (v.get()));
     }
     o.setProperty ("layers", list);
@@ -120,7 +158,6 @@ void loopFromVar (const var& v, Clip& c, const File& baseDir)
     i.beatsInBar = jlimit (1, 32, (int) lo.getProperty ("beats", 4));
     i.half = (bool) lo.getProperty ("half", false);
     i.reverse = (bool) lo.getProperty ("reverse", false);
-    i.fade = jlimit (0.0f, 1.0f, (float) (double) lo.getProperty ("fade", 0.0));
     i.wear = jlimit (0.0f, 1.0f, (float) (double) lo.getProperty ("wear", 0.0));
 
     for (auto& lv : *list)
@@ -143,10 +180,30 @@ void loopFromVar (const var& v, Clip& c, const File& baseDir)
         if (const auto bpm = (double) lv.getProperty ("bpm", 0.0); bpm > 0.0)
             l.bpm = jlimit (Clip::kMinSourceBpm, Clip::kMaxSourceBpm, bpm);
         l.pass = jmax (0, (int) lv.getProperty ("pass", 0));
+        if (auto* fades = lv["fades"].getArray())
+            for (int f = 0; f + 1 < fades->size(); f += 2)
+                l.fades.push_back ({ jlimit (1, 1 << 30, (int) fades->getReference (f)), jlimit (0.0f, 1.0f, (float) (double) fades->getReference (f + 1)) });
         c.layers.push_back (std::move (l));
     }
     if (c.layers.empty())
         c.loop = {};
+}
+
+double roundsOf (const Clip& c, const LoopLayer& l, double sampleRate)
+{
+    double round = c.loop.isFree() ? (double) c.loop.samples : c.loop.length * 60.0 / (l.bpm > 0.0 ? l.bpm : 120.0) * sampleRate;
+    if (l.half)
+        round *= 2.0;
+    return round > 0.0 ? (double) l.length / round : 0.0;
+}
+
+float leftOfLayer (const Clip& c, size_t index, double sampleRate)
+{
+    float left = 1.0f;
+    for (size_t i = index + 1; i < c.layers.size(); ++i)
+        if (! c.layers[i].undone && ! c.layers[i].fades.empty())
+            left *= loopfade::leftAfter (c.layers[i].fades, roundsOf (c, c.layers[i], sampleRate));
+    return left;
 }
 
 //==============================================================================
@@ -323,8 +380,13 @@ void addLayer (std::vector<float>& bins, const Clip& c, const LoopLayer& l, doub
         auto at = ((i % n) + n) % n;
         if (l.reverse)
             at = n - 1 - at;
+        // (one left adding with Fade up: its earlier rounds have sunk under the later ones)
+        float left = 1.0f;
+        if (! l.fades.empty())
+            for (auto next = i + n; next < end; next += n)
+                left *= 1.0f - loopfade::amountIn (l.fades, (int64) ((double) (next - first) * bin / round));
         auto& v = bins[(size_t) at];
-        v = jmax (v, peak (l.offset + from, l.offset + to) * Decibels::decibelsToGain (l.gainDb));
+        v = jmax (v, left * peak (l.offset + from, l.offset + to) * Decibels::decibelsToGain (l.gainDb));
     }
 }
 } // namespace loopview

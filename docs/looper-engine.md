@@ -4,7 +4,7 @@ Notes for working on Lathe's looper. To play it, see [The Looper](looper.md); th
 
 ## A loop is a launch clip with layers
 
-An audio track with its **looper** on is a **ring**. It takes its sound from another track or an interface input, as any track does. A loop is a launch clip whose sound is a list of **layers**, each its own recording with a level and a mute. Saving, undo, autosave, missing files and Lathe Cloud treat it as a clip. A song with loops needs Lathe 0.32 to be pushed.
+An audio track with its **looper** on is a **ring**. It takes its sound from another track or an interface input, as any track does. A loop is a launch clip whose sound is a list of **layers**, each its own recording with a level and a mute. Saving, undo, autosave, missing files and Lathe Cloud treat it as a clip. A song with loops needs Lathe 0.32 to be pushed, and 0.33 with Loop Effects or layers added with Fade up.
 
 - Every loop has its own length. There is no master loop.
 - A loop that goes by the bars has a length in beats and is fitted to the song's tempo. A **Free** loop has a length in samples and never changes.
@@ -30,6 +30,16 @@ A press acts at once. What it started is dropped if it turns out to be a hold or
 - Pass number k of a loop starts at the nearest sample to k times its length, so loops stay on the grid for hours.
 - The last 5 milliseconds of a loop fade into the sound from just before its start (less for a very short loop). That sound has already arrived when the loop closes, so nothing has to be waited for.
 
+## The knobs
+
+Filter, Echo, Space and Fade belong to a built-in device, **Loop Effects** (`Devices/LoopEffects`), on the ring's track, so they have automation, presets and mapping as any device's do. A ring gets it the first time a knob is turned (`Engine::needLoopEffects`). Everyone who turns one (the view, controllers, the assistant) goes through `Engine::setLoopKnob`. Each of its parts costs nothing while it's off and has rung out.
+
+Fade isn't a sound the device makes: the ring reads it on the audio thread, once each time round, while a layer is being added.
+
+- Nothing is changed in a recording. A layer keeps how Fade was set each time round (`LoopLayer::fades`), and a layer plays as loud as the ones after it have left it (`loopfade::leftAfter`, `leftOfLayer`). Undoing a layer brings the older ones back.
+- A layer that goes round on top of itself sinks its own earlier rounds the same way: in memory as it's recorded, and in the file's folded copy afterwards, by the same sums (`FadeWalk`).
+- A silent layer is normally thrown away. One that made the others sink is kept.
+
 ## Recording
 
 The audio thread records into memory and hands the same sound to the disk thread. The loop plays from memory until its file is closed and the song has it, then moves over to the file. The audio thread never allocates, locks or touches a file: the message thread keeps recordings and memory ready for it.
@@ -46,7 +56,7 @@ Changing the tempo while loops play prepares them in the background and then cha
 
 `LatheTests --looper` runs the looper's tests by themselves, and `LatheTests --looper cost` measures eight loops of eight layers.
 
-`LatheTests --looper view` checks the Looper view's layout, the set-up, the rings' buttons, and pads and pedals on them.
+`LatheTests --looper view` checks the Looper view's layout, the set-up, the rings' buttons, and pads and pedals on them. `LatheTests --looper effects` checks Loop Effects, Fade and the controllers' Looper layout.
 
 ## The view
 

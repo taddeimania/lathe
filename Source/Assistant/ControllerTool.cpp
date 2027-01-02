@@ -39,6 +39,20 @@ var describeControls (const control::Map& m)
             set (o, "mode_group", c.modeGroup);
             set (o, "by_mode", by);
         }
+        if (! c.looper.empty())
+        {
+            Array<var> rows;
+            for (auto& a : c.looper)
+                rows.add (describeSpec (a, c.isGrid()));
+            set (o, "in_looper_layout", rows.size() == 1 ? rows.getFirst() : var (rows));
+            if (! c.looperByMode.empty())
+            {
+                var by = obj();
+                for (auto& [mode, a] : c.looperByMode)
+                    set (by, mode.toRawUTF8(), describeSpec (a, c.isGrid()));
+                set (o, "in_looper_layout_by_mode", by);
+            }
+        }
         if (c.lights.style == Lights::Style::values)
         {
             var lights = obj();
@@ -118,6 +132,9 @@ var Tools::controllerMap (const var& args, String& status)
             }
             else
                 set (c, "map", "none");
+            for (int i = 0; i < surfaces->numDevices(); ++i)
+                if (const auto& d = surfaces->getDevice (i); d.inputPort == port && surfaces->hasLooperLayout (d))
+                    set (c, "looper_layout", d.looperLayout);
             controllers.add (c);
         }
         set (o, "controllers", controllers);
@@ -158,6 +175,28 @@ var Tools::controllerMap (const var& args, String& status)
         if (! edit.songMappings.empty())
             set (o, "song_mappings", (int) edit.songMappings.size());
         return toolText (JSON::toString (o, true, 4));
+    }
+
+    if (action == "looper_layout")
+    {
+        const bool on = ! args.hasProperty ("on") || (bool) args["on"];
+        const auto which = args.getProperty ("map", args.getProperty ("port", {})).toString().trim();
+        StringArray names;
+        for (int i = 0; i < surfaces->numDevices(); ++i)
+        {
+            const auto& d = surfaces->getDevice (i);
+            if (d.enabled && surfaces->hasLooperLayout (d)
+                && (which.isEmpty() || d.map->id.equalsIgnoreCase (which) || d.map->name.equalsIgnoreCase (which) || d.inputPort == which))
+            {
+                surfaces->setLooperLayout (i, on);
+                names.add (d.map->name);
+            }
+        }
+        if (names.isEmpty())
+            return toolText (which.isEmpty() ? String ("No controller that's plugged in has a Looper layout.") : q (which) + " isn't a plugged in controller with a Looper layout.", true);
+        status = "AI assistant: turned the Looper layout " + String (on ? "on" : "off");
+        return toolText ("The Looper layout is " + String (on ? "on" : "off") + " on " + names.joinIntoString (", ") + "."
+                         + (on && edit.rings().empty() ? " It shows once the Looper has rings." : "") + " It changes again when the Looper comes on screen or goes.");
     }
 
     if (action == "assign")
@@ -313,7 +352,7 @@ var Tools::controllerMap (const var& args, String& status)
                          + " from " + q (map->name) + ". It's an ordinary MIDI control again.");
     }
 
-    return toolText ("action is list, get, set_control, clear_control, new_map, delete_map, assign or song_mappings.", true);
+    return toolText ("action is list, get, set_control, clear_control, looper_layout, new_map, delete_map, assign or song_mappings.", true);
 }
 
 var Tools::songMappingsSummary() const

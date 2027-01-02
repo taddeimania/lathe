@@ -115,6 +115,23 @@ Lathe's Launchpad map is made to feel like Ableton Live's own Launchpad Pro MK3 
 | Note mode | Arms the selected track by itself | Note mode plays the armed track, or the selected one when none is armed |
 | Drum mode delete, Print to Clip | Sequencer and drum extras | Not in Lathe |
 
+## The Looper layout
+
+While [the Looper](looper.md) is on screen and has rings, each column of pads is a ring, lit in its colour. Go to another view and the pads are the clips again. (The mixer doesn't change them.)
+
+| Row | On the APC mini mk2 and Launchpad | On the APC Key 25 mk2 |
+|---|---|---|
+| The ring: tap, hold or double-tap | 1 to 3 | 1 |
+| Undo a layer | 4 | 2 |
+| Bring it back | 5 | |
+| Half speed | 6 | 3 |
+| Reverse | 7 | 4 |
+| Stop | 8 | 5 |
+
+The faders, or the APC Key 25's knobs, are the rings' volumes. Their other modes are the rings' knobs: **Pan** is Filter, **Send** is Echo and **Device** is Space. For Fade, [learn a knob](looper.md#pedals-and-pads). The scene buttons still launch rows.
+
+To switch the layout by hand, whatever's on screen: **Shift + Stop All Clips** on the APC Key 25 mk2, **Shift + Volume** on the Launchpad. The APC mini mk2 has no button free for it, but you can give one `looper_layout` in a map of your own.
+
 ## Faders pick up
 
 When a fader's track changes (you move the box, pick another fader mode, open another song, or move that track's fader with the mouse), the fader does nothing until you move it past the track's current level. Then it takes over. So levels never jump when you touch a fader. The APC Key 25 mk2's knobs turn without end and always move the level from where it is, so they never need to pick up. Nor do the Launchpad Pro MK3's faders: they show where the level is, and touching one sets it there.
@@ -127,7 +144,7 @@ A fader or knob on a surface counts the same as dragging the control in Lathe. A
 
 The [AI assistant](ai-assistant.md) sees which surfaces are plugged in, whether each is on, and where its session box is (`describe_session`, and `launch_view` with action `surfaces`). It can switch a surface on or off and move its box, the same as you can.
 
-With `controller_map` it can also list the maps and which controller uses each, read a map's controls, set, change or clear a control, start, delete or pick a map, and read, set and clear the song's own mappings. Learning (moving a control) stays yours to do, since it needs your hands.
+With `controller_map` it can also list the maps and which controller uses each, read a map's controls, set, change or clear a control, start, delete or pick a map, turn the Looper layout on or off, and read, set and clear the song's own mappings. Learning (moving a control) stays yours to do, since it needs your hands.
 
 ## Controller maps
 
@@ -141,7 +158,7 @@ A map has:
 - `modes`: named groups of choices and where each starts, such as `"buttons": "clip_stop"`.
 - `hello` and `goodbye`: bytes to send when the surface starts and stops, in hex.
 - `mode_messages`: bytes to send when a mode changes, by group and value, such as `"layout": { "volume": ["F0 ... F7"] }` (the Launchpad uses them to show its faders).
-- `controls`: each one's MIDI message (`midi` note or cc, `channel`, `number`), its `kind` (button, fader, knob, or endless for a knob that turns without end), its `action`, an optional `shift` action, optional actions `by_mode`, and optional `lights`. A grid of pads is one control with `columns`, `rows`, `column_step` and `row_step`.
+- `controls`: each one's MIDI message (`midi` note or cc, `channel`, `number`), its `kind` (button, fader, knob, or endless for a knob that turns without end), its `action`, an optional `shift` action, optional actions `by_mode`, an optional `looper` action for [the Looper layout](#the-looper-layout) (in a grid it can be a list, one for each row; `looper_by_mode` gives a mode its own), and optional `lights`. A grid of pads is one control with `columns`, `rows`, `column_step` and `row_step`.
 
 An action is a name, or an object with `do` and its target. Targets go by position, so one map works in every song: `"track": 3` is the third track in the session box, and `"selected"` and `"master"` also work. A pad in a grid acts on its own column and row; a grid's `track` and `row`, if given, say where it starts (`"track": 5` makes an 8-pad row play tracks 5 to 12 of the box).
 
@@ -150,6 +167,8 @@ An action is a name, or an object with `do` and its target. Targets go by positi
 | `play`, `stop`, `record`, `loop`, `metronome`, `tap_tempo`, `undo`, `redo` | The transport |
 | `launch_slot`, `launch_scene`, `stop_track`, `stop_all`, `back_to_arrangement` | The Launch view |
 | `loop_ring`, `loop_undo`, `loop_redo`, `loop_stop`, `loop_half_speed`, `loop_reverse` | [The Looper](looper.md): a ring (tap, hold and double-tap), and its buttons. `ring` is 1 to 8 |
+| `loop_volume`, `loop_filter`, `loop_echo`, `loop_space`, `loop_fade` | A ring's volume and its four knobs (faders and knobs) |
+| `looper_layout` | The Looper layout on or off |
 | `delete_clip`, `duplicate_clip`, `double_clip`, `quantize_clip` | A slot's clip: delete it, copy it into the next free slot below, double it (MIDI), quantize it to 1/16s (MIDI) |
 | `select_send` | Picks the return Send mode works on (`send`; in a grid, each pad the next return) |
 | `move_box` | Moves the session box (`columns`, `rows`) |
@@ -257,7 +276,7 @@ Sometimes a control should move one exact thing in one song: the cutoff of the s
 
 Song mappings are saved in the song. While the song is open, a song mapping wins over the map for that control. They travel with the song through Lathe Cloud, and each one added or removed is an undo step. The map's list shows the open song's mappings for that controller, with **Remove** beside each.
 
-A song mapping can set a track's (or the master's) volume, pan, a send, mute, solo or arm, or any plug-in parameter Lathe can automate. It can also be one of the Looper's rings or its buttons. Faders and knobs pick up as above; a button flips mute, solo, arm or an on/off parameter. Songs with song mappings open in older versions of Lathe, which keep the mappings without using them.
+A song mapping can set a track's (or the master's) volume, pan, a send, mute, solo or arm, or any plug-in parameter Lathe can automate. It can also be one of the Looper's rings, its buttons or its knobs. Faders and knobs pick up as above; a button flips mute, solo, arm or an on/off parameter. Songs with song mappings open in older versions of Lathe, which keep the mappings without using them.
 
 ## If a surface isn't found
 

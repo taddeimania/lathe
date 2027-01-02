@@ -1,4 +1,5 @@
 #include "ControlMap.h"
+#include "../Devices/LoopEffects.h"
 
 namespace lathe::control
 {
@@ -43,6 +44,12 @@ namespace
         { Action::loopStop,          "loop_stop",           "Stops a loop", false },
         { Action::loopHalf,          "loop_half_speed",     "Plays a loop at half speed, or not", false },
         { Action::loopReverse,       "loop_reverse",        "Plays a loop backwards, or not", false },
+        { Action::loopVolume,        "loop_volume",         "A ring's volume", true },
+        { Action::loopFilter,        "loop_filter",         "A ring's Filter: darker to the left, thinner to the right", true },
+        { Action::loopEcho,          "loop_echo",           "A ring's Echo", true },
+        { Action::loopSpace,         "loop_space",          "A ring's Space", true },
+        { Action::loopFade,          "loop_fade",           "A ring's Fade: how much older layers lose each time round while you add one", true },
+        { Action::looperLayout,      "looper_layout",       "Turns the controller's Looper layout on or off: its pads are the rings", false },
     };
 
     const ActionInfo* infoFor (Action a)
@@ -247,6 +254,10 @@ namespace
         fn (c.shift);
         for (auto& [mode, a] : c.byMode)
             fn (a);
+        for (auto& a : c.looper)
+            fn (a);
+        for (auto& [mode, a] : c.looperByMode)
+            fn (a);
     }
 
 }
@@ -264,7 +275,19 @@ bool usesRow (Action a) noexcept
         || a == Action::doubleClip || a == Action::quantizeClip;
 }
 
-bool usesRing (Action a) noexcept   { return a >= Action::loopRing && a <= Action::loopReverse; }
+bool usesRing (Action a) noexcept   { return a >= Action::loopRing && a <= Action::loopFade; }
+
+const char* loopKnobParam (Action a) noexcept
+{
+    switch (a)
+    {
+        case Action::loopFilter: return devices::loopfx::kFilter;
+        case Action::loopEcho:   return devices::loopfx::kEcho;
+        case Action::loopSpace:  return devices::loopfx::kSpace;
+        case Action::loopFade:   return devices::loopfx::kFade;
+        default: return nullptr;
+    }
+}
 
 int Map::boxColumns() const
 {
@@ -565,6 +588,30 @@ namespace
                     c.byMode[p.name.toString()] = a;
                 }
         }
+        if (auto* rows = cv["looper"].getArray())
+        {
+            if (rows->isEmpty() || rows->size() > c.rows)
+            {
+                why = where + ": \"looper\" has an action for each of its " + String (c.rows) + (c.rows == 1 ? " row." : " rows.");
+                return false;
+            }
+            for (auto& row : *rows)
+                if (! readAction (row, c.looper.emplace_back(), "in the Looper layout"))
+                    return false;
+        }
+        else if (cv.hasProperty ("looper") && ! readAction (cv["looper"], c.looper.emplace_back(), "in the Looper layout"))
+            return false;
+        if (auto* by = cv["looper_by_mode"].getDynamicObject())
+        {
+            if (c.modeGroup.isEmpty())
+            {
+                why = where + ": \"looper_by_mode\" needs a \"mode_group\".";
+                return false;
+            }
+            for (auto& p : by->getProperties())
+                if (! readAction (p.value, c.looperByMode[p.name.toString()], "in the Looper layout, mode " + p.name.toString()))
+                    return false;
+        }
         if (! lightsFromVar (cv["lights"], c.lights, why, where))
             return false;
         if (c.lights.style == Lights::Style::level && c.kind == Control::Kind::button)
@@ -610,6 +657,22 @@ var toVar (const Control& c)
         for (auto& [mode, a] : c.byMode)
             by->setProperty (mode, toVar (a));
         co->setProperty ("by_mode", var (by));
+    }
+    if (c.looper.size() == 1)
+        co->setProperty ("looper", toVar (c.looper.front()));
+    else if (! c.looper.empty())
+    {
+        Array<var> rows;
+        for (auto& a : c.looper)
+            rows.add (toVar (a));
+        co->setProperty ("looper", rows);
+    }
+    if (! c.looperByMode.empty())
+    {
+        auto* by = new DynamicObject();
+        for (auto& [mode, a] : c.looperByMode)
+            by->setProperty (mode, toVar (a));
+        co->setProperty ("looper_by_mode", var (by));
     }
     if (c.lights.style != Lights::Style::none)
         co->setProperty ("lights", lightsToVar (c.lights));
@@ -716,6 +779,7 @@ String describeSpec (const ActionSpec& a, bool grid)
         case Action::selectSend:        return grid ? "pick the return (each one its own" + (a.send > 1 ? ", from " + String (a.send) : String()) + ")"
                                                     : "pick return " + String (jmax (1, a.send)) + " for Send mode";
         case Action::loopRing: case Action::loopUndo: case Action::loopRedo: case Action::loopStop: case Action::loopHalf: case Action::loopReverse:
+        case Action::loopVolume: case Action::loopFilter: case Action::loopEcho: case Action::loopSpace: case Action::loopFade:
         {
             const auto which = grid ? "the looper's rings (each one its own" + (a.ring > 1 ? ", from " + String (a.ring) : String()) + ")" : "ring " + String (a.ring) + " in the looper";
             switch (a.action)
@@ -725,11 +789,17 @@ String describeSpec (const ActionSpec& a, bool grid)
                 case Action::loopStop:    return "stop " + which;
                 case Action::loopHalf:    return "half speed on " + which;
                 case Action::loopReverse: return "reverse " + which;
+                case Action::loopVolume:  return "volume of " + which;
+                case Action::loopFilter:  return "Filter on " + which;
+                case Action::loopEcho:    return "Echo on " + which;
+                case Action::loopSpace:   return "Space on " + which;
+                case Action::loopFade:    return "Fade on " + which;
                 default:                  return which + ": tap, hold or double-tap";
             }
         }
         case Action::play: case Action::stop: case Action::record: case Action::loop: case Action::metronome:
         case Action::tapTempo: case Action::undo: case Action::redo: case Action::stopAll: case Action::backToArrangement: case Action::shift:
+        case Action::looperLayout:
             break;
     }
     return describeAction (a.action).toLowerCase();

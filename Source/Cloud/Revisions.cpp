@@ -541,6 +541,41 @@ String requiredAppVersion (const var& project)
             }
         return n;
     };
+    // Loop Effects, and layers added with Fade up (0.33.0): older Lathes don't have the device, and would play
+    // every layer at full level and save them so.
+    {
+        auto faded = [] (const var& clip)
+        {
+            if (auto* layers = clip["layers"].getArray())
+                for (auto& l : *layers)
+                    if (l["fades"].size() > 0)
+                        return true;
+            return false;
+        };
+        auto uses = [&] (const var& ch)
+        {
+            if (auto* plugins = ch["plugins"].getArray())
+                for (auto& p : *plugins)
+                    if (p["description"].toString().contains ("\"lathe:loopeffects\""))
+                        return true;
+            if (auto* clips = ch["clips"].getArray())
+                for (auto& c : *clips)
+                    if (faded (c))
+                        return true;
+            if (auto* slots = ch["slots"].getArray())
+                for (auto& sl : *slots)
+                    if (faded (sl["clip"]))
+                        return true;
+            return false;
+        };
+        for (auto* list : { "tracks", "buses" })
+            if (auto* channels = project[list].getArray())
+                for (auto& ch : *channels)
+                    if (uses (ch))
+                        return Edit::kLoopEffectsAppVersion;
+        if (uses (project["master"]))
+            return Edit::kLoopEffectsAppVersion;
+    }
     // Loops (0.32.0): older Lathes would play the first layer, and save the song without the rest.
     if (project.hasProperty ("loops"))
         return Edit::kLooperAppVersion;

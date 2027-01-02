@@ -1,5 +1,6 @@
 #include "AssistantTools.h"
 #include "AssistantShared.h"
+#include "../Devices/LoopEffects.h"
 
 // The `looper` tool: the looper for the AI assistant (docs/looper-engine.md, docs/ai-assistant.md). It sets
 // rings up and works on what's been recorded; only the person starts a recording or a layer.
@@ -18,6 +19,11 @@ void set (var& o, const char* key, const var& value)
 double rounded (double x, double step)   { return std::round (x / step) * step; }
 
 String q (const String& s)   { return "\"" + s + "\""; }
+
+/** The knobs under a ring, in the numbers people see: percent, and for Filter -100 (darkest) to 100 (thinnest). */
+struct KnobInfo { const char* id; double lo, hi; };
+const KnobInfo kKnobs[] = { { devices::loopfx::kFilter, -100.0, 100.0 }, { devices::loopfx::kEcho, 0.0, 100.0 },
+                            { devices::loopfx::kSpace, 0.0, 100.0 }, { devices::loopfx::kFade, 0.0, devices::loopfx::kMostFade * 100.0 } };
 
 bool isRing (const Track& t)
 {
@@ -54,6 +60,12 @@ var Tools::ringOf (const Track& t) const
         set (so, "sensitivity_db", s.sensitivityDb);
         set (o, "next_recording", so);
     }
+    {
+        var knobs = obj();
+        for (auto& k : kKnobs)
+            set (knobs, k.id, rounded (k.lo + (k.hi - k.lo) * (double) Engine::loopKnob (t, k.id), 1.0));
+        set (o, "knobs", knobs);
+    }
     Array<var> list;
     for (int row = 0; row < (int) edit.scenes.size(); ++row)
     {
@@ -82,6 +94,8 @@ var Tools::ringOf (const Track& t) const
                 set (layer, "muted", true);
             if (l.undone)
                 set (layer, "undone", true);
+            if (const float left = leftOfLayer (*c, i, edit.sampleRate > 0.0 ? edit.sampleRate : 48000.0); left < 0.99f)
+                set (layer, "sunk_under_newer_db", rounded (Decibels::gainToDecibels (left), 0.1));
             layers.add (layer);
         }
         set (lo, "layers", layers);
@@ -218,12 +232,40 @@ var Tools::looper (const var& args, String& status)
         if (has ("once"))            s.once = (bool) args["once"];
         if (has ("start_on_sound"))  s.onSound = (bool) args["start_on_sound"];
         const bool on = has ("on") ? (bool) args["on"] : t->looper;
-        if (on == t->looper && s == t->loopSetup)
-            return toolText ("Nothing to change: give on, bars, beats_in_bar, free, once, start_on_sound or sensitivity_db.", true);
+        StringArray turned;
+        for (auto& k : kKnobs)
+            if (has (k.id))
+            {
+                const double v = (double) args[k.id];
+                if (! (v >= k.lo && v <= k.hi))
+                    return toolText (String (k.id) + " is " + String (roundToInt (k.lo)) + " to " + String (roundToInt (k.hi)) + ".", true);
+                turned.add (String (k.id) + " " + String (roundToInt (v)));
+            }
+        if (on == t->looper && s == t->loopSetup && turned.isEmpty())
+            return toolText ("Nothing to change: give on, bars, beats_in_bar, free, once, start_on_sound, sensitivity_db, filter, echo, space or fade.", true);
         edit.commitUndoStep();
         edit.setLooper (*t, on);
+        const bool settings = ! (s == t->loopSetup) || has ("on");
         t->loopSetup = s;
-        return done (! on ? "Turned the looper off on " + q (t->name) : "Set the looper on " + q (t->name) + " to " + s.describe());
+        const bool hadEffects = Engine::loopEffectsOf (*t) != nullptr;
+        StringArray before;
+        for (auto& k : kKnobs)
+            if (has (k.id))
+                before.add (String (k.id) + " " + String (roundToInt (k.lo + Engine::loopKnob (*t, k.id) * (k.hi - k.lo))));
+        for (auto& k : kKnobs)
+            if (has (k.id))
+                engine.setLoopKnob (t, k.id, (float) (((double) args[k.id] - k.lo) / (k.hi - k.lo)), false);
+        // A device's knobs aren't undo steps in Lathe. Only adding the device is.
+        if (! turned.isEmpty() && ! settings)
+        {
+            const auto what = "Set " + turned.joinIntoString (", ") + " on " + q (t->name);
+            if (! hadEffects)
+                return done (what + ", which adds Loop Effects to it");
+            edit.markDirty();
+            status = "AI assistant: " + what;
+            return toolText (what + ". Undo doesn't cover a device's knobs. Before: " + before.joinIntoString (", ") + ".");
+        }
+        return done (! on ? "Turned the looper off on " + q (t->name) : "Set the looper on " + q (t->name) + " to " + s.describe() + (turned.isEmpty() ? String() : ", " + turned.joinIntoString (", ")));
     }
 
     // Which loop.

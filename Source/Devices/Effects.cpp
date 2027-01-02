@@ -10,6 +10,7 @@
 #include "Tuner.h"
 #include "Sampler.h"
 #include "KeysSampler.h"
+#include "LoopEffects.h"
 
 #include <juce_dsp/juce_dsp.h>
 
@@ -773,6 +774,7 @@ const std::vector<Info>& all()
         { "keyssampler", "Keys Sampler", Kind::instrument, "One sample across the keyboard: a loop to hold notes, envelopes, a filter and glide.", [] { return makeKeysSampler(); } },
         { "reverb", "Reverb", Kind::effect, "Rooms, a chamber, a hall, a plate and a spring.", [] { return std::unique_ptr<Device> (new Reverb()); } },
         { "delay", "Delay", Kind::effect, "Clean, tape, analog and lo-fi echoes, in time with the song.", [] { return std::unique_ptr<Device> (new Delay()); } },
+        { loopfx::kId, loopfx::kName, Kind::effect, "The Looper's four knobs: a filter, echo, space, and how older layers fade.", [] { return makeLoopEffects(); } },
         { "grains", "Grains", Kind::effect, "Chops what goes through it into grains, then smears, scatters, pitches and freezes them.", [] { return makeGrains(); } },
         { "compressor", "Compressor", Kind::effect, "Evens out levels: glue a bus, tame a vocal, squash drums.", [] { return std::unique_ptr<Device> (new Compressor()); } },
         { "saturator", "Saturator", Kind::effect, "Warmth and grit: tape, tube or clipped.", [] { return std::unique_ptr<Device> (new Saturator()); } },

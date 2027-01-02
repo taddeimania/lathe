@@ -71,6 +71,16 @@ namespace
    "column_step": 1,
    "row_step": -8,
    "action": "launch_slot",
+   "looper": [
+    "loop_ring",
+    "loop_ring",
+    "loop_ring",
+    "loop_undo",
+    "loop_redo",
+    "loop_half_speed",
+    "loop_reverse",
+    "loop_stop"
+   ],
    "lights": {
     "style": "apc_mk2_rgb"
    }
@@ -615,6 +625,24 @@ namespace
      "do": "device_knob",
      "knob": 1
     }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 1
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 1
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 1
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 1
+    }
    }
   },
   {
@@ -644,6 +672,24 @@ namespace
     "device": {
      "do": "device_knob",
      "knob": 2
+    }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 2
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 2
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 2
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 2
     }
    }
   },
@@ -675,6 +721,24 @@ namespace
      "do": "device_knob",
      "knob": 3
     }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 3
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 3
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 3
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 3
+    }
    }
   },
   {
@@ -704,6 +768,24 @@ namespace
     "device": {
      "do": "device_knob",
      "knob": 4
+    }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 4
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 4
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 4
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 4
     }
    }
   },
@@ -735,6 +817,24 @@ namespace
      "do": "device_knob",
      "knob": 5
     }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 5
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 5
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 5
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 5
+    }
    }
   },
   {
@@ -764,6 +864,24 @@ namespace
     "device": {
      "do": "device_knob",
      "knob": 6
+    }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 6
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 6
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 6
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 6
     }
    }
   },
@@ -795,6 +913,24 @@ namespace
      "do": "device_knob",
      "knob": 7
     }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 7
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 7
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 7
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 7
+    }
    }
   },
   {
@@ -824,6 +960,24 @@ namespace
     "device": {
      "do": "device_knob",
      "knob": 8
+    }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 8
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 8
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 8
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 8
     }
    }
   },
@@ -914,6 +1068,16 @@ namespace
    "column_step": 1,
    "row_step": -10,
    "action": "launch_slot",
+   "looper": [
+    "loop_ring",
+    "loop_ring",
+    "loop_ring",
+    "loop_undo",
+    "loop_redo",
+    "loop_half_speed",
+    "loop_reverse",
+    "loop_stop"
+   ],
    "lights": {
     "style": "launchpad_rgb"
    },
@@ -1017,7 +1181,7 @@ namespace
    }
   },
   {
-   "label": "Volume: the pads become 8 volume faders; again for the clips",
+   "label": "Volume (Looper layout with Shift): the pads become 8 volume faders; again for the clips",
    "midi": "cc",
    "channel": 1,
    "number": 4,
@@ -1027,6 +1191,7 @@ namespace
     "group": "layout",
     "value": "volume"
    },
+   "shift": "looper_layout",
    "lights": {
     "style": "launchpad_rgb"
    }
@@ -1259,6 +1424,10 @@ namespace
     "do": "volume",
     "track": 1
    },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 1
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1274,6 +1443,10 @@ namespace
    "action": {
     "do": "volume",
     "track": 2
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 2
    },
    "lights": {
     "style": "level",
@@ -1291,6 +1464,10 @@ namespace
     "do": "volume",
     "track": 3
    },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 3
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1306,6 +1483,10 @@ namespace
    "action": {
     "do": "volume",
     "track": 4
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 4
    },
    "lights": {
     "style": "level",
@@ -1323,6 +1504,10 @@ namespace
     "do": "volume",
     "track": 5
    },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 5
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1338,6 +1523,10 @@ namespace
    "action": {
     "do": "volume",
     "track": 6
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 6
    },
    "lights": {
     "style": "level",
@@ -1355,6 +1544,10 @@ namespace
     "do": "volume",
     "track": 7
    },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 7
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1370,6 +1563,10 @@ namespace
    "action": {
     "do": "volume",
     "track": 8
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 8
    },
    "lights": {
     "style": "level",
@@ -1387,6 +1584,10 @@ namespace
     "do": "pan",
     "track": 1
    },
+   "looper": {
+    "do": "loop_filter",
+    "ring": 1
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1402,6 +1603,10 @@ namespace
    "action": {
     "do": "pan",
     "track": 2
+   },
+   "looper": {
+    "do": "loop_filter",
+    "ring": 2
    },
    "lights": {
     "style": "level",
@@ -1419,6 +1624,10 @@ namespace
     "do": "pan",
     "track": 3
    },
+   "looper": {
+    "do": "loop_filter",
+    "ring": 3
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1434,6 +1643,10 @@ namespace
    "action": {
     "do": "pan",
     "track": 4
+   },
+   "looper": {
+    "do": "loop_filter",
+    "ring": 4
    },
    "lights": {
     "style": "level",
@@ -1451,6 +1664,10 @@ namespace
     "do": "pan",
     "track": 5
    },
+   "looper": {
+    "do": "loop_filter",
+    "ring": 5
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1466,6 +1683,10 @@ namespace
    "action": {
     "do": "pan",
     "track": 6
+   },
+   "looper": {
+    "do": "loop_filter",
+    "ring": 6
    },
    "lights": {
     "style": "level",
@@ -1483,6 +1704,10 @@ namespace
     "do": "pan",
     "track": 7
    },
+   "looper": {
+    "do": "loop_filter",
+    "ring": 7
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1498,6 +1723,10 @@ namespace
    "action": {
     "do": "pan",
     "track": 8
+   },
+   "looper": {
+    "do": "loop_filter",
+    "ring": 8
    },
    "lights": {
     "style": "level",
@@ -1515,6 +1744,10 @@ namespace
     "do": "send",
     "track": 1
    },
+   "looper": {
+    "do": "loop_echo",
+    "ring": 1
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1530,6 +1763,10 @@ namespace
    "action": {
     "do": "send",
     "track": 2
+   },
+   "looper": {
+    "do": "loop_echo",
+    "ring": 2
    },
    "lights": {
     "style": "level",
@@ -1547,6 +1784,10 @@ namespace
     "do": "send",
     "track": 3
    },
+   "looper": {
+    "do": "loop_echo",
+    "ring": 3
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1562,6 +1803,10 @@ namespace
    "action": {
     "do": "send",
     "track": 4
+   },
+   "looper": {
+    "do": "loop_echo",
+    "ring": 4
    },
    "lights": {
     "style": "level",
@@ -1579,6 +1824,10 @@ namespace
     "do": "send",
     "track": 5
    },
+   "looper": {
+    "do": "loop_echo",
+    "ring": 5
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1594,6 +1843,10 @@ namespace
    "action": {
     "do": "send",
     "track": 6
+   },
+   "looper": {
+    "do": "loop_echo",
+    "ring": 6
    },
    "lights": {
     "style": "level",
@@ -1611,6 +1864,10 @@ namespace
     "do": "send",
     "track": 7
    },
+   "looper": {
+    "do": "loop_echo",
+    "ring": 7
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1626,6 +1883,10 @@ namespace
    "action": {
     "do": "send",
     "track": 8
+   },
+   "looper": {
+    "do": "loop_echo",
+    "ring": 8
    },
    "lights": {
     "style": "level",
@@ -1643,6 +1904,10 @@ namespace
     "do": "device_knob",
     "knob": 1
    },
+   "looper": {
+    "do": "loop_space",
+    "ring": 1
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1658,6 +1923,10 @@ namespace
    "action": {
     "do": "device_knob",
     "knob": 2
+   },
+   "looper": {
+    "do": "loop_space",
+    "ring": 2
    },
    "lights": {
     "style": "level",
@@ -1675,6 +1944,10 @@ namespace
     "do": "device_knob",
     "knob": 3
    },
+   "looper": {
+    "do": "loop_space",
+    "ring": 3
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1690,6 +1963,10 @@ namespace
    "action": {
     "do": "device_knob",
     "knob": 4
+   },
+   "looper": {
+    "do": "loop_space",
+    "ring": 4
    },
    "lights": {
     "style": "level",
@@ -1707,6 +1984,10 @@ namespace
     "do": "device_knob",
     "knob": 5
    },
+   "looper": {
+    "do": "loop_space",
+    "ring": 5
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1722,6 +2003,10 @@ namespace
    "action": {
     "do": "device_knob",
     "knob": 6
+   },
+   "looper": {
+    "do": "loop_space",
+    "ring": 6
    },
    "lights": {
     "style": "level",
@@ -1739,6 +2024,10 @@ namespace
     "do": "device_knob",
     "knob": 7
    },
+   "looper": {
+    "do": "loop_space",
+    "ring": 7
+   },
    "lights": {
     "style": "level",
     "channel": 5,
@@ -1754,6 +2043,10 @@ namespace
    "action": {
     "do": "device_knob",
     "knob": 8
+   },
+   "looper": {
+    "do": "loop_space",
+    "ring": 8
    },
    "lights": {
     "style": "level",
@@ -1805,6 +2098,13 @@ namespace
    "column_step": 1,
    "row_step": -8,
    "action": "launch_slot",
+   "looper": [
+    "loop_ring",
+    "loop_undo",
+    "loop_half_speed",
+    "loop_reverse",
+    "loop_stop"
+   ],
    "lights": {
     "style": "apc_mk2_rgb"
    }
@@ -2263,12 +2563,13 @@ namespace
    }
   },
   {
-   "label": "Stop All Clips",
+   "label": "Stop All Clips (Looper layout with Shift)",
    "midi": "note",
    "channel": 1,
    "number": 81,
    "kind": "button",
    "action": "stop_all",
+   "shift": "looper_layout",
    "lights": {
     "off": 0,
     "on": 1,
@@ -2337,6 +2638,24 @@ namespace
      "do": "device_knob",
      "knob": 1
     }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 1
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 1
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 1
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 1
+    }
    }
   },
   {
@@ -2366,6 +2685,24 @@ namespace
     "device": {
      "do": "device_knob",
      "knob": 2
+    }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 2
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 2
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 2
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 2
     }
    }
   },
@@ -2397,6 +2734,24 @@ namespace
      "do": "device_knob",
      "knob": 3
     }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 3
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 3
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 3
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 3
+    }
    }
   },
   {
@@ -2426,6 +2781,24 @@ namespace
     "device": {
      "do": "device_knob",
      "knob": 4
+    }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 4
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 4
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 4
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 4
     }
    }
   },
@@ -2457,6 +2830,24 @@ namespace
      "do": "device_knob",
      "knob": 5
     }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 5
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 5
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 5
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 5
+    }
    }
   },
   {
@@ -2486,6 +2877,24 @@ namespace
     "device": {
      "do": "device_knob",
      "knob": 6
+    }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 6
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 6
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 6
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 6
     }
    }
   },
@@ -2517,6 +2926,24 @@ namespace
      "do": "device_knob",
      "knob": 7
     }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 7
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 7
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 7
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 7
+    }
    }
   },
   {
@@ -2546,6 +2973,24 @@ namespace
     "device": {
      "do": "device_knob",
      "knob": 8
+    }
+   },
+   "looper": {
+    "do": "loop_volume",
+    "ring": 8
+   },
+   "looper_by_mode": {
+    "pan": {
+     "do": "loop_filter",
+     "ring": 8
+    },
+    "send": {
+     "do": "loop_echo",
+     "ring": 8
+    },
+    "device": {
+     "do": "loop_space",
+     "ring": 8
     }
    }
   }

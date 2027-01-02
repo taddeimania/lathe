@@ -90,9 +90,25 @@ struct Tape
     ~Tape()   { clear(); }
     void clear();                 // not on the audio thread
     bool ensure (int64 from, int64 to, ChunkStore&) noexcept;   // false: out of memory for now
-    /** Both add. */
-    void write (int64 at, const float* l, const float* r, int n) noexcept;
+    /** Both add. `keep`: how much of what's there stays under each sample (null: all of it). */
+    void write (int64 at, const float* l, const float* r, int n, const float* keep = nullptr) noexcept;
     void read (int64 at, float* l, float* r, int n, float gain = 1.0f) const noexcept;
+};
+
+/** What a layer going round on top of itself keeps of its earlier rounds, sample by sample: in memory while it's
+    recorded, and the same again when it's made from its file. */
+class FadeWalk
+{
+public:
+    FadeWalk (const std::vector<LoopFade>& f, const Window& w, double loopLength) noexcept : fades (f), window (w), length (jmax (1.0, loopLength)) {}
+    /** At a place on the window's own line (window.start: where the layer begins). */
+    float keepAt (int64 at) noexcept;
+private:
+    const std::vector<LoopFade>& fades;
+    const Window window;
+    const double length;
+    int64 from = 0, to = -1;     // the round worked out last
+    float now = 0.0f, before = 0.0f;
 };
 
 /** One recording: what's in memory, and the WAV being written beside it by the disk thread, which
@@ -121,7 +137,12 @@ public:
         int64 offset = 0, start = 0;   // as the layer's (LoopLayer)
         double perBeat = 24000.0, bpm = 120.0;
         double length = 0.0;           // a layer: its loop's, in samples as it was going round
+        float fade = 0.0f;             // a layer: what Fade was when it began
     } origin;
+    /** What Fade was each time round, for a layer (room is kept for many changes: the audio thread never allocates).
+        The message thread may read it once the recording has been sent. */
+    std::vector<LoopFade> fades;
+    void addFade (float amount) noexcept;
     void push (const float* l, const float* r, int n) noexcept;
     void end() noexcept          { ended.store (true, std::memory_order_release); }
     std::atomic<bool> overflow { false };
@@ -169,8 +190,9 @@ struct Fold
 /** More passes than this are folded. */
 constexpr int kFoldPasses = 6;
 Window foldWindow (double loopLength, int fade) noexcept;
-File foldFileFor (const File& source, const Window&, double loopLength);
-Result renderFold (const File& source, const Window&, double loopLength, const File& dest, const std::function<bool()>& stop = {});
+File foldFileFor (const File& source, const Window&, double loopLength, const std::vector<LoopFade>& = {});
+Result renderFold (const File& source, const Window&, double loopLength, const File& dest, const std::function<bool()>& stop = {},
+                   const std::vector<LoopFade>& = {});
 
 /** One layer, ready to play. */
 struct LayerPlay
@@ -180,6 +202,7 @@ struct LayerPlay
     double length = 1.0;         // the loop's length where this was recorded: at half speed it's twice as long
     bool half = false, reverse = false;
     float gain = 1.0f;
+    float leaves = 1.0f;         // how much is left of the layers before it, now that this one's been added (Fade)
     bool muted = false, undone = false;
     std::shared_ptr<AudioFileSource> source;
     std::shared_ptr<StretchedAudio> stretched;
@@ -227,6 +250,7 @@ struct Setup
     int beats = 4;               // in a bar
     bool free = false, once = false, onSound = false, thenAdd = false;
     float threshold = 0.03f;
+    float fade = 0.0f;           // what older layers lose each time round, now
 };
 
 enum class State { empty = 0, listening, armed, recording, closing, starting, playing, adding, stopped };
@@ -363,6 +387,7 @@ private:
         bool free = false, once = false;
         int bars = 0, beats = 4;
         double perBeat = 24000.0, bpm = 120.0;
+        int64 rounds = 0;          // layers: how many times round take->fades has
         int64 goneAt = -1;         // dropped: when its fade-out is surely over
         float peak = 0.0f;
         int64 seq = 0;
@@ -375,6 +400,8 @@ private:
     Live* find (int64 uid) noexcept;
     void send (Event) noexcept;
     bool isUndone (const LayerPlay&) const noexcept;
+    /** How much a layer on its way into the song leaves of the ones before it, at a place on the loop's clock. */
+    float leavesAt (const Live&, int64 at) const noexcept;
     void setUndone (int64 uid, int64 scene, bool) noexcept;
     bool hasLoop (const Player&, int row) const noexcept;
     bool flip (const Player&, bool undo, bool either) noexcept;
@@ -409,6 +436,7 @@ private:
     std::array<Change, 48> changes;
     int numChanges = 0;
     int64 seq = 0, nextUid = 0;
+    float fadeNow = 0.0f;        // the Fade knob, as of this chunk
 
     int row = -1;                // the loop the button means
     struct { int row = -1; double length = 0.0; bool once = false; int64 silentBefore = 0; } live, tail;   // tail: one that's gone, fading out

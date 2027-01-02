@@ -5935,9 +5935,11 @@ void controlSurfaceTests (PluginHost& host, AudioPool& pool, PropertiesFile& pro
         refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":7,"action":{"do":"set_mode","group":"g","value":"v"}}]})", "mode group");
         refused (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":7,"action":{"do":"launch_slot","track":"master"}}]})", "master");
         check (parseAction ("Back To Arrangement") == Action::backToArrangement && ! parseAction ("nope").has_value()
-                   && String (actionName (Action::deviceKnob)) == "device_knob" && allActions().size() == 36
+                   && String (actionName (Action::deviceKnob)) == "device_knob" && allActions().size() == 42
                    && parseAction ("loop_ring") == Action::loopRing && parseAction ("loop_undo") == Action::loopUndo && parseAction ("loop_redo") == Action::loopRedo
-                   && parseAction ("loop_stop") == Action::loopStop && parseAction ("loop_half_speed") == Action::loopHalf && parseAction ("loop_reverse") == Action::loopReverse,
+                   && parseAction ("loop_stop") == Action::loopStop && parseAction ("loop_half_speed") == Action::loopHalf && parseAction ("loop_reverse") == Action::loopReverse
+                   && parseAction ("loop_volume") == Action::loopVolume && parseAction ("loop_filter") == Action::loopFilter && parseAction ("loop_echo") == Action::loopEcho
+                   && parseAction ("loop_space") == Action::loopSpace && parseAction ("loop_fade") == Action::loopFade && parseAction ("looper_layout") == Action::looperLayout,
                "the action list, with permanent names");
         check (portMatches ("*APC mini mk2 Contr*", "APC mini mk2 Control") && portMatches ("APC mini mk2", "apc MINI mk2")
                    && ! portMatches ("APC mini mk2", "APC mini mk2 Notes"),
@@ -11575,7 +11577,7 @@ int main (int argc, char** argv)
         StringArray ids;
         for (auto& info : all())
             ids.add (info.id);
-        check (ids.joinIntoString (",") == "bass,poly,piano,multi,resonator,drums,drumsampler,keyssampler,reverb,delay,grains,compressor,saturator,tuner,mastering,randomnotes", "the built-in devices (" + ids.joinIntoString (",") + ")");
+        check (ids.joinIntoString (",") == "bass,poly,piano,multi,resonator,drums,drumsampler,keyssampler,reverb,delay,loopeffects,grains,compressor,saturator,tuner,mastering,randomnotes", "the built-in devices (" + ids.joinIntoString (",") + ")");
 
         // Noise for half a second, then silence; instruments get a chord (or a drum hit
         // every eighth note) for that half second instead.

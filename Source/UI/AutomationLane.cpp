@@ -221,6 +221,18 @@ void installDeviceHooks (AppContext& ctx)
     };
 }
 
+void clearLane (AppContext& ctx, const std::shared_ptr<Track>& t, const AutoTarget& target)
+{
+    ctx.edit.commitUndoStep();
+    ctx.edit.labelNextStep ("Cleared " + (target.kind == AutoKind::param ? ctx.edit.laneName (*t, target) : ctx.edit.laneName (target).toLowerCase())
+                            + " automation on \"" + t->name + "\"", false);
+    if (auto* l = Edit::findLane (*t, target))
+        l->points.clear();
+    ctx.edit.reenableAutomation (t.get(), &target);
+    ctx.edit.automationChanged();
+    ctx.edit.commitUndoStep();
+}
+
 void showControlMenu (AppContext& ctx, Component& anchor, const std::shared_ptr<Track>& t, const AutoTarget& target)
 {
     PopupMenu m;
@@ -241,16 +253,7 @@ void showControlMenu (AppContext& ctx, Component& anchor, const std::shared_ptr<
                              ctx.edit.sendChangeMessage();
                          }
                          else if (r == 3)
-                         {
-                             ctx.edit.commitUndoStep();
-                             ctx.edit.labelNextStep ("Cleared " + (target.kind == AutoKind::param ? ctx.edit.laneName (*t, target) : ctx.edit.laneName (target).toLowerCase())
-                                                     + " automation on \"" + t->name + "\"", false);
-                             if (auto* l = Edit::findLane (*t, target))
-                                 l->points.clear();
-                             ctx.edit.reenableAutomation (t.get(), &target);
-                             ctx.edit.automationChanged();
-                             ctx.edit.commitUndoStep();
-                         }
+                             clearLane (ctx, t, target);
                      });
 }
 

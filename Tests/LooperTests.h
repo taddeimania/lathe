@@ -3,6 +3,7 @@
 // The looper's tests (docs/looper-engine.md), with EngineTests.cpp's helpers. LatheTests --looper runs just these.
 
 #include "Engine/Looper.h"
+#include "Devices/LoopEffects.h"
 
 namespace
 {
@@ -256,6 +257,17 @@ void looperCost (PluginHost& host, AudioPool& pool, PropertiesFile& props, const
         rig.edit.setLoopSpeed (*rig.edit.slotClip (*t, 0), true, true);
     rig.engine.rebuild();
     measure ("half speed, backwards");
+    for (auto& t : rig.loops)
+        for (auto* id : { devices::loopfx::kFilter, devices::loopfx::kEcho, devices::loopfx::kSpace })
+            rig.engine.setLoopKnob (t, id, 0.7f);
+    rig.engine.rebuild();
+    measure ("...with Filter, Echo and Space up on all 8");
+    for (auto& t : rig.loops)
+        for (auto* id : { devices::loopfx::kFilter, devices::loopfx::kEcho, devices::loopfx::kSpace })
+            rig.engine.setLoopKnob (t, id, String (id) == devices::loopfx::kFilter ? 0.5f : 0.0f);
+    rig.keep = false;
+    rig.run (rig.wall + 48000 * 25, false);
+    measure ("...and off again, rung out");
     for (auto& t : rig.loops)
         rig.edit.setLoopSpeed (*rig.edit.slotClip (*t, 0), false, false);
     const auto before = Time::getMillisecondCounterHiRes();
@@ -1171,6 +1183,403 @@ void looperViewTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, 
     }
 }
 
+/** The knobs under a ring: Loop Effects' sound, Fade, MIDI and the controllers' Looper layout. */
+void looperEffectsTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    std::cout << "Looper: Loop Effects" << std::endl;
+    namespace fx = devices::loopfx;
+    /** How loud a tone with this many samples a cycle is in `n` samples. */
+    auto level = [] (const float* x, int n, int period)
+    {
+        double re = 0.0, im = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double a = MathConstants<double>::twoPi * (i % period) / period;
+            re += x[i] * std::cos (a);
+            im += x[i] * std::sin (a);
+        }
+        return 2.0 * std::sqrt (re * re + im * im) / n;
+    };
+    {
+        auto device = devices::makeLoopEffects();
+        device->prepareToPlay (48000.0, 256);
+        MidiBuffer midi;
+        /** Plays `in` for `on` samples and then silence, `total` in all. */
+        auto run = [&] (int on, int total, const std::function<float (int)>& in)
+        {
+            std::vector<float> out;
+            AudioBuffer<float> b (2, 256);
+            for (int at = 0; at < total; at += 256)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float v = at + i < on ? in (at + i) : 0.0f;
+                    b.setSample (0, i, v);
+                    b.setSample (1, i, v);
+                }
+                device->processBlock (b, midi);
+                for (int i = 0; i < 256; ++i)   // (echoes go from side to side: whichever is louder)
+                    out.push_back (std::abs (b.getSample (1, i)) > std::abs (b.getSample (0, i)) ? b.getSample (1, i) : b.getSample (0, i));
+            }
+            return out;
+        };
+        auto reset = [&] (float filter, float echo, float space)
+        {
+            device->set (fx::kFilter, filter);
+            device->set (fx::kEcho, echo);
+            device->set (fx::kSpace, space);
+            device->reset();
+        };
+        reset (0.0f, 0.0f, 0.0f);
+        auto same = run (48000, 48128, [] (int i) { return loopNoise (i); });
+        bool exact = true;
+        for (int i = 0; i < 48000; ++i)
+            exact = exact && same[(size_t) i] == loopNoise (i);
+        check (exact, "with its knobs off it's exactly the sound that went in");
+
+        auto tone = [] (int period) { return [period] (int i) { return 0.5f * std::sin (MathConstants<float>::twoPi * (float) (i % period) / (float) period); }; };
+        reset (-0.6f, 0.0f, 0.0f);
+        const auto darkLow = level (run (48128, 48128, tone (600)).data() + 24000, 24000, 600);
+        device->reset();
+        const auto darkHigh = level (run (48128, 48128, tone (10)).data() + 24000, 24000, 10);
+        reset (0.6f, 0.0f, 0.0f);
+        const auto thinLow = level (run (48128, 48128, tone (600)).data() + 24000, 24000, 600);
+        device->reset();
+        const auto thinHigh = level (run (48128, 48128, tone (10)).data() + 24000, 24000, 10);
+        check (darkLow > 0.45 && darkHigh < 0.02 && thinLow < 0.02 && thinHigh > 0.45, "Filter: left takes the top off, right takes the bottom off ("
+                   + String (darkLow, 3) + " " + String (darkHigh, 4) + " " + String (thinLow, 4) + " " + String (thinHigh, 3) + ")");
+
+        // No clicks or runaway as it's swept from end to end.
+        reset (-1.0f, 0.0f, 0.0f);
+        float most = 0.0f;
+        {
+            AudioBuffer<float> b (2, 256);
+            for (int k = 0; k < 400; ++k)
+            {
+                device->set (fx::kFilter, k % 40 < 20 ? 1.0f : -1.0f);
+                for (int i = 0; i < 256; ++i)
+                    for (int ch = 0; ch < 2; ++ch)
+                        b.setSample (ch, i, 0.5f * std::sin (MathConstants<float>::twoPi * (float) ((k * 256 + i) % 200) / 200.0f));
+                device->processBlock (b, midi);
+                most = jmax (most, b.getMagnitude (0, 256));
+            }
+        }
+        check (std::isfinite (most) && most < 1.2f, "...and can be thrown from end to end (" + String (most, 2) + ")");
+
+        // Echo: a click comes back 3/4 of a beat later (18000 samples at 120), and dies away.
+        reset (0.0f, 0.6f, 0.0f);
+        auto echoes = run (48, 48000 * 12, [] (int) { return 0.8f; });
+        auto peakIn = [&] (const std::vector<float>& x, int from, int to) { float p = 0.0f; for (int i = from; i < to; ++i) p = jmax (p, std::abs (x[(size_t) i])); return p; };
+        check (peakIn (echoes, 17400, 18700) > 0.1f && peakIn (echoes, 4000, 17000) < 0.01f && peakIn (echoes, 35000, 37400) > 0.03f, "Echo comes back in time with the song ("
+                   + String (peakIn (echoes, 17400, 18700), 3) + ", before it " + String (peakIn (echoes, 4000, 17000), 4) + ", after it " + String (peakIn (echoes, 35000, 37400), 4) + " " + String (peakIn (echoes, 30000, 42000), 4) + ")");
+        check (peakIn (echoes, 48000 * 11, 48000 * 12 - 300) < 0.001f, "...and dies away");
+        reset (0.0f, 0.0f, 0.7f);
+        auto room = run (4800, 48000 * 14, [] (int i) { return loopNoise (i); });
+        check (peakIn (room, 24000, 48000) > 0.01f && peakIn (room, 48000 * 13, 48000 * 14 - 300) < 0.0005f, "Space rings on, and dies away");
+        // Turned off and rung out, it's the exact sound again: nothing is left running.
+        for (const bool echo : { true, false })
+        {
+            reset (0.0f, echo ? 0.7f : 0.0f, echo ? 0.0f : 0.7f);
+            run (48000, 48000, [] (int i) { return 0.5f * loopNoise (i); });
+            device->set (echo ? fx::kEcho : fx::kSpace, 0.0f);
+            run (48000 * 20, 48000 * 20, [] (int i) { return 0.5f * loopNoise (i); });
+            auto after = run (48128, 48128, [] (int i) { return 0.5f * loopNoise (i); });
+            int differs = 0;
+            for (int i = 0; i < 48128; ++i)
+                differs += after[(size_t) i] != 0.5f * loopNoise (i) ? 1 : 0;
+            check (differs == 0, String (echo ? "Echo" : "Space") + " turned off stops completely once it's rung out (" + String (differs) + " samples differ)");
+        }
+
+        reset (0.0f, 1.0f, 1.0f);
+        device->set ("repeats", 1.0f);
+        auto loud = run (48000 * 20, 48000 * 20, [] (int i) { return 0.8f * loopNoise (i); });
+        check (peakIn (loud, 0, (int) loud.size()) < 8.0f, "everything up doesn't run away (" + String (peakIn (loud, 0, (int) loud.size()), 2) + ")");
+    }
+
+    std::cout << "Looper: Fade" << std::endl;
+    auto toneA = [] (int64 w) { return 0.25f * std::sin ((float) (((w % 100) + 100) % 100) * MathConstants<float>::twoPi / 100.0f); };
+    auto toneB = [] (int64 w) { return 0.25f * std::sin ((float) (((w % 80) + 80) % 80) * MathConstants<float>::twoPi / 80.0f); };
+    /** A loop of one beat with tone A, playing and in the song. */
+    auto playing = [&]
+    {
+        auto rig = std::make_unique<LooperRig> (host, pool, props, dir);
+        rig->loops[0]->loopSetup.beatsInBar = 1;
+        rig->edit.loopsStartOn = LaunchQuantize::quarter;
+        rig->engine.rebuild();
+        rig->play = toneA;
+        rig->tap (10000);
+        rig->tap (10240 + 200 + 24000 + 500);
+        rig->run (rig->wall + 30000);
+        rig->settle();
+        rig->run (rig->wall + 24000);
+        return rig;
+    };
+    /** How loud a tone is over the last beat heard. */
+    auto now = [&] (LooperRig& rig, int period) { return level (rig.out.data() + rig.out.size() - 24000, 24000, period); };
+    auto fade = [] (LooperRig& rig, float amount) { rig.engine.setLoopKnob (rig.loops[0], fx::kFade, amount / fx::kMostFade); if (rig.edit.needsRebuild) { rig.edit.needsRebuild = false; rig.engine.rebuild(); } };
+    auto near = [] (double a, double b, double by) { return std::abs (a - b) <= by; };
+    {
+        auto rig = playing();
+        const auto full = now (*rig, 100);
+        check (full > 0.2, "the loop plays (" + String (full, 3) + ")");
+        check (Engine::loopEffectsOf (*rig->loops[0]) == nullptr && cloud::requiredAppVersion (rig->edit.toVar (false)) == Edit::kLooperAppVersion, "a ring has no Loop Effects until a knob is turned");
+        fade (*rig, 0.25f);
+        check (Engine::loopEffectsOf (*rig->loops[0]) != nullptr && near (Engine::loopKnob (*rig->loops[0], fx::kFade), 0.5, 1.0e-4), "...then it has them");
+        check (cloud::requiredAppVersion (rig->edit.toVar (false)) == Edit::kLoopEffectsAppVersion, "...and the song needs 0.33.0 from the cloud");
+        rig->run (rig->wall + 24000 * 8);
+        check (near (now (*rig, 100), full, 0.003), "Fade does nothing while a loop just plays (" + String (now (*rig, 100), 4) + ")");
+
+        // Four times round with nothing played: what's there sinks by a quarter each time.
+        rig->play = [] (int64) { return 0.0f; };
+        rig->run (rig->wall + 24000);
+        rig->tap (rig->wall);
+        const auto from = rig->wall;
+        rig->run (from + 48000);
+        const auto after2 = now (*rig, 100);
+        rig->tap (from + 24000 * 4);
+        rig->run (rig->wall + 30000);
+        const auto live = now (*rig, 100);
+        check (after2 < full * 0.75 && after2 > full * 0.5 && live < full * 0.36 && live > full * 0.28, "while a layer's added, the older ones sink ("
+                   + String (after2 / full, 3) + " after two rounds, " + String (live / full, 3) + " after four)");
+        rig->settle();
+        rig->run (rig->wall + 48000);
+        const auto kept = now (*rig, 100);
+        check (rig->clip()->layers.size() == 2, "a silent layer is kept when it has made the others sink");
+        if (rig->clip()->layers.size() < 2)
+            return;
+        check (near (kept, live, 0.002) && near (kept / full, leftOfLayer (*rig->clip(), 0, 48000.0), 0.01), "...and they stay there once it's in the song (" + String (kept / full, 4) + ", said "
+                   + String (leftOfLayer (*rig->clip(), 0, 48000.0), 4) + ")");
+        rig->run (rig->wall + 24000 * 6);
+        check (near (now (*rig, 100), kept, 0.002), "...and go no lower by themselves");
+
+        // No jump anywhere: the tone's own slope is the most one sample can differ from the next.
+        float jump = 0.0f;
+        for (size_t i = (size_t) from; i + 1 < rig->out.size(); ++i)
+            jump = jmax (jump, std::abs (rig->out[i + 1] - rig->out[i]));
+        check (jump < 0.25f * MathConstants<float>::twoPi / 100.0f * 1.2f, "...without a click (" + String (jump, 4) + ")");
+
+        // Saved, opened and exported.
+        const auto saved = JSON::toString (rig->edit.toVar (false));
+        Edit other;
+        other.workDir = rig->edit.workDir;
+        other.loadFrom (JSON::parse (saved), rig->edit.workDir, [&] (const PluginDescription& d, const MemoryBlock& state, bool)
+        {
+            String error;
+            return rig->engine.makeSlot (d, state, error);
+        });
+        std::shared_ptr<Track> t;
+        for (auto& x : other.tracks)
+            if (x->looper)
+                t = x;
+        check (t != nullptr && other.slotClip (*t, 0) != nullptr && other.slotClip (*t, 0)->layers == rig->clip()->layers, "saving and opening keeps how far they sank");
+        check (t != nullptr && near (Engine::loopKnob (*t, fx::kFade), 0.5, 0.001), "...and the knobs");
+        rig->engine.pressRingButton (rig->loops[0]->id, Engine::RingButton::undo);
+        rig->run (rig->wall + 9600);
+        rig->settle();
+        rig->run (rig->wall + 48000);
+        check (near (now (*rig, 100), full, 0.003), "undoing the layer brings the older ones all the way back (" + String (now (*rig, 100) / full, 3) + ")");
+        rig->engine.pressRingButton (rig->loops[0]->id, Engine::RingButton::redo);
+        rig->run (rig->wall + 9600);
+        rig->settle();
+        rig->run (rig->wall + 48000);
+        check (near (now (*rig, 100), kept, 0.003), "...and bringing it back sinks them again");
+        rig->engine.stop();
+        rig->run (rig->wall + 9600);
+        rig->edit.copySlotToArrangement (*rig->loops[0], 0, 4.0);
+        const auto mix = renderMix (host, pool, props, rig->edit, 512, 4.0, 2.0);
+        check (near (level (mix.l.data() + 6000, 12000, 100), kept, 0.003), "on the arrangement, an export has them as loud (" + String (level (mix.l.data() + 6000, 12000, 100), 4) + " and " + String (kept, 4) + ")");
+    }
+    {
+        // A layer going round on top of itself: its own earlier rounds sink too.
+        auto rig = playing();
+        fade (*rig, 0.5f);
+        rig->play = toneB;
+        rig->tap (rig->wall);
+        const auto from = rig->wall;
+        rig->run (from + 24000 * 3);
+        rig->play = [] (int64) { return 0.0f; };
+        rig->tap (from + 24000 * 3);
+        rig->run (rig->wall + 30000);
+        const auto live = now (*rig, 80);
+        rig->settle();
+        rig->run (rig->wall + 48000);
+        const auto kept = now (*rig, 80);
+        check (live > 0.25 * 1.55 && live < 0.25 * 1.85 && near (live, kept, 0.004), "a layer's own earlier rounds sink under the later ones, the same live and from its file ("
+                   + String (live / 0.25, 3) + ", " + String (kept / 0.25, 3) + ")");
+        check (rig->clip()->layers.size() == 2 && loopfade::any (rig->clip()->layers[1].fades), "...with how it faded kept in the song");
+    }
+    {
+        // Turned while the layer goes on: each time round has its own.
+        auto rig = playing();
+        const auto full = now (*rig, 100);
+        rig->play = [] (int64) { return 0.0f; };
+        fade (*rig, 0.5f);
+        rig->run (rig->wall + 24000);
+        rig->tap (rig->wall);
+        const auto from = rig->wall;
+        rig->run (from + 24000 + 4800);
+        fade (*rig, 0.0f);
+        rig->tap (from + 24000 * 5);
+        rig->run (rig->wall + 9600);
+        rig->settle();
+        rig->run (rig->wall + 48000);
+        const auto kept = now (*rig, 100) / full;
+        check (kept > 0.2 && kept < 0.55 && rig->clip()->layers.size() == 2 && rig->clip()->layers[1].fades.size() == 2, "turned off on the way, they stop sinking (" + String (kept, 3) + ")");
+        // Off from the start: as before Fade.
+        rig->tap (rig->wall);
+        rig->tap (rig->wall + 48000);
+        rig->settle();
+        check (rig->clip()->layers.size() == 2, "a silent layer with Fade off is still thrown away");
+        // Bypassed effects don't fade.
+        fade (*rig, 0.5f);
+        Engine::loopEffectsOf (*rig->loops[0])->bypassed = true;
+        rig->run (rig->wall + 24000);
+        rig->play = toneB;
+        rig->tap (rig->wall);
+        rig->tap (rig->wall + 48000);
+        rig->settle();
+        check (rig->clip()->layers.size() == 3 && ! loopfade::any (rig->clip()->layers[2].fades), "bypassed, its Fade does nothing");
+    }
+
+    std::cout << "Looper: knobs and the Looper layout" << std::endl;
+    {
+        using namespace control;
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 3);
+        rig.play = loopNoise;
+        std::vector<MidiMessage> log;
+        std::atomic<int> off { 0 };
+        ControlSurfaces s (rig.edit, rig.engine, nullptr);
+        s.openOutput = [&] (const String&) { return std::make_unique<CaughtLights> (log, off); };
+        s.refresh ({ "APC mini mk2 Control" }, { "APC mini mk2 Control" });
+        check (s.numDevices() == 1 && ! s.usesLooperLayout (s.getDevice (0)), "an APC starts with the clips on its pads");
+        auto pad = [&] (int col, int row, bool down)
+        {
+            const int n = 56 + col - row * 8;
+            s.handleMidi (0, down ? MidiMessage::noteOn (1, n, (uint8) 127) : MidiMessage::noteOff (1, n));
+        };
+        auto fader = [&] (int i, int v) { s.handleMidi (0, MidiMessage::controllerEvent (1, 48 + i, v)); };
+        s.looperShown (true);
+        check (s.usesLooperLayout (s.getDevice (0)), "with the Looper on screen, they're the rings");
+        rig.run (256);
+        pad (1, 2, true);
+        rig.run (rig.wall + 512);
+        check (rig.state (1) == State::recording || rig.state (1) == State::armed, "a pad in the second column records on ring 2, in any of its three rows");
+        s.looperShown (false);   // the view changes while it's held
+        check (s.getDevice (0).heldRings.size() == 1, "...and is still held when the view changes");
+        pad (1, 2, false);
+        check (s.getDevice (0).heldRings.empty(), "...and let go of");
+        s.looperShown (true);
+        rig.run (rig.wall + 96000);
+        const auto until = Time::getMillisecondCounterHiRes() + 400;   // not a double-tap
+        while (Time::getMillisecondCounterHiRes() < until) { rig.run (rig.wall + 256); Thread::sleep (4); }
+        pad (1, 0, true);
+        pad (1, 0, false);
+        rig.run (rig.wall + 192000);
+        rig.settle (1);
+        check (rig.clip (1) != nullptr && rig.state (1) == State::playing, "tapped again, it loops");
+        if (rig.clip (1) == nullptr)
+            return;
+        log.clear();
+        s.updateLights (true);
+        bool ringLit = false, othersPlain = true;
+        const int hue = apcPaletteIndex (rig.loops[1]->colour);
+        for (auto& m : log)
+        {
+            if (m.isNoteOn() && (m.getNoteNumber() == 57 || m.getNoteNumber() == 49 || m.getNoteNumber() == 41))
+                ringLit = m.getVelocity() == hue;
+            if (m.isNoteOn() && m.getNoteNumber() == 60)   // ring 5, which isn't there
+                othersPlain = false;
+        }
+        check (ringLit && othersPlain, "its pads are lit in the ring's colour, and there's nothing where there's no ring");
+        pad (1, 5, true);
+        pad (1, 5, false);
+        check (rig.clip (1)->loop.half, "the sixth row is half speed");
+        fader (1, 0);
+        fader (1, 127);
+        fader (1, 64);
+        check (near (theme::dbToFaderPos (rig.loops[1]->volumeDb.load()), 64.0 / 127.0, 0.01) && rig.loops[0]->volumeDb.load() == 0.0f, "the faders are the rings' volumes");
+        s.handleMidi (0, MidiMessage::noteOn (1, 122, (uint8) 127));   // Shift + Pan
+        s.handleMidi (0, MidiMessage::noteOn (1, 101, (uint8) 127));
+        s.handleMidi (0, MidiMessage::noteOff (1, 101));
+        s.handleMidi (0, MidiMessage::noteOff (1, 122));
+        fader (2, 0);
+        fader (2, 127);
+        fader (2, 32);
+        check (Engine::loopEffectsOf (*rig.loops[2]) != nullptr && near (Engine::loopKnob (*rig.loops[2], fx::kFilter), 32.0 / 127.0, 0.01), "with the faders on Pan, they're Filter");
+        rig.edit.undo();
+        check (Engine::loopEffectsOf (*rig.loops[2]) == nullptr, "...and undo takes the device off again");
+
+        // This song only.
+        SongMapping m, read;
+        m.controller = "apc-mini-mk2";
+        m.cc = true;
+        m.channel = 1;
+        m.number = 55;
+        m.kind = "fader";
+        m.track = rig.loops[0]->uid;
+        m.target = "loop_fade";
+        String why;
+        check (SongMapping::fromVar (m.toVar(), read, why) && rig.edit.describeTarget (read).contains ("Fade"), "a song mapping to Fade saves (" + rig.edit.describeTarget (read) + ")");
+        rig.edit.setSongMapping (m);
+        s.songMappingsChanged();
+        fader (7, 0);
+        fader (7, 127);
+        check (near (Engine::loopKnob (*rig.loops[0], fx::kFade), 1.0, 0.01), "...and turns it");
+        check (cloud::requiredAppVersion (rig.edit.toVar (false)) == Edit::kLoopEffectsAppVersion, "the song needs 0.33.0");
+        m.kind = "button";
+        check (! SongMapping::fromVar (m.toVar(), read, why), "...but not with a button");
+
+        for (auto& t : rig.loops)
+            rig.edit.setLooper (*t, false);
+        check (! s.usesLooperLayout (s.getDevice (0)), "in a song without rings the pads stay the clips");
+
+        // Every shipped map has one, and it writes back.
+        bool all = true;
+        for (auto& map : builtinMaps())
+        {
+            Map back;
+            all = all && parseMap (JSON::toString (toVar (map)), back).wasOk() && JSON::toString (toVar (back)) == JSON::toString (toVar (map));
+            int rings = 0;
+            for (auto& c : back.controls)
+                for (auto& a : c.looper)
+                    rings += a.action == Action::loopRing ? 1 : 0;
+            all = all && rings > 0;
+        }
+        check (all, "the built-in maps all have a Looper layout");
+        Map bad;
+        check (parseMap (String (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":1,"action":"play","looper":["loop_ring","loop_undo"]}]})"), bad).failed()
+                   && parseMap (String (R"({"format":1,"name":"X","ports":{"in":["X"]},"controls":[{"number":1,"action":"play","looper":"loop_echo"}]})"), bad).failed(),
+               "a Looper layout with too many rows, or a level on a button, is refused");
+        // The Key 25's Shift + Stop All, and the Launchpad's Shift + Volume.
+        ControlSurfaces k (rig.edit, rig.engine, nullptr);
+        k.openOutput = [] (const String&) { return std::unique_ptr<SurfaceOutput>(); };
+        k.refresh ({ "APC Key 25 mk2 Control" }, {});
+        k.handleMidi (0, MidiMessage::noteOn (1, 98, (uint8) 127));
+        k.handleMidi (0, MidiMessage::noteOn (1, 81, (uint8) 127));
+        check (k.getDevice (0).looperLayout, "Shift and Stop All turns the APC Key 25's on by hand");
+    }
+    {
+        LooperRig rig (host, pool, props, dir);
+        assistant::Tools tools (rig.edit, rig.engine);
+        String said;
+        auto call = [&] (const String& json) { return tools.call ("looper", JSON::parse (json), said); };
+        auto text = [] (const var& v) { return v["content"][0]["text"].toString(); };
+        auto failed = [] (const var& v) { return (bool) v.getProperty ("isError", false); };
+        rig.edit.commitUndoStep();
+        const auto r = call (R"({"action":"set","track":"Ring 1","filter":-40,"space":30,"fade":20})");
+        check (! failed (r) && near (Engine::loopKnob (*rig.loops[0], fx::kFilter), 0.3, 0.001) && near (Engine::loopKnob (*rig.loops[0], fx::kSpace), 0.3, 0.001)
+                   && near (Engine::loopKnob (*rig.loops[0], fx::kFade), 0.4, 0.001), "the assistant turns the knobs: " + text (r));
+        const auto got = JSON::parse (text (call ("{}")))["rings"][0]["knobs"];
+        check ((int) got["filter"] == -40 && (int) got["space"] == 30 && (int) got["fade"] == 20 && (int) got["echo"] == 0, "...and reads them (" + JSON::toString (got, true) + ")");
+        check (failed (call (R"({"action":"set","track":"Ring 1","fade":80})")) && near (Engine::loopKnob (*rig.loops[0], fx::kFade), 0.4, 0.001), "...refuses more than there is");
+        const auto again = text (call (R"({"action":"set","track":"Ring 1","filter":25})"));
+        check (near (Engine::loopKnob (*rig.loops[0], fx::kFilter), 0.625, 0.001) && again.contains ("Before: filter -40") && ! again.contains ("one undo step"),
+               "...and says what it was, as a knob isn't undone: " + again);
+        rig.edit.undo();
+        check (Engine::loopEffectsOf (*rig.loops[0]) == nullptr, "undo takes the device off again: a turn didn't make a step of its own");
+    }
+}
+
 /** The audio on its own thread, as it is for real, with the button, the song and the disk all busy meanwhile. */
 void looperThreadTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
 {
@@ -1234,7 +1643,17 @@ void looperThreadTests (PluginHost& host, AudioPool& pool, PropertiesFile& props
         good = good && until ([&] { return rig.state (ring) == State::adding; });
         rig.edit.setLoopSpeed (*rig.clip (1 - ring), i % 3 == 1, i % 3 == 2);
         rig.engine.rebuild();
-        go (150);
+        for (int k = 0; k < 10; ++k)   // the knobs, all the while
+        {
+            rig.engine.setLoopKnob (rig.loops[(size_t) ring], devices::loopfx::kFade, (float) (k % 4) * 0.25f);
+            rig.engine.setLoopKnob (rig.loops[(size_t) (1 - ring)], devices::loopfx::kSpace, (float) (k % 3) * 0.3f);
+            if (rig.edit.needsRebuild)
+            {
+                rig.edit.needsRebuild = false;
+                rig.engine.rebuild();
+            }
+            go (15);
+        }
         tap (ring);
         good = good && until ([&] { return rig.clip (ring)->layers.size() > before; });
         rig.engine.loopAction (rig.loops[(size_t) ring]->id, loops::Action::undo);
@@ -1264,5 +1683,6 @@ void looperTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, cons
     if (want ("long"))    looperLongTests (host, pool, props, dir);
     if (want ("view"))    looperViewTests (host, pool, props, dir);
     if (want ("song"))    looperSongTests (host, pool, props, dir);
+    if (want ("effects")) looperEffectsTests (host, pool, props, dir);
 }
 } // namespace

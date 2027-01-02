@@ -48,6 +48,21 @@ The numbered squares under a ring are its layers. Click one to mute it. Right-cl
 
 Right-click a ring for the same choices, its own input, and its name.
 
+## The four knobs
+
+- **Filter:** darker to the left, thinner to the right, off in the middle.
+- **Echo:** echoes in time with the song.
+- **Space:** puts the loop in a big room.
+- **Fade:** while you add a layer, what's already in the loop gets quieter each time round, so what you played earlier sinks away under what you play now. Turned all the way up, it halves each time.
+
+Fade only works while you're adding. A loop that's just playing stays as loud as it is. Undo the layer, and the older ones come back up.
+
+To let a loop change slowly by itself, turn Fade up a little, add a layer, and leave it adding while you play.
+
+Turn Echo or Space down and what's ringing dies away by itself. Double-click a knob to turn it off. As with other devices, Undo doesn't cover turning a knob.
+
+Right-click a knob to [automate](automation.md) it, to learn a controller's knob for it, or to open **Loop Effects**: the device on the ring's track that the knobs belong to. It has presets, the echo's note and repeats, and how long the space rings. A ring gets the device the first time you turn a knob.
+
 ## What you play
 
 The column on the left is what the rings record. Its plug-ins are recorded into the loops, so put your guitar amp or your reverb there. Plug-ins on a ring's own track work on its loop as it plays.
@@ -67,12 +82,14 @@ Change the tempo while loops play and they follow, from the next bar. The tempo 
 
 ## Pedals and pads
 
-1. Right-click a ring and choose **Learn a Pedal or Pad > This Ring**, then your controller.
+1. Right-click a ring and choose **Learn a Pedal, Pad or Knob > This Ring**, then your controller.
 2. Press the pedal or the pad.
 
-It works just like the ring: tap, hold and double-tap. The same menu gives a button the ring's Undo, Redo, Stop, Half Speed or Reverse. See [Making your own map](controllers.md#making-your-own-map).
+It works just like the ring: tap, hold and double-tap. The same menu gives a button the ring's Undo, Redo, Stop, Half Speed or Reverse, and a knob or fader its Volume, Filter, Echo, Space or Fade. See [Making your own map](controllers.md#making-your-own-map).
 
 Set the pedal to **momentary**, in its own settings: it has to tell Lathe when you let go. A pedal that latches on and off can't be held.
+
+On an APC mini mk2, APC Key 25 mk2 or Launchpad Pro MK3 there's nothing to learn: while the Looper is on screen, the pads are the rings. See [The Looper layout](controllers.md#the-looper-layout).
 
 ## The loops in your song
 
@@ -80,4 +97,4 @@ Loops are saved with the song, and are clips in the [Launch view](launch.md) too
 
 In a song with [tempo changes](automation.md#the-tempo-lane) you can only record Free loops.
 
-Sharing a song with loops on [Lathe Cloud](lathe-cloud.md) needs Lathe 0.32 or newer for everyone working on it.
+Sharing a song with loops on [Lathe Cloud](lathe-cloud.md) needs Lathe 0.32 or newer for everyone working on it, or 0.33 once you use the four knobs.

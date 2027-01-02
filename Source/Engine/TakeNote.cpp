@@ -98,6 +98,8 @@ var Note::toVar() const
             lo->setProperty ("half", l.layer.half);
             lo->setProperty ("reverse", l.layer.reverse);
             lo->setProperty ("pass", l.layer.pass);
+            if (! l.layer.fades.empty())
+                lo->setProperty ("fade", l.layer.fades.front().amount);
             lo->setProperty ("free", l.info.isFree());
             lo->setProperty ("samples", l.info.samples);
             lo->setProperty ("beats", l.info.length);
@@ -144,6 +146,8 @@ Note Note::fromVar (const var& v)
             loop.layer.half = (bool) l["half"];
             loop.layer.reverse = (bool) l["reverse"];
             loop.layer.pass = jmax (0, (int) l["pass"]);
+            if (const auto fade = jlimit (0.0, 1.0, (double) l["fade"]); fade > 0.0)
+                loop.layer.fades = { { 1, (float) fade } };
             loop.info.samples = (bool) l["free"] ? jmax ((int64) 1, (int64) l["samples"]) : 0;
             loop.info.length = jmax (0.0, (double) l["beats"]);
             loop.info.bars = jmax (0, (int) l["bars"]);

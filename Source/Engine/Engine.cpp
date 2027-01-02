@@ -6,7 +6,7 @@
 #include "LiveStretch.h"
 #include "TakeNote.h"
 #include "../Host/RemotePlugin.h"
-#include "../Devices/Device.h"
+#include "../Devices/LoopEffects.h"
 #include <bitset>
 #if JUCE_MAC
  #include <sys/sysctl.h>
@@ -292,6 +292,18 @@ struct RenderTrack
     // the looper: for a looper track, or one with a loop in a slot
     std::shared_ptr<loops::Ring> ring;
     loops::Setup loopSetup;
+    std::shared_ptr<PluginSlot> loopEffects;       // its Loop Effects, whose Fade knob the ring reads
+    std::atomic<float>* loopFade = nullptr;
+    /** What's set for the ring, with Fade where its knob is now. */
+    loops::Setup ringSetup() const noexcept
+    {
+        auto s = loopSetup;
+        if (loopFade != nullptr && ! loopEffects->bypassed.load (std::memory_order_relaxed))
+            s.fade = loopFade->load (std::memory_order_relaxed);
+        if (s.fade < 0.005f)
+            s.fade = 0.0f;
+        return s;
+    }
     int64 loopSeq = 0;                 // what this snapshot has of what the ring has done
     int loopOffset = 0, loopFreeOffset = 0;   // loops::Turn
     RenderSlot liveLoop;               // the loop that isn't in the song yet, as a slot
@@ -1470,6 +1482,11 @@ std::unique_ptr<RenderGraph> Engine::buildGraph()
                 const auto& ls = t->loopSetup;
                 rt.loopSetup = { ls.bars, ls.beatsInBar, ls.free, ls.once, ls.onSound, edit->loopsThenAdd,
                                  Decibels::decibelsToGain (ls.sensitivityDb, -100.0f) };
+                if (auto slot = loopEffectsOf (*t))
+                {
+                    rt.loopEffects = slot;
+                    rt.loopFade = static_cast<devices::Device&> (*slot->instance).state.getRawParameterValue (devices::loopfx::kFade);
+                }
                 rt.loopWork.setSize (4, loops::workSize (bs));
                 rt.loopMix.setSize (4, bs);
             }
@@ -4632,11 +4649,11 @@ void Engine::applyLoopCommand (RenderGraph& g, RenderTrack& rt, const SessionCom
     LoopPlayer player (g, rt, sessionClock, g.inBeats ? sessionTick : sessionClock);
     const auto turn = loopTurn (g, rt);
     if (c.type == cmdLoopPress)
-        rt.ring->press (turn, rt.loopSetup, player, c.row, c.raw);
+        rt.ring->press (turn, rt.ringSetup(), player, c.row, c.raw);
     else if (c.type == cmdLoopRelease)
         rt.ring->release (turn, player, c.raw);
     else
-        rt.ring->act (turn, rt.loopSetup, player, c.row, c.action);
+        rt.ring->act (turn, rt.ringSetup(), player, c.row, c.action);
     loopStopsSong = loopStopsSong || player.songStops;
 }
 
@@ -5219,7 +5236,7 @@ void Engine::advanceSession (RenderGraph& g, int64 pos, int len, bool rolling)
         if (rt.ring != nullptr)
         {
             LoopPlayer player (g, rt, sessionClock, g.inBeats ? sessionTick : sessionClock);
-            rt.ring->begin (loopTurn (g, rt), rt.loopSetup, loopChunks, player);
+            rt.ring->begin (loopTurn (g, rt), rt.ringSetup(), loopChunks, player);
             loopStopsSong = loopStopsSong || player.songStops;
             if (rt.ring->liveRow() >= 0)
             {

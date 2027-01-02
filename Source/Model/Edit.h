@@ -131,7 +131,8 @@ struct SongMapping
 
     static const StringArray& targets();   // volume, pan, mute, solo, arm, send, param, loop_ring...
     bool isLoopTarget() const     { return target.startsWith ("loop_"); }
-    bool isButtonTarget() const   { return target == "mute" || target == "solo" || target == "arm" || isLoopTarget(); }
+    bool isLoopKnob() const       { return target == "loop_filter" || target == "loop_echo" || target == "loop_space" || target == "loop_fade"; }
+    bool isButtonTarget() const   { return target == "mute" || target == "solo" || target == "arm" || (isLoopTarget() && ! isLoopKnob()); }
     /** The same physical control (controller and message)? */
     bool sameControl (const SongMapping& o) const noexcept
     {
@@ -950,6 +951,8 @@ public:
     /** ...and one with loops (older Lathes play only the first layer, and drop the others when
         they save). */
     static constexpr const char* kLooperAppVersion = "0.32.0";
+    /** ...and one with Loop Effects, or loops whose older layers have sunk under newer ones (Fade). */
+    static constexpr const char* kLoopEffectsAppVersion = "0.33.0";
 
     // --- clip editing helpers (all positions in beats)
     /** Whether no clip on the track is between from and to (one that only touches the edge is fine). */

@@ -39,6 +39,7 @@ Source/
                         disk cache in the background (StretchCache, owned by the AudioPool), the engine plays the render; tempo detection
   Engine/LiveStretch.*  launch clips that follow a changing tempo, stretched on the audio thread: primed stretchers made ahead
                         (LiveVoices), and the launch clock in ticks of a beat (SessionTime)
+  Devices/LoopEffects.* the four knobs on a looper ring: filter, echo and space; Fade is read from it by the ring
   UI/LoopView.*         the Looper (docs/looper.md): rings, layers, the Input column and the strip; UI/LoopLayout.h works out the sizes
   UI/TempoLane.*        the Tempo lane under the bar numbers
   UI/ClipTempoPitch.*   the clip menu's Tempo and Pitch panel, Follow Song Tempo, Match Song Key, the clip's title-bar badge

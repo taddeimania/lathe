@@ -101,6 +101,7 @@ public:
         bool enabled = true;
         int trackOffset = 0, rowOffset = 0;   // the session box's top left (0-based)
         bool shiftHeld = false;
+        bool looperLayout = false;            // its pads are the rings (Control::looper), when the song has some
         std::map<String, String> modes;       // the map's mode groups, now
         int sendIndex = 0;                    // Send mode's return (0-based)
         int deviceIndex = 0;                  // Device mode's plug-in on the selected track (0-based)
@@ -126,6 +127,14 @@ public:
     void setEnabled (int device, bool on);
     /** Moves a device's session box (kept inside the song). Returns whether it moved. */
     bool moveBox (int device, int trackOffset, int rowOffset);
+
+    /** The Looper came on screen, or went: controllers with a Looper layout go with it (looper_layout on the
+        controller changes that until next time). */
+    void looperShown (bool);
+    void setLooperLayout (int device, bool on);
+    /** Is the Looper layout in use now: on, in the map, and with rings in the song? */
+    bool usesLooperLayout (const Device&) const;
+    static bool hasLooperLayout (const Device&);
 
     // --- incoming MIDI
     /** MIDI thread: queues it (a control surface's port only). */
@@ -158,7 +167,10 @@ private:
 
     struct Resolved { const Control* control = nullptr; int index = -1, column = 0, row = 0; };
     Resolved findControl (const Device&, const MidiMessage&) const;
-    const ActionSpec& actionFor (const Device&, const Control&) const;
+    /** `row`: in a grid, whose rows can each do something else in the Looper layout. */
+    const ActionSpec& actionFor (const Device&, const Control&, int row) const;
+    /** ...and the row its action counts from: none, when it has its own. */
+    int actionRow (const Device&, const Control&, int row) const;
     std::shared_ptr<Track> trackFor (const Device&, const ActionSpec&, int column) const;
     int rowFor (const Device&, const ActionSpec&, int row) const;
     void press (Device&, const ActionSpec&, const Resolved&);
@@ -211,6 +223,7 @@ private:
     } learning;
     std::vector<std::unique_ptr<Device>> devices;
     StringArray lastInputs, lastOutputs;
+    bool looperOnScreen = false;       // (a controller plugged in now starts that way)
 
     // From the MIDI thread: a lock-free ring the message thread drains.
     struct Incoming { int device = -1; int size = 0; double ms = 0.0; uint8 data[64] {}; };

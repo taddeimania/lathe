@@ -1,6 +1,7 @@
 #include "LoopView.h"
 #include "AutomationLane.h"
 #include "../Control/ControlSurfaces.h"
+#include "../Devices/LoopEffects.h"
 
 namespace lathe
 {
@@ -500,6 +501,26 @@ private:
 };
 
 //==============================================================================
+namespace
+{
+    struct LoopKnobInfo { const char* id; const char* name; const char* tip; control::Action action; };
+    const LoopKnobInfo kLoopKnobs[4] = {
+        { devices::loopfx::kFilter, "Filter", "Darker to the left, thinner to the right, off in the middle", control::Action::loopFilter },
+        { devices::loopfx::kEcho, "Echo", "Echoes in time with the song", control::Action::loopEcho },
+        { devices::loopfx::kSpace, "Space", "Puts the loop in a big room", control::Action::loopSpace },
+        { devices::loopfx::kFade, "Fade", "How much quieter older layers get each time round while you add a new one", control::Action::loopFade } };
+
+    String loopKnobText (int which, double v)
+    {
+        const auto percent = [] (double x) { return String (roundToInt (x * 100.0)); };
+        if (which == 0)
+            return std::abs (v - 0.5) < 0.01 ? String ("Filter off") : (v < 0.5 ? "Darker " : "Thinner ") + percent (std::abs (v - 0.5) * 2.0);
+        if (which == 3)
+            return v < 0.01 ? String ("Fade off") : "-" + percent (v * devices::loopfx::kMostFade) + "% each time round";
+        return v < 0.005 ? String (kLoopKnobs[which].name) + " off" : percent (v) + "%";
+    }
+}
+
 class LoopView::RingCard : public Component, public LearnSource
 {
 public:
@@ -577,6 +598,52 @@ public:
         };
         addAndMakeVisible (stop);
 
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& k = knobs[(size_t) i];
+            const auto* id = kLoopKnobs[i].id;
+            k.setRange (0.0, 1.0);
+            k.middle = i == 0;
+            k.setDoubleClickReturnValue (true, i == 0 ? 0.5 : 0.0);
+            k.setTooltip (kLoopKnobs[i].tip);
+            k.setColour (Slider::trackColourId, theme::accent);
+            k.textFromValueFunction = [i] (double v) { return loopKnobText (i, v); };
+            k.onDragStart = [this, i] { turning[(size_t) i] = Engine::loopKnobParameter (*track, kLoopKnobs[i].id); if (auto* p = turning[(size_t) i]) p->beginChangeGesture(); };
+            k.onDragEnd = [this, i]
+            {
+                if (auto*& p = turning[(size_t) i]; p != nullptr && p == Engine::loopKnobParameter (*track, kLoopKnobs[i].id))
+                    p->endChangeGesture();
+                turning[(size_t) i] = nullptr;
+            };
+            k.onValueChange = [this, i, id]
+            {
+                const auto v = (float) knobs[(size_t) i].getValue();
+                const bool dragging = knobs[(size_t) i].isMouseButtonDown();
+                if (Engine::loopKnobParameter (*track, id) == nullptr)
+                {
+                    view.prepare();
+                    ctx.engine.needLoopEffects (track);   // the first turn of any knob here
+                    if (dragging)
+                        knobs[(size_t) i].onDragStart();
+                }
+                ctx.engine.setLoopKnob (track, id, v, ! (dragging && turning[(size_t) i] != nullptr));
+                if (i == 3)
+                    view.say (v < 0.01f ? "Layers on \"" + track->name + "\" stay as loud as you played them."
+                                        : "While you add a layer on \"" + track->name + "\", what's already there gets " + String (roundToInt (v * devices::loopfx::kMostFade * 100.0f))
+                                              + "% quieter each time round.");
+            };
+            k.onMenu = [this, i] { showKnobMenu (i); };
+            addAndMakeVisible (k);
+            auto& n = knobNames[(size_t) i];
+            n.setText (kLoopKnobs[i].name, dontSendNotification);
+            n.setFont (theme::font (11.0f));
+            n.setColour (Label::textColourId, theme::textDim);
+            n.setJustificationType (Justification::centred);
+            n.setBorderSize ({});
+            n.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (n);
+        }
+
         styleVolume (volume);
         volume.onValueChange = [this]
         {
@@ -610,6 +677,9 @@ public:
         face.tick (now);
         if (! volume.isMouseButtonDown())
             volume.setValue (theme::dbToFaderPos (track->volumeDb.load()), dontSendNotification);
+        for (int i = 0; i < 4; ++i)
+            if (auto& k = knobs[(size_t) i]; ! k.isMouseButtonDown())
+                k.setValue (Engine::loopKnob (*track, kLoopKnobs[i].id), dontSendNotification);
         if (now.state != before.state || now.layers != before.layers || now.undone != before.undone || now.row != before.row || now.busy != before.busy)
         {
             showState();
@@ -666,6 +736,22 @@ public:
             row.removeFromLeft (2);
         }
         stop.setBounds (row);
+        for (int i = 0; i < 4; ++i)
+        {
+            knobs[(size_t) i].setVisible (plan.knobs);
+            knobNames[(size_t) i].setVisible (plan.knobs);
+        }
+        if (plan.knobs)
+        {
+            row = r.removeFromTop (knobsRow).reduced (6, 0);
+            const int each = row.getWidth() / 4;
+            for (int i = 0; i < 4; ++i)
+            {
+                auto k = row.removeFromLeft (each);
+                knobNames[(size_t) i].setBounds (k.removeFromBottom (14));
+                knobs[(size_t) i].setBounds (k.withSizeKeepingCentre (jmin (32, each), 32));
+            }
+        }
         volume.setVisible (plan.volume);
         if (plan.volume)
             volume.setBounds (r.removeFromTop (volumeRow).reduced (8, 3));
@@ -693,8 +779,14 @@ public:
         if (volume.isVisible() && volume.getBounds().contains (p))
         {
             area = volume.getBounds();
-            return learn::trackTarget (ctx, *track, Action::volume, true);
+            return learn::ringTarget (ctx, *track, Action::loopVolume);
         }
+        for (int i = 0; i < 4; ++i)
+            if (auto& k = knobs[(size_t) i]; k.isVisible() && k.getBounds().getUnion (knobNames[(size_t) i].getBounds()).contains (p))
+            {
+                area = k.getBounds();
+                return learn::ringTarget (ctx, *track, kLoopKnobs[i].action);
+            }
         return std::nullopt;
     }
 
@@ -702,6 +794,69 @@ private:
     void change (const String& what, const std::function<void (LoopSetup&)>& fn)
     {
         view.step ("Set the " + what + " of \"" + track->name + "\"", [&] { fn (track->loopSetup); });
+    }
+
+    /** Right-click a knob: its automation, and the controller's knob that turns it. */
+    void showKnobMenu (int i)
+    {
+        ctx.selectTrack (track->id);
+        enum { lane = 1, enable, clearLane, resetIt, openDevice, learnBase = 1000 };
+        const auto slot = Engine::loopEffectsOf (*track);
+        auto* p = Engine::loopKnobParameter (*track, kLoopKnobs[i].id);
+        const auto target = p != nullptr ? Edit::parameterTarget (*slot, *p) : AutoTarget();
+        const auto* l = p != nullptr ? Edit::findLane (*track, target) : nullptr;
+        const auto ports = ctx.surfaces != nullptr ? ctx.surfaces->controllerPorts() : StringArray();
+        PopupMenu m, which;
+        m.addSectionHeader (String (kLoopKnobs[i].name) + ", " + track->name);
+        for (int n = 0; n < ports.size(); ++n)
+            which.addItem (learnBase + n, ports[n]);
+        m.addSubMenu (ports.isEmpty() ? "Learn a Knob or Fader (none plugged in)" : "Learn a Knob or Fader", which, ! ports.isEmpty());
+        m.addSeparator();
+        m.addItem (lane, "Show Automation");
+        m.addItem (enable, "Re-enable Automation", p != nullptr && ctx.edit.isOverridden (*track, target));
+        m.addItem (clearLane, "Clear Automation", l != nullptr && l->hasContent());
+        m.addSeparator();
+        m.addItem (resetIt, i == 0 ? "Back to the Middle" : "Turn It Off");
+        m.addItem (openDevice, "Open Loop Effects...");
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (&knobs[(size_t) i]), [safe = SafePointer<RingCard> (this), i, ports] (int r)
+        {
+            if (safe == nullptr || r == 0)
+                return;
+            auto& c = safe->ctx;
+            auto& t = safe->track;
+            if (r >= learnBase)
+            {
+                if (auto what = learn::ringTarget (c, *t, kLoopKnobs[i].action); what && c.learnFor && r - learnBase < ports.size())
+                    c.learnFor (ports[r - learnBase], *what);
+                return;
+            }
+            if (r == resetIt)
+            {
+                if (Engine::loopKnobParameter (*t, kLoopKnobs[i].id) != nullptr)
+                    c.engine.setLoopKnob (t, kLoopKnobs[i].id, i == 0 ? 0.5f : 0.0f);
+                return;
+            }
+            safe->view.prepare();
+            const auto fx = c.engine.needLoopEffects (t);
+            auto* param = Engine::loopKnobParameter (*t, kLoopKnobs[i].id);
+            if (fx == nullptr || param == nullptr)
+                return;
+            const auto at = Edit::parameterTarget (*fx, *param);
+            if (r == lane)
+            {
+                autoui::showLane (c, t, at);
+                safe->view.say ("\"" + t->name + "\"'s " + kLoopKnobs[i].name + " has an automation lane in the Arrange view.");
+            }
+            else if (r == enable)
+            {
+                c.edit.reenableAutomation (t.get(), &at);
+                c.edit.sendChangeMessage();
+            }
+            else if (r == clearLane)
+                autoui::clearLane (c, t, at);
+            else if (r == openDevice)
+                openPluginEditor (c, fx, t->name);
+        });
     }
 
     void showState()
@@ -793,7 +948,10 @@ private:
         const auto ports = ctx.surfaces != nullptr ? ctx.surfaces->controllerPorts() : StringArray();
         using control::Action;
         static const std::pair<Action, const char*> what[] = { { Action::loopRing, "This Ring" }, { Action::loopUndo, "Undo" }, { Action::loopRedo, "Redo" },
-                                                               { Action::loopStop, "Stop" }, { Action::loopHalf, "Half Speed" }, { Action::loopReverse, "Reverse" } };
+                                                               { Action::loopStop, "Stop" }, { Action::loopHalf, "Half Speed" }, { Action::loopReverse, "Reverse" },
+                                                               { Action::loopVolume, "Volume (a knob or fader)" }, { Action::loopFilter, "Filter (a knob or fader)" },
+                                                               { Action::loopEcho, "Echo (a knob or fader)" }, { Action::loopSpace, "Space (a knob or fader)" },
+                                                               { Action::loopFade, "Fade (a knob or fader)" } };
         for (int a = 0; a < numElementsInArray (what); ++a)
         {
             PopupMenu which;
@@ -801,7 +959,7 @@ private:
                 which.addItem (learnBase + a * 100 + p, ports[p]);
             learnMenu.addSubMenu (what[a].second, which);
         }
-        m.addSubMenu (ports.isEmpty() ? "Learn a Pedal or Pad (none plugged in)" : "Learn a Pedal or Pad", learnMenu, ! ports.isEmpty());
+        m.addSubMenu (ports.isEmpty() ? "Learn a Pedal, Pad or Knob (none plugged in)" : "Learn a Pedal, Pad or Knob", learnMenu, ! ports.isEmpty());
         m.addSeparator();
         m.addItem (rename, "Rename...");
         m.addItem (options, "Track Options...");
@@ -871,6 +1029,25 @@ private:
     Label of;
     LayerChips chips;
     TextButton undo, redo, half, reverse, stop;
+    /** One of the four knobs: right-click opens its menu. */
+    struct LoopKnob : Knob
+    {
+        LoopKnob() : Knob (false) {}
+        void mouseDown (const MouseEvent& e) override   { menu = e.mods.isPopupMenu(); if (! menu) Knob::mouseDown (e); else if (onMenu) onMenu(); }
+        void mouseDrag (const MouseEvent& e) override   { if (! menu) Knob::mouseDrag (e); }
+        void mouseUp (const MouseEvent& e) override     { if (! menu) Knob::mouseUp (e); menu = false; }
+        void paint (Graphics& g) override
+        {
+            // Filter's off in the middle, and fills from there.
+            getProperties().set ("fromMiddle", middle);
+            Knob::paint (g);
+        }
+        std::function<void()> onMenu;
+        bool middle = false, menu = false;
+    };
+    std::array<LoopKnob, 4> knobs;
+    std::array<Label, 4> knobNames;
+    std::array<AudioProcessorParameter*, 4> turning {};   // what's being dragged, so a lane lets go for the whole drag
     Slider volume;
 };
 
