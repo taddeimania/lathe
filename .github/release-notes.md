@@ -3,6 +3,20 @@ a template, and records. It hosts VST3 plug-ins, has a mixer with return
 tracks and sends, routes audio and MIDI to and from your interface, and exports
 a mix and stems. It doesn't try to do everything else.
 
+## New in 0.34.0
+
+Turn your loops into a song.
+
+- **Keep as Scene:** like what's playing? Keep it, carry on, change things, and keep another: verse, chorus, bridge. Your
+  scenes sit along the top of the Looper, one click away.
+- **Print:** press **R** in the Looper and every ring is recorded as you hear it, effects included, onto a track of its own
+  in the arrangement. So is what you play on top.
+- **Split a loop's layers** onto rings of their own, to mix them apart. It happens while they play, without a break.
+- **Fold rings together** to free some up: several loops become one, as they sounded together.
+- **Put any audio clip on a ring** and jam on top of it. Drag it from the song, or drop in a file. Drag a ring out to
+  the arrangement, too.
+- **The AI assistant** can do all of this except print. Recording stays yours.
+
 ## New in 0.33.0
 
 The Looper gets four knobs on every ring, and your controller becomes part of it.
