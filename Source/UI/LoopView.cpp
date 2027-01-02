@@ -1,7 +1,9 @@
 #include "LoopView.h"
 #include "AutomationLane.h"
+#include "Arrangement.h"
 #include "../Control/ControlSurfaces.h"
 #include "../Devices/LoopEffects.h"
+#include "../Devices/Sampler.h"
 
 namespace lathe
 {
@@ -693,6 +695,22 @@ public:
 
     void setPlan (const looplayout::Plan& p)   { plan = p; resized(); }
 
+    /** Something's being dragged over it. */
+    void setDropping (bool d)   { if (dropping != d) { dropping = d; repaint(); } }
+    /** It's being folded: how far that is, and how long it still takes. */
+    void setFolding (const Engine::FoldStatus& s)
+    {
+        const bool in = s.going && std::find (s.tracks.begin(), s.tracks.end(), track->id) != s.tracks.end();
+        const auto f = in ? (float) s.progress : -1.0f;
+        const auto words = ! in ? String() : "Folding, " + String (jmax (1, roundToInt (std::ceil (s.secondsLeft)))) + " s";
+        if (std::abs (f - folding) > 0.004f || words != foldWords)
+        {
+            folding = f;
+            foldWords = words;
+            repaint (0, 0, getWidth(), looplayout::header + 3);
+        }
+    }
+
     void paint (Graphics& g) override
     {
         const auto r = getLocalBounds().toFloat();
@@ -709,9 +727,17 @@ public:
         g.setFont (theme::font (13.0f, true));
         auto text = top.reduced (8, 0);
         g.drawText (String (number), text.removeFromRight (16), Justification::centredRight, false);
-        g.drawText (track->name, text, Justification::centredLeft, true);
-        g.setColour (ctx.isSelected (track->id) ? theme::accent : theme::border);
-        g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+        if (folding >= 0.0f)
+        {
+            g.setColour (theme::control);
+            g.fillRect (0, looplayout::header, getWidth(), 3);
+            g.setColour (theme::accent);
+            g.fillRect (0.0f, (float) looplayout::header, (float) getWidth() * folding, 3.0f);
+            g.setColour (theme::textOn (track->colour));
+        }
+        g.drawText (folding >= 0.0f ? foldWords : track->name, text, Justification::centredLeft, true);
+        g.setColour (dropping || ctx.isSelected (track->id) ? theme::accent : theme::border);
+        g.drawRoundedRectangle (r.reduced (dropping ? 1.0f : 0.5f), 3.0f, dropping ? 2.0f : 1.0f);
     }
 
     void resized() override
@@ -763,6 +789,22 @@ public:
             showMenu();
         else
             ctx.selectTrack (track->id);   // its plug-ins show below
+    }
+    /** By its name: the loop, to another ring, the arrangement or the Launch view. */
+    void mouseDrag (const MouseEvent& e) override
+    {
+        auto* container = DragAndDropContainer::findParentDragContainerFor (this);
+        if (e.mods.isPopupMenu() || e.getMouseDownY() >= looplayout::header || e.getDistanceFromDragStart() < 5 || container == nullptr
+            || container->isDragAndDropActive() || ! canCopy())
+            return;
+        auto drag = std::make_shared<ClipDrag>();
+        drag->fromSession = drag->copies = true;
+        drag->slots = { { track->id, status.row } };
+        drag->items = ctx.edit.slotItems (drag->slots, drag->topTrack, drag->topRow);
+        ctx.clipDrag = drag;
+        const auto area = getLocalBounds().removeFromTop (looplayout::header);
+        const auto offset = area.getPosition() - e.getMouseDownPosition();
+        container->startDragging (ClipDrag::description, this, ScaledImage (createComponentSnapshot (area).convertedToFormat (Image::ARGB)), false, &offset, &e.source);
     }
     void mouseDoubleClick (const MouseEvent& e) override   { if (e.y < looplayout::header) renameTrack (ctx, track); }
 
@@ -859,6 +901,12 @@ private:
         });
     }
 
+    /** There's a clip that's all there, to copy somewhere. */
+    bool canCopy() const
+    {
+        return status.row >= 0 && ctx.edit.slotClip (*track, status.row) != nullptr && ! status.busy && ! isRecordingState (status.state) && status.state != State::adding;
+    }
+
     void showState()
     {
         const auto* l = face.loop();
@@ -897,7 +945,10 @@ private:
                 view.say (before == State::adding ? name + " keeps the layer. Hold to undo it."
                                                   : name + " is looping. Tap to add a layer, double-tap to stop.");
                 break;
-            case State::stopped:    view.say (name + " stopped. Tap to play it again, or hold to clear it."); break;
+            case State::stopped:
+                if (before == State::empty)
+                    break;   // (a clip put on it: that's been said)
+                view.say (name + " stopped. Tap to play it again, or hold to clear it."); break;
             case State::empty:
                 // (holding a stopped loop plays it first, then clears it)
                 if (before == State::stopped || before == State::playing || before == State::starting || before == State::adding)
@@ -909,7 +960,8 @@ private:
     void showMenu()
     {
         ctx.selectTrack (track->id);
-        enum { addLayer = 1, undoLayer, redoLayer, playStop, clear, halfSpeed, backwards, once, whenTapped, whenHeard, rename, options, learnBase = 1000, inputs = 2000000 };
+        enum { addLayer = 1, undoLayer, redoLayer, playStop, clear, halfSpeed, backwards, once, whenTapped, whenHeard, rename, options, split, toArrange, foldAll, foldStop,
+               foldWith = 200, learnBase = 1000, inputs = 2000000 };
         const auto* l = face.loop();
         const auto st = status.state;
         const bool steady = l != nullptr && ! status.busy && ! isRecordingState (st) && st != State::adding;
@@ -929,6 +981,31 @@ private:
         begins.addItem (whenTapped, "When I Tap", true, ! track->loopSetup.onSound);
         begins.addItem (whenHeard, "When I Play", true, track->loopSetup.onSound);
         m.addSubMenu ("Recording Starts", begins);
+        int heardLayers = 0;
+        if (l != nullptr)
+            for (auto& x : l->layers)
+                heardLayers += x.undone ? 0 : 1;
+        PopupMenu after;
+        after.addItem (split, "Split Layers to Rings", steady && heardLayers > 1);
+        PopupMenu fold;
+        int others = 0;
+        const auto rings = ctx.edit.rings();
+        for (size_t i = 0; i < rings.size(); ++i)
+            if (rings[i] != track && ctx.engine.getLoopStatus (rings[i]->id).state == State::playing)
+            {
+                fold.addItem (foldWith + (int) i, String ((int) i + 1) + "  " + rings[i]->name);
+                ++others;
+            }
+        if (others > 1)
+        {
+            fold.addSeparator();
+            fold.addItem (foldAll, "All That Are Playing");
+        }
+        if (ctx.engine.getFoldStatus().going)
+            after.addItem (foldStop, "Cancel Folding");
+        else
+            after.addSubMenu ("Fold Into This Ring", fold, st == State::playing && others > 0);
+        after.addItem (toArrange, "Copy to Arrangement at Start Marker", canCopy());
         auto from = std::make_shared<ComboBox>();
         fillAudioInputs (*from, ctx.edit, *track, ctx.engine.getInputChannelNames().size());
         PopupMenu sources;
@@ -943,6 +1020,10 @@ private:
             sources.addItem (std::move (item));
         }
         m.addSubMenu ("Record From", sources);
+        m.addSeparator();
+        for (PopupMenu::MenuItemIterator it (after, false); it.next();)
+            m.addItem (it.getItem());
+        m.addSeparator();
 
         PopupMenu learnMenu;
         const auto ports = ctx.surfaces != nullptr ? ctx.surfaces->controllerPorts() : StringArray();
@@ -964,7 +1045,7 @@ private:
         m.addItem (rename, "Rename...");
         m.addItem (options, "Track Options...");
 
-        m.showMenuAsync (PopupMenu::Options(), [safe = SafePointer<RingCard> (this), from, ports] (int r)
+        m.showMenuAsync (PopupMenu::Options(), [safe = SafePointer<RingCard> (this), from, ports, rings] (int r)
         {
             if (safe == nullptr || r == 0)
                 return;
@@ -986,8 +1067,35 @@ private:
                 return;
             }
             safe->view.prepare();
+            if (r == foldAll || r >= foldWith)
+            {
+                std::vector<int> ids;
+                for (size_t i = 0; i < rings.size(); ++i)
+                    if (r == foldAll ? rings[i].get() != &t && c.engine.getLoopStatus (rings[i]->id).state == State::playing : (int) i == r - foldWith)
+                        ids.push_back (rings[i]->id);
+                if (const auto why = c.engine.startFold (t.id, ids); why.isNotEmpty())
+                    safe->view.say (why);
+                return;
+            }
             switch (r)
             {
+                case split:
+                {
+                    const auto name = t.name;
+                    auto& v = safe->view;
+                    const auto why = c.engine.splitLoop (t.id, safe->status.row);   // (the cards change: nothing of this one's after it)
+                    v.say (why.isNotEmpty() ? why : "Each layer of \"" + name + "\" has a ring of its own now, with its own level and effects.");
+                    break;
+                }
+                case foldStop:   c.engine.cancelFold ("Folding was cancelled. Nothing was changed."); break;
+                case toArrange:
+                {
+                    int topTrack = 0, topRow = 0;
+                    const auto items = c.edit.slotItems ({ { t.id, safe->status.row } }, topTrack, topRow);
+                    safe->view.step ("Copied \"" + t.name + "\" to the arrangement", [&] { c.edit.placeOnArrangement (items, topTrack, c.edit.insertMarker); });
+                    safe->view.say ("Copied to the arrangement at the start marker. Tab shows it.");
+                    break;
+                }
                 case addLayer:   c.engine.loopAction (t.id, A::layer); break;
                 case undoLayer:  c.engine.pressRingButton (t.id, B::undo); break;
                 case redoLayer:  c.engine.pressRingButton (t.id, B::redo); break;
@@ -1024,7 +1132,9 @@ private:
     const int number;
     looplayout::Plan plan;
     Engine::LoopStatus status;
-    bool told = false;
+    bool told = false, dropping = false;
+    float folding = -1.0f;   // how much is in, or -1
+    String foldWords;
     ComboBox bars, beats;
     Label of;
     LayerChips chips;
@@ -1493,6 +1603,170 @@ private:
 };
 
 //==============================================================================
+/** The song's scenes, in the toolbar: click one to go to it. The ones that don't fit are behind the last button. */
+class LoopView::SceneBar : public Component, public SettableTooltipClient
+{
+public:
+    explicit SceneBar (LoopView& v) : view (v), ctx (v.ctx) {}
+
+    void update()
+    {
+        rows.clear();
+        for (int i = 0; i < (int) ctx.edit.scenes.size(); ++i)
+            if (std::any_of (ctx.edit.tracks.begin(), ctx.edit.tracks.end(), [&] (auto& t) { return ctx.edit.slotClip (*t, i) != nullptr; }))
+                rows.push_back (i);
+        repaint();
+    }
+
+    /** The scene every ring that's going plays, or -1. */
+    void tick()
+    {
+        int now = -1;
+        for (auto& ref : ctx.engine.playingClips())
+        {
+            if (now >= 0 && ref.row != now) { now = -1; break; }
+            now = ref.row;
+        }
+        if (now != playing)
+        {
+            playing = now;
+            repaint();
+        }
+    }
+
+    void paint (Graphics& g) override
+    {
+        g.setFont (theme::font (12.0f));
+        const auto chips = layout();
+        for (auto& [r, row] : chips)
+        {
+            const bool on = row >= 0 && row == playing;
+            g.setColour (on ? theme::accent : row >= 0 && row == over ? theme::control.brighter (0.15f) : theme::control);
+            g.fillRoundedRectangle (r.toFloat(), 3.0f);
+            g.setColour (on ? theme::textDark : theme::text);
+            g.drawText (row >= 0 ? ctx.edit.sceneName (row) : String ("..."), r.reduced (row >= 0 ? 6 : 0, 0), Justification::centred, true);
+        }
+    }
+
+    void mouseMove (const MouseEvent& e) override   { setOver (rowAt (e.getPosition())); }
+    void mouseExit (const MouseEvent&) override     { setOver (-2); }
+    void mouseDown (const MouseEvent& e) override
+    {
+        const int row = rowAt (e.getPosition());
+        if (row == -1)
+            showAll();
+        else if (row >= 0 && e.mods.isPopupMenu())
+            showMenu (row);
+        else if (row >= 0)
+            launch (row);
+    }
+
+private:
+    /** Each chip and its scene; -1 is the button with the rest behind it. */
+    std::vector<std::pair<Rectangle<int>, int>> layout() const
+    {
+        std::vector<std::pair<Rectangle<int>, int>> out;
+        constexpr int more = 24, space = 4;
+        int x = 0;
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            const int w = jlimit (44, 110, roundToInt (GlyphArrangement::getStringWidth (theme::font (12.0f), ctx.edit.sceneName (rows[i]))) + 16);
+            if (x + w > getWidth() - (i + 1 < rows.size() ? more + space : 0))
+            {
+                if (getWidth() - x >= more)
+                    out.push_back ({ { x, 0, more, getHeight() }, -1 });
+                break;
+            }
+            out.push_back ({ { x, 0, w, getHeight() }, rows[i] });
+            x += w + space;
+        }
+        return out;
+    }
+    int rowAt (Point<int> p) const
+    {
+        for (auto& [r, row] : layout())
+            if (r.contains (p))
+                return row;
+        return -2;
+    }
+    void setOver (int row)
+    {
+        if (row == over)
+            return;
+        over = row;
+        setTooltip (row >= 0 ? "Play " + ctx.edit.sceneName (row) + " from the next start point. Right-click to rename, replace or remove it."
+                             : row == -1 ? String ("The rest of the scenes") : String());
+        repaint();
+    }
+    void launch (int row)
+    {
+        view.prepare();
+        ctx.engine.launchScene (row);
+        view.say (ctx.edit.sceneName (row) + (ctx.engine.isPlaying() ? " comes in on the next start point." : " plays."));
+    }
+    void showAll()
+    {
+        PopupMenu m;
+        for (int row : rows)
+            m.addItem (row + 1, ctx.edit.sceneName (row), true, row == playing);
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (this), [safe = SafePointer<SceneBar> (this)] (int r)
+        {
+            if (safe != nullptr && r > 0 && r <= (int) safe->ctx.edit.scenes.size())
+                safe->launch (r - 1);
+        });
+    }
+    void showMenu (int row)
+    {
+        PopupMenu m;
+        const auto going = ctx.engine.playingClips();
+        m.addSectionHeader (ctx.edit.sceneName (row));
+        m.addItem (1, "Play");
+        m.addItem (2, "Rename...");
+        m.addItem (3, "Replace with What's Playing", ! going.empty() && ! ctx.engine.isLoopGoingIn()
+                                                         && std::none_of (going.begin(), going.end(), [row] (auto& r) { return r.row == row; }));
+        m.addSeparator();
+        m.addItem (4, "Remove Scene");
+        m.showMenuAsync (PopupMenu::Options(), [safe = SafePointer<SceneBar> (this), uid = ctx.edit.scenes[(size_t) row].uid] (int r)
+        {
+            if (safe == nullptr || r == 0)
+                return;
+            auto& edit = safe->ctx.edit;
+            const int at = edit.sceneIndex (uid);
+            if (at < 0)
+                return;
+            const auto name = edit.sceneName (at);
+            if (r == 1)
+                safe->launch (at);
+            else if (r == 2)
+                askForText ("Rename scene", {}, edit.scenes[(size_t) at].name, [context = &safe->ctx, uid] (const String& s)
+                {
+                    if (const int i = context->edit.sceneIndex (uid); i >= 0)
+                    {
+                        context->edit.scenes[(size_t) i].name = s.trim();
+                        context->edit.changed();
+                    }
+                }, true);
+            else if (r == 3)
+            {
+                bool done = false;
+                safe->view.step ("Replaced " + name + " with what's playing", [&] { done = edit.keepOverScene (at, safe->ctx.engine.playingClips()); });
+                safe->view.say (done ? name + " is what's playing now. Undo brings back what it was." : String ("Nothing's playing."));
+            }
+            else
+            {
+                safe->view.step ("Removed " + name, [&] { edit.removeScene (at); });
+                safe->view.say ("Removed " + name + ". Undo brings it back.");
+            }
+        });
+    }
+
+    LoopView& view;
+    AppContext& ctx;
+    std::vector<int> rows;      // scenes with something in them
+    int playing = -1, over = -2;
+};
+
+//==============================================================================
 LoopView::LoopView (AppContext& c) : ctx (c)
 {
     auto label = [this] (Label& l, const String& t)
@@ -1542,6 +1816,24 @@ LoopView::LoopView (AppContext& c) : ctx (c)
     addButton.setTooltip ("Add a ring (up to " + String (loopview::kMaxRings) + ")");
     addButton.onClick = [this] { addRing(); };
     addAndMakeVisible (addButton);
+
+    keepButton.setWantsKeyboardFocus (false);
+    keepButton.setTooltip ("Keep what's playing as a scene: a row of the Launch view. Carry on, change things, and keep another.");
+    keepButton.onClick = [this]
+    {
+        prepare();
+        ctx.engine.keepScene();
+    };
+    addAndMakeVisible (keepButton);
+    styleToggle (printButton, "Print", theme::record, "Record every ring as you hear it, effects included, onto tracks in the arrangement  (R)");
+    printButton.onClick = [this]
+    {
+        prepare();
+        ctx.engine.toggleRecord();
+    };
+    addAndMakeVisible (printButton);
+    sceneBar = std::make_unique<SceneBar> (*this);
+    addAndMakeVisible (*sceneBar);
 
     holder.setInterceptsMouseClicks (false, true);
     addAndMakeVisible (holder);
@@ -1595,7 +1887,8 @@ void LoopView::refresh()
     for (auto* c : cards)
         c->update();
     const bool any = ! rings.empty();
-    for (auto* c : std::initializer_list<Component*> { &startLabel, &startBox, &beginsLabel, &beginsBox, &afterLabel, &afterBox, &addButton, &holder, input.get(), strip.get() })
+    for (auto* c : std::initializer_list<Component*> { &startLabel, &startBox, &beginsLabel, &beginsBox, &afterLabel, &afterBox, &addButton, &holder, input.get(), strip.get(),
+                                                           &keepButton, &printButton, sceneBar.get() })
         c->setVisible (any);
     setUpCard->setVisible (! any);
     addButton.setEnabled ((int) rings.size() < loopview::kMaxRings);
@@ -1604,6 +1897,7 @@ void LoopView::refresh()
     if (any)
         beginsBox.setSelectedId (rings.front()->loopSetup.onSound ? 2 : 1, dontSendNotification);
     note.setText (any && ctx.edit.hasTempoLane() ? "The tempo changes in this song, so only Free loops can be recorded." : "", dontSendNotification);
+    sceneBar->update();
     input->update();
     setUpCard->update();
     std::vector<Strip::Row> rows;
@@ -1619,11 +1913,13 @@ void LoopView::tick()
     numberKeysChanged();
     float level = 0.0f;
     std::vector<Strip::Row> rows;
+    const auto folding = ctx.engine.getFoldStatus();
     for (auto* c : cards)
     {
         const auto st = ctx.engine.getLoopStatus (c->track->id, true);
         level = jmax (level, st.level);
         c->tick (st);
+        c->setFolding (folding);
         rows.push_back ({ c->track, st });
     }
     if (input->isVisible())
@@ -1632,6 +1928,111 @@ void LoopView::tick()
         strip->show (std::move (rows));
     if (setUpCard->isVisible())
         setUpCard->update();   // an interface plugged in meanwhile
+    sceneBar->tick();
+    printButton.setToggleState (ctx.engine.isPrinting(), dontSendNotification);
+}
+
+//==============================================================================
+//==============================================================================
+int LoopView::ringAt (Point<int> p) const
+{
+    if (holder.isVisible() && holder.getBounds().contains (p))
+        for (int i = 0; i < cards.size(); ++i)
+            if (cards[i]->getBounds().contains (p - holder.getPosition()))
+                return i;
+    return -1;
+}
+
+void LoopView::dropOver (int ring)
+{
+    dropRing = ring;
+    for (int i = 0; i < cards.size(); ++i)
+        cards[i]->setDropping (i == ring);
+}
+
+bool LoopView::isInterestedInDragSource (const SourceDetails& d)
+{
+    return ctx.clipDrag != nullptr && d.description.toString() == ClipDrag::description;
+}
+
+void LoopView::itemDropped (const SourceDetails& d)
+{
+    const int ring = ringAt (d.localPosition);
+    dropOver (-1);
+    const auto drag = ctx.clipDrag;
+    ctx.clipDrag = nullptr;
+    if (drag == nullptr || drag->items.empty())
+        return;
+    if (ring < 0)
+    {
+        say (cards.isEmpty() ? "Set up the rings first, then drop it on one." : "Drop it on a ring.");
+        return;
+    }
+    // Several go on the rings from there on.
+    std::vector<int> ids;
+    for (int i = ring; i < cards.size(); ++i)
+        ids.push_back (cards[i]->track->id);
+    if (drag->copies && drag->slots.count ({ ids.front(), drag->topRow }) > 0)
+        return;   // put back where it was
+    for (size_t i = 0; i < drag->items.size() && i < ids.size(); ++i)
+        if (! putOnRing (ctx, ids[i], drag->items[i].clip, ! drag->fromSession))
+            return;
+    if (drag->items.size() > ids.size())
+        say ("There were only rings for " + String ((int) ids.size()) + " of them.");
+}
+
+bool LoopView::isInterestedInFileDrag (const StringArray& files)
+{
+    return std::any_of (files.begin(), files.end(), [] (const String& f) { return devices::sampler::isAudioFile (File (f)); });
+}
+
+void LoopView::filesDropped (const StringArray& files, int x, int y)
+{
+    const int ring = ringAt ({ x, y });
+    dropOver (-1);
+    if (ring < 0)
+    {
+        say (cards.isEmpty() ? "Set up the rings first, then drop the file on one." : "Drop the file on a ring.");
+        return;
+    }
+    Array<File> audio;
+    std::vector<int> ids;
+    for (auto& f : files)
+        if (devices::sampler::isAudioFile (File (f)) && ring + audio.size() < cards.size())
+        {
+            ids.push_back (cards[ring + audio.size()]->track->id);
+            audio.add (File (f));
+        }
+    copyAudioIntoProject (ctx, audio, [safe = SafePointer<LoopView> (this), audio, ids] (std::vector<File> imported, StringArray errors, bool cancelled)
+    {
+        if (safe == nullptr)
+            return;
+        auto& context = safe->ctx;
+        if (cancelled)
+        {
+            for (auto& f : imported)
+                f.deleteFile();
+            safe->say ("Import cancelled. Nothing was added.");
+            return;
+        }
+        for (int i = 0; i < audio.size(); ++i)
+        {
+            const auto file = i < (int) imported.size() ? imported[(size_t) i] : File();
+            auto src = file.existsAsFile() ? context.pool.get (file) : nullptr;
+            if (src == nullptr)
+            {
+                safe->say (errors[i].isNotEmpty() ? errors[i] : "Couldn't import " + audio[i].getFileName());
+                return;
+            }
+            Clip c;
+            c.kind = ClipKind::audio;
+            c.name = audio[i].getFileNameWithoutExtension();
+            c.file = file;
+            c.length = (double) src->lengthInSamples / context.edit.slotSamplesPerBeat (c, src->sampleRate);
+            if (! putOnRing (context, ids[(size_t) i], c, false))
+                return;
+        }
+    });
 }
 
 //==============================================================================
@@ -1756,7 +2157,7 @@ void LoopView::resized()
     addButton.setBounds (bar.removeFromRight (64));
     bar.removeFromRight (8);
     // On a narrow window the words in front of the menus go; what they say is in the menus' tips.
-    const bool words = getWidth() >= 820;
+    const bool words = getWidth() >= 1180;
     for (auto [l, b, lw, bw] : { std::tuple<Label*, ComboBox*, int, int> { &startLabel, &startBox, 92, 76 }, { &beginsLabel, &beginsBox, 104, 100 }, { &afterLabel, &afterBox, 98, 100 } })
     {
         l->setBounds (words ? bar.removeFromLeft (lw) : Rectangle<int>());
@@ -1764,7 +2165,16 @@ void LoopView::resized()
         b->setBounds (bar.removeFromLeft (bw));
         bar.removeFromLeft (4);
     }
-    note.setBounds (bar);
+    printButton.setBounds (bar.removeFromRight (54));
+    bar.removeFromRight (4);
+    keepButton.setBounds (bar.removeFromRight (106));
+    bar.removeFromRight (8);
+    bar.removeFromLeft (6);
+    if (note.getText().isNotEmpty())
+        note.setBounds (bar.removeFromLeft (jmax (0, bar.getWidth() - 28)));
+    else
+        note.setBounds ({});
+    sceneBar->setBounds (bar);
     setUpCard->setBounds (r);
 
     const auto p = plan (getWidth(), getHeight(), cards.size());

@@ -423,6 +423,9 @@ bool Engine::applyLoopEvent (LoopRing& r, const Event& e)
 
 int Engine::serviceLoops()
 {
+    serviceFold();
+    if (keepSince != 0)
+        keepScene (keepName);
     if (loopRings.empty())
     {
         checkWaitingTempo();
@@ -584,6 +587,377 @@ void Engine::waitForLoopFiles()
                 Thread::sleep (1);
     if (loopFeeder != nullptr && loopFeeder->wanted)
         loopFeeder->feed();
+}
+
+//==============================================================================
+// Loops into songs (docs/looper-engine.md, "Into a song")
+
+std::vector<Edit::SlotRef> Engine::playingClips() const
+{
+    std::vector<Edit::SlotRef> out;
+    if (edit != nullptr)
+        for (auto& t : edit->tracks)
+            if (const auto st = getSessionStatus (t->id); st.playing >= 0)
+                out.push_back ({ t->id, st.playing });
+    return out;
+}
+
+bool Engine::isLoopGoingIn()
+{
+    if (edit != nullptr)
+        for (auto& t : edit->rings())
+        {
+            const auto st = getLoopStatus (t->id);
+            if (st.state == State::closing || (st.busy && st.state != State::recording && st.state != State::adding))
+                return true;
+        }
+    return false;
+}
+
+String Engine::keepScene (const String& name, int* rowOut)
+{
+    if (rowOut != nullptr)
+        *rowOut = -1;
+    auto said = [this] (const String& s) { status (s); return s; };
+    if (edit == nullptr)
+        return {};
+    const auto now = jmax ((uint32) 1, Time::getMillisecondCounter());
+    if (isLoopGoingIn() && (keepSince == 0 || now - keepSince < 15000))
+    {
+        // A loop that's just closing belongs to what's playing.
+        if (keepSince != 0)
+            return {};
+        keepSince = now;
+        keepName = name;
+        return said ("The scene is kept as soon as the loop that's closing is in.");
+    }
+    keepSince = 0;
+    const auto going = playingClips();
+    if (going.empty())
+        return said ("Nothing's playing. Play the loops you want in the scene, then keep them.");
+    bool without = false;
+    for (auto& t : edit->rings())
+    {
+        const auto st = getLoopStatus (t->id).state;
+        without = without || st == State::recording || st == State::adding;
+    }
+    edit->commitUndoStep();
+    const int row = edit->keepAsScene (going, name);
+    if (row < 0)
+        return said ("There's no room for another scene: a song can have at most " + String (Edit::kMaxScenes) + ".");
+    edit->labelNextStep ("Kept what's playing as " + edit->sceneName (row), false);
+    edit->changed();
+    edit->commitUndoStep();
+    rebuild();
+    edit->needsRebuild = false;
+    if (rowOut != nullptr)
+        *rowOut = row;
+    return said ("Kept as " + edit->sceneName (row) + (without ? ", without what's still being recorded." : ". Carry on: changing the loops leaves it as it is."));
+}
+
+int Engine::ringRow (const Track& t)
+{
+    const auto st = getLoopStatus (t.id);
+    if (st.row >= 0)
+        return st.row;
+    for (auto& r : edit->rings())
+        if (const int row = getLoopStatus (r->id).row; row >= 0)
+            return row;   // beside the others
+    return 0;
+}
+
+namespace
+{
+    bool isGoingIn (State s) noexcept   { return s == State::listening || s == State::armed || s == State::recording || s == State::closing || s == State::adding; }
+}
+
+String Engine::splitLoop (int trackId, int row)
+{
+    auto t = edit != nullptr ? edit->findTrack (trackId) : nullptr;
+    if (t == nullptr)
+        return "That ring isn't there anymore.";
+    const auto st = getLoopStatus (trackId);
+    if (st.busy || isGoingIn (st.state))
+        return "Finish recording on \"" + t->name + "\" first, then split it.";
+    if (const auto why = edit->whyNotSplit (*t, row); why.isNotEmpty())
+        return why;
+    edit->commitUndoStep();
+    const auto made = edit->splitLayers (t, row, [this] (const PluginDescription& d, const MemoryBlock& state, bool separate)
+    {
+        String error;
+        return makeSlot (d, state, error, separate);
+    });
+    edit->labelNextStep ("Split the layers of \"" + t->name + "\" onto " + String ((int) made.size() + 1) + " rings", false);
+    edit->changed();
+    edit->commitUndoStep();
+    if (getSessionStatus (trackId).playing == row)
+    {
+        loopJoins.clear();
+        loopJoins.push_back ({ trackId, row, -1, LoopJoin::kAsItWas, {} });
+        for (auto& m : made)
+        {
+            auto silence = std::make_shared<LoopPlay>();
+            silence->length = 48000.0;
+            loopJoins.push_back ({ m->id, row, trackId, LoopJoin::kAsItWas, std::move (silence) });
+        }
+    }
+    rebuild();
+    loopJoins.clear();
+    edit->needsRebuild = false;
+    return {};
+}
+
+String Engine::putOnRing (const std::shared_ptr<Track>& ring, const Clip& source, bool fromArrangement)
+{
+    if (edit == nullptr || ring == nullptr || ! ring->looper)
+        return "That isn't a ring.";
+    const auto st = getLoopStatus (ring->id);
+    if (st.busy || isGoingIn (st.state))
+        return "Finish recording on \"" + ring->name + "\" first.";
+    if (source.kind != ClipKind::audio)
+        return "Only audio goes on a ring, and \"" + source.name + "\" is MIDI. Have the ring record its track instead: right-click the ring and choose Record From, then play the clip and tap the ring.";
+    const auto file = source.isLoop() ? nullptr : pool.get (source.file);
+    String why;
+    auto loop = edit->loopFrom (source, fromArrangement, file != nullptr ? file->lengthInSamples : 0, file != nullptr ? file->sampleRate : 0.0, why);
+    if (! loop)
+        return why;
+    edit->ensureScenes();
+    const int row = ringRow (*ring);
+    const bool had = edit->slotClip (*ring, row) != nullptr;
+    edit->commitUndoStep();
+    loop->launch.loop = ! ring->loopSetup.once;
+    edit->setSlotClip (*ring, row, *loop);
+    edit->labelNextStep ("Put \"" + source.name + "\" on \"" + ring->name + "\"", false);
+    edit->changed();
+    edit->commitUndoStep();
+    rebuild();
+    edit->needsRebuild = false;
+    if (playing)
+        launchSlot (ring->id, row);
+    status ("\"" + source.name + "\" is on \"" + ring->name + "\"" + (playing ? " and comes in on the next start point." : ". Tap the ring to play it.")
+            + (had ? " Undo brings back the loop that was there." : ""));
+    return {};
+}
+
+//==============================================================================
+String Engine::startFold (int intoTrackId, const std::vector<int>& trackIds)
+{
+    if (edit == nullptr)
+        return "There's no song open.";
+    if (foldJob != nullptr)
+        return "Some rings are being folded already. Wait until that's done.";
+    if (! playing)
+        return "Play the loops first: folding records them together, as they sound.";
+    if (edit->hasTempoLane())
+        return "This song's tempo changes, so loops can't be folded in it.";
+    auto job = std::make_unique<FoldJob>();
+    job->into = intoTrackId;
+    job->tempo = edit->tempo;
+    job->rate = deviceRate.load();
+    auto ids = trackIds;
+    ids.insert (ids.begin(), intoTrackId);
+    std::vector<double> periods;
+    for (int id : ids)
+    {
+        if (std::find (job->ids.begin(), job->ids.end(), id) != job->ids.end())
+            continue;
+        const auto t = edit->findTrack (id);
+        if (t == nullptr || ! t->looper)
+            return "That isn't a ring.";
+        const auto st = getLoopStatus (id);
+        const auto name = "\"" + t->name + "\"";
+        if (st.busy || isGoingIn (st.state))
+            return "Finish recording on " + name + " first, then fold it.";
+        const auto* c = st.row >= 0 ? edit->slotClip (*t, st.row) : nullptr;
+        if (st.state != State::playing || c == nullptr || ! c->isLoop())
+            return name + " isn't playing. Only loops that are playing can be folded together.";
+        if (c->loop.isFree())
+            return name + " is a Free loop, which doesn't go by the bars, so it never comes round together with the others.";
+        if (! c->launch.loop)
+            return name + " plays once a tap, so it can't be folded.";
+        job->ids.push_back (id);
+        job->rows.push_back (st.row);
+        job->clips.push_back (*c);
+        periods.push_back (c->length);
+        if (id == intoTrackId)
+            job->beatsInBar = c->loop.beatsInBar;
+    }
+    if (job->ids.size() < 2)
+        return "Folding needs two or more rings that are playing.";
+    const auto every = loopview::togetherEvery (periods);
+    job->beats = every.value_or (0.0);
+    job->length = job->beats * 60.0 / job->tempo * job->rate;
+    constexpr double kLongest = 300.0;
+    if (! every || job->length / job->rate > kLongest)
+        return "Those loops only come round together every " + (every ? String (roundToInt (job->length / job->rate / 60.0)) + " minutes" : String ("once in a very long while"))
+               + ", and a fold can be at most " + String (roundToInt (kLongest / 60.0)) + " minutes. Fold ones whose lengths fit together.";
+    job->whole = Cycle { job->length }.whole();
+    job->fade = seamFade (job->rate, job->length);
+    job->sum.setSize (2, (int) job->whole + job->fade);
+    job->sum.clear();
+    if (! readFoldTimes (*job, job->launched))
+        return "One of those loops isn't playing yet. Try again when they all are.";
+    {
+        const ScopedLock sl (graphLock);
+        foldJob = std::move (job);
+    }
+    const auto into = edit->findTrack (intoTrackId);
+    status ("Folding " + String ((int) foldJob->ids.size()) + " rings into \"" + into->name + "\": it takes " + String (roundToInt (std::ceil (foldJob->length / foldJob->rate)))
+            + " seconds, once round of all of them. Keep playing.");
+    return {};
+}
+
+Engine::FoldStatus Engine::getFoldStatus() const
+{
+    FoldStatus s;
+    if (foldJob == nullptr)
+        return s;
+    s.going = true;
+    s.into = foldJob->into;
+    s.tracks = foldJob->ids;
+    const double all = jmax (1, foldJob->sum.getNumSamples()), got = jmin (all, (double) foldJob->got.load());
+    s.progress = got / all;
+    s.secondsLeft = (all - got) / foldJob->rate;
+    return s;
+}
+
+void Engine::cancelFold (const String& why)
+{
+    std::unique_ptr<FoldJob> old;
+    {
+        const ScopedLock sl (graphLock);
+        old = std::move (foldJob);
+    }
+    if (old != nullptr && why.isNotEmpty())
+        status (why);
+}
+
+void Engine::serviceFold()
+{
+    if (foldJob == nullptr)
+        return;
+    auto& job = *foldJob;
+    if (edit == nullptr || ! playing)
+    {
+        cancelFold ("The song stopped, so the rings weren't folded. Nothing was changed.");
+        return;
+    }
+    std::vector<int64> launched;
+    std::shared_ptr<Track> into;
+    String changed;
+    for (size_t i = 0; i < job.ids.size() && changed.isEmpty(); ++i)
+    {
+        const auto t = edit->findTrack (job.ids[i]);
+        const auto* c = t != nullptr ? edit->slotClip (*t, job.rows[i]) : nullptr;
+        if (i == 0)
+            into = t;
+        if (c == nullptr)
+            changed = "a loop was taken away";
+        else if (c->layers != job.clips[i].layers || c->loop != job.clips[i].loop || getLoopStatus (job.ids[i]).state != State::playing)
+            changed = "\"" + t->name + "\" changed";
+    }
+    if (changed.isEmpty() && (std::abs (edit->tempo - job.tempo) > 1.0e-9 || edit->hasTempoLane()))
+        changed = "the tempo changed";
+    if (changed.isEmpty() && (! readFoldTimes (job, launched) || launched != job.launched || ! exactlyEqual (job.rate, deviceRate.load())))
+        changed = "one of them started again";
+    if (changed.isNotEmpty())
+    {
+        cancelFold ("The rings weren't folded: " + changed + " while they were being recorded. Nothing was lost.");
+        return;
+    }
+    if (! job.isFull())
+        return;
+    std::unique_ptr<FoldJob> done;
+    {
+        const ScopedLock sl (graphLock);
+        done = std::move (foldJob);
+    }
+
+    // It can have begun anywhere: turned so it starts where they all start together (or the ring it goes on does).
+    auto& sum = done->sum;
+    const auto whole = (int) done->whole;
+    if (sum.getMagnitude (0, whole) < 1.0e-5f)
+    {
+        status ("Nothing was heard from those rings (are they muted?), so they weren't folded.");
+        return;
+    }
+    for (int ch = 0; ch < 2; ++ch)   // its own seam: from what comes after the end to the start
+    {
+        auto* d = sum.getWritePointer (ch);
+        for (int i = 0; i < done->fade; ++i)
+        {
+            const float in = (float) i / (float) done->fade;
+            d[i] = d[i] * in + d[whole + i] * (1.0f - in);
+        }
+    }
+    const double perBeat = 60.0 / done->tempo * done->rate;
+    std::vector<loopview::Going> going;
+    for (size_t i = 0; i < done->ids.size(); ++i)
+        going.push_back ({ done->clips[i].length, (double) (done->from - launched[i]) / perBeat });
+    const double period = done->clips.front().length * perBeat;
+    const auto wait = loopview::togetherIn (going);
+    const double passes = wait ? std::round (((double) (done->from - launched.front()) + *wait * perBeat) / period)
+                               : std::ceil ((double) (done->from - launched.front()) / period);
+    const int64 began = launched.front() + (int64) std::llround (passes * period);
+    const int first = (int) ((((began - done->from) % whole) + whole) % whole);
+
+    const auto window = foldWindow (done->length, done->fade);
+    const int margin = (int) window.offset;
+    edit->ensureWorkDir();
+    const auto file = edit->getAudioDir().getNonexistentChildFile (File::createLegalFileName (into->name) + " fold", ".wav", false);
+    bool written = file.getParentDirectory().createDirectory();
+    {
+        std::unique_ptr<OutputStream> stream (file.createOutputStream());
+        WavAudioFormat wav;
+        std::unique_ptr<AudioFormatWriter> writer;
+        if (stream != nullptr)
+            writer = wav.createWriterFor (stream, AudioFormatWriterOptions().withSampleRate (done->rate).withNumChannels (2).withBitsPerSample (32)
+                                                      .withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint));
+        written = written && writer != nullptr;
+        int64 at = ((int64) first - margin) % whole;
+        if (at < 0)
+            at += whole;
+        for (int64 left = (int64) whole + 2 * margin; left > 0 && written;)
+        {
+            const auto n = (int) jmin (left, (int64) whole - at);
+            written = writer->writeFromAudioSampleBuffer (sum, (int) at, n);
+            left -= n;
+            at = 0;
+        }
+    }
+    if (! written)
+    {
+        file.deleteFile();
+        status (cantWrite (file) + " So the rings weren't folded.");
+        return;
+    }
+
+    std::vector<Edit::SlotRef> from;
+    for (size_t i = 0; i < done->ids.size(); ++i)
+        from.push_back ({ done->ids[i], done->rows[i] });
+    const int row = done->rows.front(), count = (int) done->ids.size();
+    edit->commitUndoStep();
+    edit->placeFold (*into, row, file, window.offset, window.length, window.fade, done->beats, done->beatsInBar, done->tempo, from);
+    // It plays on from where they are.
+    const auto now = done->from;
+    const auto rounds = (int64) std::ceil (jmax (0.0, (double) (began - now)) / done->length);
+    loopJoins = { { into->id, row, -1, began - Cycle { done->length }.startOf (rounds), {} } };
+    for (auto& ref : from)
+        if (auto t = edit->findTrack (ref.trackId); t != into)
+            for (auto& p : t->plugins)
+                if (p->description.fileOrIdentifier.startsWith ("lathe:"))
+                    loopsToQuiet.push_back (p);
+    atLoopJoin = [into] { Edit::flatten (*into); };
+    rebuild();
+    Edit::flatten (*into);   // (if there was no snapshot just now: an export has it)
+    atLoopJoin = nullptr;
+    loopJoins.clear();
+    loopsToQuiet.clear();
+    edit->labelNextStep ("Folded " + String (count) + " rings into \"" + into->name + "\"", false);
+    edit->changed();
+    edit->commitUndoStep();
+    edit->needsRebuild = false;
+    status ("Folded " + String (count) + " rings into \"" + into->name + "\". The others are free again, and Undo takes them apart.");
 }
 
 //==============================================================================

@@ -89,6 +89,9 @@ struct LoopSetup
     String describe() const;
 };
 
+/** A number for a layer that no other has (the rings number their own the same way). */
+int64 newLoopUid();
+
 struct Clip;
 
 /** How many times round a layer is, and how loud a loop's layer number `index` still is under the ones
@@ -108,6 +111,8 @@ namespace loopview
     /** Beats until they all start again at the same moment; nothing with fewer than two, or when they
         never do (one started off the beat), or not for a very long time. */
     std::optional<double> togetherIn (const std::vector<Going>&);
+    /** How often loops this long (beats) come round together, whenever each began; nothing when they never do. */
+    std::optional<double> togetherEvery (const std::vector<double>& periods);
 
     /** A layer's loudness round its loop: raises each of `bins` (the loop from its start, forwards, at
         normal speed) to the loudest of the recording there. `peak` gives the loudest between two samples

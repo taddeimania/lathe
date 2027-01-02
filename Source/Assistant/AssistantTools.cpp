@@ -1619,6 +1619,13 @@ bool Tools::channelsTouched (const String& tool, const var& args, Array<int>& id
         return (action == "set_clip" || (action == "set_launch" && args.hasProperty ("track"))) && add (args.getProperty ("track", {}));
     }
     if (tool == "looper")
+    {
+        // Folding and splitting reach other rings, and a scene is the song's.
+        const auto action = args.getProperty ("action", "get").toString().trim().toLowerCase();
+        if (action == "fold" || action == "split_layers" || action == "keep_scene")
+            return false;
+    }
+    if (tool == "looper")
         return args.hasProperty ("track") && add (args["track"]);   // without one: the song's own settings
     if (tool == "convert_to_midi")
         return false;   // a new track: song-wide

@@ -1970,6 +1970,7 @@ void MainComponent::showView (MainView v)
         sessionShown = v == MainView::session;
         loopShown = v == MainView::loops;
     }
+    engine.printWhenRecording = v == MainView::loops;   // there, Record prints the rings
     transport.setView (v);
     arrangement.setVisible (v == MainView::arrange);
     session.setVisible (v == MainView::session);
@@ -3972,6 +3973,7 @@ void MainComponent::startLooperShot()
     play (beat * 2.0);
     for (auto& t : rings)
         t->input.track = rings[0]->input.track;
+    edit.keepAsScene (engine.playingClips(), "Bridge");
     showView (MainView::loops);
     ctx.selectTrack (sources.front()->id);
 }

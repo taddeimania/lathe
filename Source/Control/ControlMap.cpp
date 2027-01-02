@@ -50,6 +50,7 @@ namespace
         { Action::loopSpace,         "loop_space",          "A ring's Space", true },
         { Action::loopFade,          "loop_fade",           "A ring's Fade: how much older layers lose each time round while you add one", true },
         { Action::looperLayout,      "looper_layout",       "Turns the controller's Looper layout on or off: its pads are the rings", false },
+        { Action::loopKeepScene,     "loop_keep_scene",     "Keeps what's playing as a new scene", false },
     };
 
     const ActionInfo* infoFor (Action a)
@@ -799,7 +800,7 @@ String describeSpec (const ActionSpec& a, bool grid)
         }
         case Action::play: case Action::stop: case Action::record: case Action::loop: case Action::metronome:
         case Action::tapTempo: case Action::undo: case Action::redo: case Action::stopAll: case Action::backToArrangement: case Action::shift:
-        case Action::looperLayout:
+        case Action::looperLayout: case Action::loopKeepScene:
             break;
     }
     return describeAction (a.action).toLowerCase();

@@ -16,6 +16,7 @@ Source/
                         writeLaunchRecording puts a recorded performance on the arrangement
   Model/Loops.*         the looper's model (docs/looper-engine.md): a loop is a launch clip with layers (LoopLayer, LoopInfo), a looper track's
                         settings for its next recording (LoopSetup), and their JSON
+  Model/LoopSong.cpp    loops into songs: keeping a scene, splitting layers, what a fold leaves, and a clip made into a loop
   Control/ControlMap.*  controller maps (docs/controllers.md): the map format (JSON), the action list with permanent names, parsing that refuses bad maps
   Control/ControlSurfaces.* control surfaces: finds a map's ports, the MIDI thread only queues, the message thread runs actions (launches
                         through Engine's launch queue), fader pickup, the session box, lights every 30 ms; BuiltinMaps.cpp holds the

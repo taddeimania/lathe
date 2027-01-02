@@ -12,6 +12,8 @@ namespace lathe
     lengths come round together. It sends presses and releases to the engine, which works out what they
     mean (Engine::loopPress), and draws what the engine says each ring is doing. */
 class LoopView : public Component,
+                 public DragAndDropTarget,
+                 public FileDragAndDropTarget,
                  private ScrollBar::Listener
 {
 public:
@@ -35,6 +37,16 @@ public:
     void visibilityChanged() override   { if (! isVisible()) letGo(); }
     void mouseWheelMove (const MouseEvent&, const MouseWheelDetails&) override;
 
+    // Clips from the song, other rings and audio files, dropped on a ring.
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragMove (const SourceDetails& d) override       { dropOver (ringAt (d.localPosition)); }
+    void itemDragExit (const SourceDetails&) override         { dropOver (-1); }
+    void itemDropped (const SourceDetails&) override;
+    bool isInterestedInFileDrag (const StringArray&) override;
+    void fileDragMove (const StringArray&, int x, int y) override   { dropOver (ringAt ({ x, y })); }
+    void fileDragExit (const StringArray&) override           { dropOver (-1); }
+    void filesDropped (const StringArray&, int x, int y) override;
+
 private:
     class RingFace;
     class LayerChips;
@@ -42,6 +54,7 @@ private:
     class InputColumn;
     class Strip;
     class SetUpCard;
+    class SceneBar;
 
     struct Held { KeyPress key; int trackId = -1; };
     void scrollBarMoved (ScrollBar*, double) override;
@@ -53,6 +66,9 @@ private:
     void changeAll (const String& label, const std::function<void (Track&)>&);
     void setUp (int sourceTrackId, int channel, bool stereo);
     void addRing();
+    /** The ring under a point (its card's number, from 0), or -1. */
+    int ringAt (Point<int>) const;
+    void dropOver (int ring);
     /** One change, as an undo step, which the engine has before anything else happens. */
     void step (const String& label, const std::function<void()>&);
     /** The interface's sample rate, which a Free loop's length is counted in. */
@@ -62,7 +78,9 @@ private:
     AppContext& ctx;
     Label startLabel, beginsLabel, afterLabel, note;
     ComboBox startBox, beginsBox, afterBox;
-    TextButton addButton { "+ Ring" };
+    TextButton addButton { "+ Ring" }, keepButton { "Keep as Scene" }, printButton { "Print" };
+    std::unique_ptr<SceneBar> sceneBar;
+    int dropRing = -1;
     Component holder;                      // clips the rings to the space beside the Input
     OwnedArray<RingCard> cards;
     std::unique_ptr<InputColumn> input;

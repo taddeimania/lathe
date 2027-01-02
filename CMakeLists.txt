@@ -189,6 +189,7 @@ target_sources(Lathe PRIVATE
     Source/Model/Range.cpp
     Source/Model/Missing.cpp
     Source/Model/Loops.cpp
+    Source/Model/LoopSong.cpp
     Source/Control/ControlMap.cpp
     Source/Control/ControlSurfaces.cpp
     Source/Control/BuiltinMaps.cpp
@@ -455,6 +456,7 @@ if(LATHE_BUILD_TESTS)
         Source/Model/Range.cpp
         Source/Model/Missing.cpp
         Source/Model/Loops.cpp
+        Source/Model/LoopSong.cpp
         Source/Control/ControlMap.cpp
         Source/Control/ControlSurfaces.cpp
         Source/Control/BuiltinMaps.cpp

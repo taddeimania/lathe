@@ -13,6 +13,8 @@ If nothing is armed, record arms the selected track. A new take replaces whateve
 
 In a song with [launch clips](launch.md), recording also writes what you launch onto the arrangement: on the armed tracks (an armed track you launch nothing on records its input, as usual), or on every track if nothing is armed. With nothing armed, while the Launch view is open or launch clips are playing, record doesn't arm the selected track: it records what you launch. See [Recording what you launch](launch.md#recording-what-you-launch).
 
+While [the Looper](looper.md) is on screen, record [prints its rings](looper.md#print-what-you-hear): each one onto a track of its own, as you hear it.
+
 ![Six tracks, each with its input below its name. The Vocal track is armed: its record button is lit.](https://getlathe.app/img/docs/docs-tracks.jpg)
 
 If an armed track won't record, the status bar says why: for example, it's set to input 2 and your interface has only one. New audio tracks take the next input your interface has, and go back to a free one (or input 1) after the last.

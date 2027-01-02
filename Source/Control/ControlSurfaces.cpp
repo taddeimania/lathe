@@ -954,6 +954,10 @@ void ControlSurfaces::press (Device& d, const ActionSpec& a, const Resolved& r)
             break;
         case Action::stopAll:           engine.stopAllClips(); break;
         case Action::backToArrangement: engine.backToArrangement(); break;
+        case Action::loopKeepScene:
+            prepareLaunch();
+            engine.keepScene();
+            break;
         case Action::moveBox:
             moveBox (index, d.trackOffset + a.columns, d.rowOffset + a.rows);
             break;

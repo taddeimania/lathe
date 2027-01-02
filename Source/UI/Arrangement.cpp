@@ -2081,6 +2081,8 @@ private:
         m.addItem (2, "Duplicate");
         m.addItem (22, "Join " + String (jmax (2, numSelected)) + " Clips", numSelected > 1);
         m.addItem (23, numSelected > 1 ? "Copy " + String (numSelected) + " Clips to Launch View" : String ("Copy to Launch View"));
+        if (c->kind == ClipKind::audio && numSelected <= 1)
+            addRingsMenu (m, ctx, kPutOnRing);
         if (ctx.notes != nullptr)
             m.addItem (30, "Add Comment Here...");
         m.addItem (3, "Split at start marker", ctx.edit.insertMarker > c->start && ctx.edit.insertMarker < c->end());
@@ -2124,7 +2126,9 @@ private:
             if (clip == nullptr)
                 return;
 
-            if (r == 10 && context->openClipEditor)
+            if (r >= kPutOnRing)
+                putOnRing (*context, r - kPutOnRing, *clip, true);
+            else if (r == 10 && context->openClipEditor)
                 context->openClipEditor (track->id, clipId);
             else if (r == 12)
                 view->exportMidi (true);

@@ -16,6 +16,7 @@ struct ClipDrag
     static constexpr const char* description = "lathe clips";
     std::vector<Edit::SessionItem> items;
     bool fromSession = false;
+    bool copies = false;                // fromSession: a drop in the Launch view leaves them where they are (dragged from the Looper)
     std::set<Edit::SlotRef> slots;      // fromSession: where they are now
     int topTrack = 0, topRow = 0;       //   and the block's top left
     int grabTrack = 0, grabRow = 0;     // the grabbed clip's place in the block
@@ -356,4 +357,11 @@ void renameClip (AppContext&, int trackId, int clipId);
     there's no text, unless it `mayBeEmpty`. */
 void askForText (const String& title, const String& prompt, const String& initial, std::function<void (const String&)> onOk,
                  bool mayBeEmpty = false);
+
+/** "Put on a Ring", for a clip's menu: an item for each of the song's rings (firstId + its track's id);
+    nothing if there aren't any. */
+void addRingsMenu (PopupMenu&, AppContext&, int firstId);
+constexpr int kPutOnRing = 3000000;
+/** Puts a clip on a ring, and says what happened or why it can't. */
+bool putOnRing (AppContext&, int ringTrackId, const Clip&, bool fromArrangement);
 } // namespace lathe

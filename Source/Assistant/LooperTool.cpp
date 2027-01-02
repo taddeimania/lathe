@@ -130,15 +130,47 @@ var Tools::looper (const var& args, String& status)
         set (o, "loops_start_on", session::quantizeName (edit.loopsStartOn));
         set (o, "then_add", edit.loopsThenAdd);
         set (o, "rings", rings);
+        Array<var> scenes;
+        const auto going = engine.playingClips();
+        for (int row = 0; row < (int) edit.scenes.size(); ++row)
+        {
+            StringArray on;
+            for (auto& x : edit.tracks)
+                if (edit.slotClip (*x, row) != nullptr)
+                    on.add (x->name);
+            if (on.isEmpty())
+                continue;
+            var so = obj();
+            set (so, "scene", row + 1);
+            set (so, "name", edit.sceneName (row));
+            set (so, "tracks", on.joinIntoString (", "));
+            if (std::any_of (going.begin(), going.end(), [row] (auto& r) { return r.row == row; }))
+                set (so, "playing", true);
+            scenes.add (so);
+        }
+        if (! scenes.isEmpty())
+            set (o, "scenes", scenes);
+        if (engine.isPrinting())
+            set (o, "printing", "The person is printing the rings onto tracks in the arrangement.");
+        if (const auto f = engine.getFoldStatus(); f.going)
+        {
+            StringArray names;
+            for (int id : f.tracks)
+                if (auto x = edit.findTrack (id))
+                    names.add (x->name);
+            const auto into = edit.findTrack (f.into);
+            set (o, "folding", names.joinIntoString (", ") + " into " + (into != nullptr ? into->name : String()) + ": " + String (roundToInt (std::ceil (f.secondsLeft))) + " seconds to go");
+        }
         if (rings.isEmpty())
             set (o, "note", "No track has its looper on. set (track, on) turns an audio track's on; give it an input with edit_session's set_input.");
         if (edit.hasTempoLane())
             set (o, "tempo_changes", "This song has tempo changes, so only Free loops can be recorded in it.");
         return toolText (JSON::toString (o, true, 4));
     }
-    static const StringArray actions { "setup", "set", "set_loop", "set_layer", "undo", "redo", "clear", "play", "stop" };
+    static const StringArray actions { "setup", "set", "set_loop", "set_layer", "undo", "redo", "clear", "play", "stop",
+                                       "keep_scene", "split_layers", "fold", "load_clip", "to_arrangement" };
     if (! actions.contains (action))
-        return toolText ("action must be get, setup, set, set_loop, set_layer, undo, redo, clear, play or stop. Recording is the person's: they tap the ring.", true);
+        return toolText ("action must be get, setup, set, set_loop, set_layer, undo, redo, clear, play, stop, keep_scene, split_layers, fold, load_clip or to_arrangement. Recording and printing are the person's: they tap the ring.", true);
     if (engine.isRecording() || engine.isCountingIn())
         return toolText ("Lathe is recording. Stop first (the stop tool keeps the take).", true);
 
@@ -176,6 +208,28 @@ var Tools::looper (const var& args, String& status)
         return done ("Set up the looper: " + String ((int) edit.rings().size()) + " rings recording " + q (input->name));
     }
 
+    if (action == "keep_scene")
+    {
+        if (has ("scene"))
+        {
+            const int over = (int) args["scene"] - 1;
+            if (! isPositiveAndBelow (over, (int) edit.scenes.size()))
+                return toolText ("There's no scene " + args["scene"].toString() + ". Leave scene out to keep a new one.", true);
+            edit.commitUndoStep();
+            if (! edit.keepOverScene (over, engine.playingClips()))
+                return toolText ("Nothing's playing, or " + q (edit.sceneName (over)) + " is what's playing. Leave scene out to keep a new one.", true);
+            if (has ("name"))
+                edit.scenes[(size_t) over].name = args["name"].toString().trim();
+            return done ("Replaced " + q (edit.sceneName (over)) + " with what's playing");
+        }
+        int row = -1;
+        const auto said = engine.keepScene (args.getProperty ("name", {}).toString().trim(), &row);
+        if (row < 0)
+            return toolText (said, ! engine.isLoopGoingIn());
+        status = "AI assistant: " + said;
+        return toolText ("Kept what's playing as " + q (edit.sceneName (row)) + " (scene " + String (row + 1) + "): one undo step. Launch it with launch_view.");
+    }
+
     // The song's own settings.
     if (action == "set" && ! has ("track"))
     {
@@ -204,6 +258,51 @@ var Tools::looper (const var& args, String& status)
         return toolText (q (t->name) + " is recording a loop (" + loops::stateName (st.state).toLowerCase() + "). Wait until the person has finished.", true);
     if (st.busy)
         return toolText ("A recording on " + q (t->name) + " is still going into the song. Try again in a moment.", true);
+
+    if (action == "fold")
+    {
+        std::vector<int> ids;
+        if (const auto* list = args["with"].getArray())
+            for (auto& x : *list)
+            {
+                const auto other = findTrack (x);
+                if (other == nullptr)
+                    return toolText ("No track called " + q (x.toString()) + ".", true);
+                ids.push_back (other->id);
+            }
+        else
+            for (auto& x : edit.rings())
+                if (x != t && engine.getLoopStatus (x->id).state == State::playing)
+                    ids.push_back (x->id);
+        if (const auto why = engine.startFold (t->id, ids); why.isNotEmpty())
+            return toolText (why, true);
+        const auto f = engine.getFoldStatus();
+        status = "AI assistant: folding rings into " + q (t->name);
+        return toolText ("Folding " + String ((int) f.tracks.size()) + " rings into " + q (t->name) + ". It records them as they play, so it takes " + String (roundToInt (std::ceil (f.secondsLeft)))
+                         + " seconds; get shows how far it is. Leave them playing and unchanged until then. It's one undo step when it's done.");
+    }
+    if (action == "load_clip")
+    {
+        const auto from = findTrack (args.getProperty ("from_track", {}));
+        if (from == nullptr)
+            return toolText ("Say which track the clip is on (from_track), and clip (on the arrangement, by id) or from_scene.", true);
+        const Clip* source = nullptr;
+        const bool onArrangement = has ("clip");
+        if (onArrangement)
+            source = from->findClip ((int) args["clip"]);
+        else if (has ("from_scene"))
+            source = edit.slotClip (*from, (int) args["from_scene"] - 1);
+        bool arranged = false;
+        for (auto& x : from->clips)
+            arranged = arranged || &x == source;
+        if (source == nullptr)
+            return toolText (q (from->name) + " has no such clip. describe_track lists its clips, launch_view its launch clips.", true);
+        const auto copy = *source;
+        if (const auto why = engine.putOnRing (t, copy, arranged); why.isNotEmpty())
+            return toolText (why, true);
+        status = "AI assistant: put " + q (copy.name) + " on " + q (t->name);
+        return toolText ("Put " + q (copy.name) + " on " + q (t->name) + (engine.isPlaying() ? ", which plays it from the next start point" : "") + ". The clip itself stays where it is. In Lathe this is one undo step (Cmd/Ctrl+Z).");
+    }
 
     if (action == "set")
     {
@@ -291,6 +390,30 @@ var Tools::looper (const var& args, String& status)
                          + (action == "play" ? " from the next point loops start on." : "."));
     }
 
+    if (action == "split_layers")
+    {
+        const auto before = edit.rings().size();
+        if (const auto why = engine.splitLoop (t->id, row); why.isNotEmpty())
+            return toolText (why, true);
+        StringArray names;
+        const auto rings = edit.rings();
+        for (size_t i = before; i < rings.size(); ++i)
+            names.add (q (rings[i]->name));
+        status = "AI assistant: split the layers of " + q (t->name);
+        return toolText ("Split the loop on " + q (t->name) + ": its first layer stays there, and the others are on " + names.joinIntoString (", ") + ". In Lathe this is one undo step (Cmd/Ctrl+Z).");
+    }
+    if (action == "to_arrangement")
+    {
+        const double bar = has ("bar") ? (double) args["bar"] : toBar (edit.insertMarker);
+        if (! (bar >= 1.0))
+            return toolText ("bar is 1 or more.", true);
+        int topTrack = 0, topRow = 0;
+        const auto items = edit.slotItems ({ { t->id, row } }, topTrack, topRow);
+        edit.commitUndoStep();
+        if (edit.placeOnArrangement (items, topTrack, toBeats (bar)).empty())
+            return toolText ("That couldn't be put on the arrangement.", true);
+        return done ("Copied the loop on " + q (t->name) + " to the arrangement at bar " + String (rounded (bar, 0.01)));
+    }
     if (action == "set_loop")
     {
         const bool half = has ("half_speed") ? (bool) args["half_speed"] : c->loop.half, reverse = has ("reverse") ? (bool) args["reverse"] : c->loop.reverse;

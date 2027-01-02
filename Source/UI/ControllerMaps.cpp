@@ -561,6 +561,7 @@ namespace
             }
             looper.addSubMenu (text, rings);
         }
+        add (looper, "Keep what's playing as a scene", spec (Action::loopKeepScene));
         add (looper, "The Looper layout on or off", spec (Action::looperLayout));
         menu.addSubMenu ("Looper", looper);
         PopupMenu tracks;

@@ -43,6 +43,8 @@ enum class Action
     loopVolume, loopFilter, loopEcho, loopSpace, loopFade,
     // the controller's Looper layout on or off (Control::looper)
     looperLayout,
+    // what's playing, as a new scene
+    loopKeepScene,
 };
 
 /** "launch_slot", "volume"...: the permanent name. */

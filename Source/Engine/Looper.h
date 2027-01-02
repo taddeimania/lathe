@@ -334,6 +334,8 @@ public:
     void release (const Turn&, Player&, int64 raw) noexcept;
     void act (const Turn&, const Setup&, Player&, int row, Action) noexcept;
     /** The song stopped: recordings that have no length go, a layer ends here. */
+    /** The song plays its arrangement next, not this. */
+    void forgetPlaying() noexcept   { resume = false; }
     void songStopped (const Turn&, Player&) noexcept;
     /** Would pressing start the song? */
     bool pressNeedsSong (const Setup&, const Player&, int row) const noexcept;

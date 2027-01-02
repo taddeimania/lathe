@@ -28,7 +28,7 @@ Exporting renders the arrangement. To put what you like there, copy clips across
 - Copy a clip in one view (Cmd/Ctrl+C), press Tab, click where it should go in the other, and paste (Cmd/Ctrl+V). Clips copied from one track of the arrangement go down the column; clips copied from one column follow each other on the arrangement.
 - Or right-click a clip: **Copy to Arrangement at Start Marker** in the grid, **Copy to Launch View** on the arrangement.
 
-Dragging or copying leaves the original where it was. Or record a performance straight onto it: see [Recording what you launch](#recording-what-you-launch).
+Dragging or copying leaves the original where it was. Or record a performance straight onto it: see [Recording what you launch](#recording-what-you-launch). To loop an audio clip and play over it, right-click it and choose **Put on a Ring** (see [The Looper](looper.md#put-a-clip-on-a-ring)).
 
 ## Making clips
 

@@ -48,6 +48,11 @@ The numbered squares under a ring are its layers. Click one to mute it. Right-cl
 
 Right-click a ring for the same choices, its own input, and its name.
 
+Two more in that menu:
+
+- **Split Layers to Rings** gives each layer a ring of its own, with its own level, knobs and buttons. They play on without a break. There's room for 8 rings in all.
+- **Fold Into This Ring** does the opposite: it records rings that are playing into this one, and frees the others. See below.
+
 ## The four knobs
 
 - **Filter:** darker to the left, thinner to the right, off in the middle.
@@ -85,15 +90,53 @@ Change the tempo while loops play and they follow, from the next bar. The tempo 
 1. Right-click a ring and choose **Learn a Pedal, Pad or Knob > This Ring**, then your controller.
 2. Press the pedal or the pad.
 
-It works just like the ring: tap, hold and double-tap. The same menu gives a button the ring's Undo, Redo, Stop, Half Speed or Reverse, and a knob or fader its Volume, Filter, Echo, Space or Fade. See [Making your own map](controllers.md#making-your-own-map).
+It works just like the ring: tap, hold and double-tap. The same menu gives a button the ring's Undo, Redo, Stop, Half Speed or Reverse, and a knob or fader its Volume, Filter, Echo, Space or Fade. See [Making your own map](controllers.md#making-your-own-map). In your own map, a button can also keep what's playing as a scene.
 
 Set the pedal to **momentary**, in its own settings: it has to tell Lathe when you let go. A pedal that latches on and off can't be held.
 
 On an APC mini mk2, APC Key 25 mk2 or Launchpad Pro MK3 there's nothing to learn: while the Looper is on screen, the pads are the rings. See [The Looper layout](controllers.md#the-looper-layout).
 
+## From loops to a song
+
+### Keep scenes
+
+Click **Keep as Scene** when you like what's playing. It's kept as a scene, and you carry on: change the loops, record others, and keep the next one. Verse, chorus, bridge.
+
+Your scenes are along the top. Click one to go to it on the next start point. Right-click it to rename it, remove it, or replace it with what's playing now.
+
+A scene keeps which loops play and their layers. The rings' levels and knobs are the same in every scene. Scenes are the rows of the [Launch view](launch.md), so you can put them in order there.
+
+To make an arrangement from them, go to the Launch view, press **R**, and [play the scenes in the order you want](launch.md#recording-what-you-launch).
+
+### Print what you hear
+
+While the Looper is on screen, **R** (or **Print**) records the rings themselves, as you hear them: levels, mutes, knobs and effects included. Press it again to stop. The loops play on.
+
+Each ring that made a sound gets a track in the arrangement, named after it: "Ring 1 (printed)". What you play on the Input gets one too, if you **Hear** it (unless that track is armed, or already has clips of its own from there on). They line up with the song, so you can cut them up and mix them like any recording. Once the song has stopped, it plays the printed tracks and not the loops.
+
+- Print over the same bars again and the new take replaces the old one. Undo brings it back.
+- It takes about 1 GB an hour for each ring. If the disk has less than an hour left, Lathe says how long there's room for.
+- An armed track records its own input at the same time.
+
+### Fold rings together
+
+Out of rings? While they play, right-click the one to keep and choose **Fold Into This Ring**, then a ring or **All That Are Playing**. Lathe records them together, once round until they all meet again, and puts that on the ring. The others are empty then.
+
+The ring shows how long it still takes. Leave those rings as they are until it's done. Effects and levels are in the recording, so the ring's own go back to normal. Undo takes them apart again.
+
+Loops that only meet after more than 5 minutes can't be folded, and neither can Free loops.
+
+### Put a clip on a ring
+
+Drag an audio clip from the arrangement or the Launch view up to the **Looper** button, wait for it to open, and drop it on a ring. Or right-click the clip and choose **Put on a Ring**. It loops over whole beats. Audio files from your computer can be dropped on a ring too.
+
+For a MIDI clip, have the ring record the track it's on: right-click the ring, **Record From**.
+
+The other way works as well: drag a ring by its name to **Arrange** or **Launch**, or right-click it and choose **Copy to Arrangement at Start Marker**.
+
 ## The loops in your song
 
-Loops are saved with the song, and are clips in the [Launch view](launch.md) too. To put them on the arrangement, [record what you launch](launch.md#recording-what-you-launch) or copy a clip across.
+Loops are saved with the song, and are clips in the [Launch view](launch.md) too.
 
 In a song with [tempo changes](automation.md#the-tempo-lane) you can only record Free loops.
 

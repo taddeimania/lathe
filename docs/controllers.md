@@ -169,6 +169,7 @@ An action is a name, or an object with `do` and its target. Targets go by positi
 | `loop_ring`, `loop_undo`, `loop_redo`, `loop_stop`, `loop_half_speed`, `loop_reverse` | [The Looper](looper.md): a ring (tap, hold and double-tap), and its buttons. `ring` is 1 to 8 |
 | `loop_volume`, `loop_filter`, `loop_echo`, `loop_space`, `loop_fade` | A ring's volume and its four knobs (faders and knobs) |
 | `looper_layout` | The Looper layout on or off |
+| `loop_keep_scene` | Keeps what's playing as a new scene |
 | `delete_clip`, `duplicate_clip`, `double_clip`, `quantize_clip` | A slot's clip: delete it, copy it into the next free slot below, double it (MIDI), quantize it to 1/16s (MIDI) |
 | `select_send` | Picks the return Send mode works on (`send`; in a grid, each pad the next return) |
 | `move_box` | Moves the session box (`columns`, `rows`) |

@@ -52,11 +52,23 @@ The audio thread records into memory and hands the same sound to the disk thread
 
 Changing the tempo while loops play prepares them in the background and then changes it just after a bar. In a song with [tempo changes](automation.md#the-tempo-lane) only Free loops can be recorded. Loops by the bars that are already there play at the song's first tempo.
 
+## Into a song
+
+The song's side of these is in `Model/LoopSong.cpp`, the engine's in `LooperEngine.cpp`. Each is one undo step.
+
+- **Keep as Scene** (`Engine::keepScene`) copies the playing clips to the next empty row. The jam goes on in its own row. If a loop is closing, it's kept as soon as that loop is in the song.
+- **Printing** is ordinary recording with other sources. With `printWhenRecording` set (the Looper is on screen), `addPrints` makes a take for each ring and the Input. The mixer hands a track's sound to its take just after the fader, and takes off the plug-in delay. `placePrints` puts the files on the "(printed)" tracks. A ring that stays silent leaves nothing.
+- **Splitting** (`splitLoop`) copies the ring for each layer. Every layer gets the level it had under the newer ones.
+- **Folding** (`startFold`, `serviceFold`) adds up the rings after their faders, for as long as it takes them all to meet again plus a few milliseconds for the seam. Anything that changes one of them meanwhile calls it off. The result is turned so it starts where they start together. The ring's plug-ins, EQ, fader and pan are then off, since they're in the recording.
+- **A clip on a ring** (`putOnRing`, `Edit::loopFrom`) becomes a loop of whole beats. MIDI is refused.
+
+Splitting and folding change what plays without a break. `LoopJoin` tells the next snapshot which loop a track is in the middle of and since when, and `atLoopJoin` turns the ring's settings off in that same moment.
+
 ## Tests
 
 `LatheTests --looper` runs the looper's tests by themselves, and `LatheTests --looper cost` measures eight loops of eight layers.
 
-`LatheTests --looper view` checks the Looper view's layout, the set-up, the rings' buttons, and pads and pedals on them. `LatheTests --looper effects` checks Loop Effects, Fade and the controllers' Looper layout.
+`LatheTests --looper view` checks the Looper view's layout, the set-up, the rings' buttons, and pads and pedals on them. `LatheTests --looper effects` checks Loop Effects, Fade and the controllers' Looper layout. `LatheTests --looper into` checks scenes, printing, splitting, folding and clips on rings, by comparing what's heard before and after.
 
 ## The view
 

@@ -1231,4 +1231,24 @@ void showTrackMenu (AppContext& ctx, Component& anchor, std::shared_ptr<Track> t
         }
     });
 }
+
+//==============================================================================
+void addRingsMenu (PopupMenu& m, AppContext& ctx, int firstId)
+{
+    PopupMenu rings;
+    int n = 0;
+    for (auto& t : ctx.edit.rings())
+        rings.addItem (firstId + t->id, String (++n) + "  " + t->name);
+    if (n > 0)
+        m.addSubMenu ("Put on a Ring", rings);
+}
+
+bool putOnRing (AppContext& ctx, int ringTrackId, const Clip& clip, bool fromArrangement)
+{
+    const auto copy = clip;
+    const auto why = ctx.engine.putOnRing (ctx.edit.findTrack (ringTrackId), copy, fromArrangement);
+    if (why.isNotEmpty() && ctx.showStatus)
+        ctx.showStatus (why);
+    return why.isEmpty();
+}
 } // namespace lathe

@@ -269,6 +269,8 @@ struct RenderTrack
 
     RecordTake* take = nullptr;       // set while recording
     MidiTake* midiTake = nullptr;
+    RecordTake* print = nullptr;      // ...and while this track is being printed (Engine::printWhenRecording)
+    bool printedOver = false;         // a print is replacing what's on this one: it's silent meanwhile
 
     // the session (docs/launch.md)
     std::vector<RenderSlot> slots;    // by row (Edit::scenes)
@@ -508,6 +510,35 @@ struct RecordTake
     std::atomic<int64> startSample { -1 };   // the message thread notes it while the take runs
     int64 numSamples = 0;
     bool overflow = false;
+    // A print: what a ring (`track`) sounds like after its fader, for a track of its own.
+    bool print = false;
+    int delay = 0;               // how long ago what's heard there left the timeline (samples)
+    std::shared_ptr<Track> target;   // the track it goes on, when there's one already
+    String targetName;
+    int64 firstSound = 0;        // where in the file it begins to be heard
+
+    /** What the ring played in this chunk, from its first sound on. Audio thread. */
+    void addPrint (const AudioBuffer<float>& b, int64 pos, int len)
+    {
+        if (writer == nullptr)
+            return;
+        if (startSample < 0)
+        {
+            constexpr float kQuiet = 1.0e-5f;
+            if (b.getMagnitude (0, 0, len) < kQuiet && b.getMagnitude (1, 0, len) < kQuiet)
+                return;
+            int at = 0;
+            while (at < len && std::abs (b.getSample (0, at)) < kQuiet && std::abs (b.getSample (1, at)) < kQuiet)
+                ++at;
+            firstSound = at;
+            offset = (int) jmax ((int64) 0, jmin ((int64) delay, recordedFrom + delay - pos));
+            startSample = pos - delay + offset;
+        }
+        if (! writer->write (b.getArrayOfReadPointers(), len))
+            overflow = true;
+        numSamples += len;
+    }
+    int64 recordedFrom = 0;      // where Record was pressed
 
     /** Opens the file; false if it can't be made. The header is brought up to date every second,
         so if Lathe or the computer stops in the middle, the file is good up to then. */
@@ -616,6 +647,8 @@ struct RecordSession
     std::unique_ptr<LaunchLog> launches;   // when the song has launch clips
     int audioOffset = 0;   // samples to skip: input + output + plug-in latency
     int midiOffset = 0;
+    bool prints = false;   // the looper's rings are being printed
+    std::atomic<int64> from { -1 }, to { -1 };   // ...over these samples of the song
     File noteFile;         // the note of these takes on disk (Engine::noteTakes), once there is one
     uint32 notedAt = 0;
 };
@@ -1991,6 +2024,21 @@ namespace
     }
 }
 
+/** The recording that's going on carries on in this snapshot's track. */
+static void hookTakes (const RecordSession& session, RenderTrack& rt)
+{
+    for (auto& t : session.audio)
+    {
+        if (t->track == rt.track)
+            (t->print ? rt.print : rt.take) = t.get();
+        if (t->print && t->target == rt.track)
+            rt.printedOver = true;
+    }
+    for (auto& t : session.midi)
+        if (t->track == rt.track)
+            rt.midiTake = t.get();
+}
+
 void Engine::installGraph (std::unique_ptr<RenderGraph> g)
 {
     std::unique_ptr<RenderGraph> old;
@@ -2008,8 +2056,7 @@ void Engine::installGraph (std::unique_ptr<RenderGraph> g)
             {
                 for (auto& rt : g->tracks)
                 {
-                    for (auto& t : recordSession->audio) if (t->track == rt.track) rt.take = t.get();
-                    for (auto& t : recordSession->midi)  if (t->track == rt.track) rt.midiTake = t.get();
+                    hookTakes (*recordSession, rt);
                 }
             }
 
@@ -2034,6 +2081,7 @@ void Engine::installGraph (std::unique_ptr<RenderGraph> g)
 
             // What the session is playing carries on in the new snapshot.
             handOnSession (graph.get(), g.get());
+            joinLoops (graph.get(), g.get());
 
             old = std::move (graph);
             graph = std::move (g);
@@ -2076,6 +2124,9 @@ void Engine::movePositions (const TempoMap& to)
     if (recordSession == nullptr)
         return;
     // What's been recorded so far stays on the beats it was played on.
+    for (auto* at : { &recordSession->from, &recordSession->to })
+        if (at->load() >= 0)
+            *at = at->load() == was ? now : move (at->load());
     for (auto& t : recordSession->audio)
         if (t->startSample >= 0)
             t->startSample = move (t->startSample);
@@ -2099,6 +2150,80 @@ void Engine::movePositions (const TempoMap& to)
         if (log->expectedPos >= 0)
             log->expectedPos = log->expectedPos == was ? now : move (log->expectedPos);
     }
+}
+
+/** Loops that begin in this snapshot as if they'd been playing since some time (splitLoop, a fold). Called
+    with graphLock held, once the session has been handed on. */
+void Engine::joinLoops (RenderGraph* from, RenderGraph* to)
+{
+    if (to == nullptr)
+        return;
+    auto in = [] (RenderGraph* g, int id) -> RenderTrack*
+    {
+        if (g != nullptr)
+            for (auto& rt : g->tracks)
+                if (rt.track->id == id)
+                    return &rt;
+        return nullptr;
+    };
+    for (auto& j : loopJoins)
+    {
+        auto* rt = in (to, j.trackId);
+        auto* source = in (to, j.from >= 0 ? j.from : j.trackId);
+        if (rt == nullptr || source == nullptr || source->session.playing < 0 || j.row < 0 || j.row >= (int) rt->slots.size() || rt->slots[(size_t) j.row].looped == nullptr)
+            continue;
+        auto& s = rt->session;
+        // From what it was playing (or nothing) to what it plays now, over a moment.
+        auto* was = in (from, j.trackId);
+        rt->prevLoop = was != nullptr && was->session.playing >= 0 && was->session.playing < (int) was->slots.size() ? was->slots[(size_t) was->session.playing].looped : nullptr;
+        const int64 began = was != nullptr ? (from->inBeats ? was->session.launchedSample : was->session.launchedAt) : sessionClock;
+        if (rt->prevLoop == nullptr)
+            rt->prevLoop = j.silence;
+        const auto at = source->session.launchedAt, sample = source->session.launchedSample;
+        if (j.from >= 0 && rt != source)
+        {
+            s = {};
+            s.launchedAt = at;
+            s.launchedSample = sample;
+        }
+        if (j.at != LoopJoin::kAsItWas)
+            s.launchedAt = s.launchedSample = j.at;
+        s.playing = j.row;
+        s.overriding = true;
+        s.queued = -1;
+        s.fadeInAt = -1;
+        // (A fold is the same sound as what it takes the place of: it goes straight over to it.)
+        if (j.at != LoopJoin::kAsItWas)
+        {
+            rt->prevLoop = nullptr;
+            rt->track->rtGainValid = false;
+        }
+        s.prevLaunched = began;
+        s.prevLeft = rt->prevLoop != nullptr ? kLoopSwitch : 0;
+    }
+    if (atLoopJoin)
+        atLoopJoin();
+    for (auto& p : loopsToQuiet)
+        if (p->instance != nullptr)
+            p->instance->reset();
+}
+
+/** When the rings being folded began, on the session's clock. False if one isn't playing the loop it was. */
+bool Engine::readFoldTimes (FoldJob& job, std::vector<int64>& launched)
+{
+    const ScopedLock sl (graphLock);
+    launched.clear();
+    if (graph == nullptr || graph->inBeats)
+        return false;
+    for (size_t i = 0; i < job.ids.size(); ++i)
+        for (auto& rt : graph->tracks)
+            if (rt.track->id == job.ids[i])
+            {
+                if (rt.session.playing != job.rows[i] || rt.session.stopNow)
+                    return false;
+                launched.push_back (rt.session.launchedAt);
+            }
+    return launched.size() == job.ids.size();
 }
 
 void Engine::handOnSession (RenderGraph* from, RenderGraph* to)
@@ -2371,6 +2496,8 @@ void Engine::setEdit (Edit* e)
     installGraph (nullptr);
     finishSlotRecordings();   // (any left are cancelled: their files go)
     tempoWaiting = {};
+    keepSince = 0;
+    cancelFold ({});
     retireRings();
     serviceLoops();
     if (loopNoteFile != File())
@@ -2517,6 +2644,8 @@ void Engine::stop()
 
     if (playing)
     {
+        if (std::exchange (arrangeOnStop, false))
+            backToArrangement();   // what was printed plays next time, and the loops don't play with it
         playing = false;
         notesOffRequest = true;
         seekTo (edit->insertMarker);
@@ -2565,10 +2694,12 @@ void Engine::startRecording()
     session->audioOffset = getRecordOffsetSamples();
     session->midiOffset = outputLatency + graphLatency;
     StringArray skipped;   // why armed tracks won't record
+    const bool printing = printWhenRecording.load() && ! edit->rings().empty();
+    session->prints = printing;
 
     for (auto& t : edit->tracks)
     {
-        if (! t->arm)
+        if (! t->arm || (printing && t->looper))
             continue;
 
         if (t->isAudio())
@@ -2642,6 +2773,11 @@ void Engine::startRecording()
         }
     }
 
+    String printed;
+    if (printing)
+        if (const auto why = addPrints (*session, printed); why.isNotEmpty())
+            skipped.add (why);
+
     // A song with launch clips: what you launch is recorded onto the arrangement too.
     if (edit->hasSessionClips())
     {
@@ -2661,6 +2797,8 @@ void Engine::startRecording()
     }
     if (skipped.isEmpty())
         status ({});   // what the last try said, if it didn't record
+    if (printed.isNotEmpty() && skipped.isEmpty())
+        status (printed);
     if (session->audio.empty() && session->midi.empty() && skipped.isEmpty())
         status ("Recording what you launch: the launch clips you play go onto the arrangement.");
 
@@ -2674,8 +2812,7 @@ void Engine::startRecording()
         {
             for (auto& rt : graph->tracks)
             {
-                for (auto& t : recordSession->audio) if (t->track == rt.track) rt.take = t.get();
-                for (auto& t : recordSession->midi)  if (t->track == rt.track) rt.midiTake = t.get();
+                hookTakes (*recordSession, rt);
             }
         }
         recordStartBeats = playing ? getPlayheadBeats() : edit->insertMarker;
@@ -2733,6 +2870,154 @@ namespace
     }
 }
 
+bool Engine::isPrinting() const   { return recordSession != nullptr && recordSession->prints; }
+
+double Engine::printMinutes (int64 bytesFree, double sampleRate, int tracks) noexcept
+{
+    return (double) bytesFree / (jmax (1.0, sampleRate) * 2.0 * 3.0 * jmax (1, tracks)) / 60.0;
+}
+
+/** Printing the looper (docs/looper-engine.md): a take for each ring, and for the Input, which is what you
+    hear of a loop while you play it. Returns why there are none, if there can't be; `said` is what to say. */
+String Engine::addPrints (RecordSession& session, String& said)
+{
+    const double rate = deviceRate.load();
+    const double here = playing ? getPlayheadBeats() : edit->insertMarker;
+    std::vector<std::shared_ptr<Track>> tracks = edit->rings();
+    int count = (int) tracks.size();
+    // The Input, unless it records itself (armed), or has something of its own on the arrangement here.
+    if (const auto source = edit->loopSource(); source != nullptr && ! source->arm.load()
+        && std::none_of (source->clips.begin(), source->clips.end(), [here] (const Clip& c) { return c.end() > here + 1.0e-6; }))
+    {
+        tracks.insert (tracks.begin(), source);
+        ++count;
+    }
+    const auto folder = edit->getAudioDir();
+    const auto space = folder.getBytesFreeOnVolume();
+    const double minutes = printMinutes (space, rate, count);
+    if (space >= 0 && minutes < 2.0)
+        return "There isn't room on the disk to print the loops: it has " + File::descriptionOfSizeInBytes (space) + " free, and " + String (count)
+               + " tracks take about 1 GB an hour each. Make some room, then try again.";
+
+    int ringOffset = 0;
+    for (auto& rt : graph->tracks)
+        if (rt.ring != nullptr && rt.ring->listens && ringOffset == 0)
+            ringOffset = rt.loopOffset;
+    for (auto& t : tracks)
+    {
+        const RenderTrack* rt = nullptr;
+        for (auto& r : graph->tracks)
+            if (r.track == t)
+                rt = &r;
+        if (rt == nullptr)
+            continue;
+        auto take = std::make_unique<RecordTake>();
+        take->print = true;
+        take->track = t;
+        take->stereo = true;
+        // A loop plays with the song; what you play to it arrives later, as in the loops it makes.
+        take->delay = graph->trackLatency + (t->looper ? 0 : ringOffset - rt->latency);
+        take->recordedFrom = positionMap.samplesAt (here);
+        take->targetName = t->name + " (printed)";
+        for (auto& other : edit->tracks)
+            if (other->name == take->targetName && other->isAudio() && ! other->looper && ! other->arm.load())
+                take->target = other;
+        take->disk->room = diskRoomForTests;
+        if (! take->open (folder.getNonexistentChildFile (File::createLegalFileName (take->targetName), ".wav", false), rate, diskThread))
+            return cantWrite (take->file) + " So nothing can be printed there.";
+        session.audio.push_back (std::move (take));
+    }
+    said = "Printing the looper: each ring gets one long clip of what you hear, effects included. Press Record again to stop.";
+    if (space >= 0 && minutes < 60.0)
+        said << " There's room on the disk for about " << roundToInt (minutes) << " minutes.";
+    return {};
+}
+
+/** The prints go onto their tracks, in place of what was there. Returns how many were heard. */
+int Engine::placePrints (RecordSession& session, const TempoMap& map, bool begun)
+{
+    const int64 from = session.from, to = session.to;
+    if (from < 0 || to <= from)
+        return 0;
+    int placed = 0;
+    auto begin = [&]
+    {
+        if (! begun)
+            edit->beginClipEdit();
+        begun = true;
+    };
+    std::shared_ptr<Track> above;
+    for (auto& r : edit->rings())
+        above = r;
+    for (auto& take : session.audio)
+    {
+        if (! take->print)
+            continue;
+        if (take->target != nullptr && edit->findTrack (take->target->id) == take->target)
+            above = take->target;
+        const int64 usable = take->numSamples - take->offset;
+        if (take->startSample < 0 || usable <= 0)
+            take->file.deleteFile();   // it wasn't heard
+        else if (edit->findTrack (take->track->id) != take->track)
+            take->file.deleteFile();   // taken out of the song meanwhile
+        else
+        {
+            begin();
+            auto& ring = *take->track;
+            auto t = take->target;
+            if (t == nullptr || edit->findTrack (t->id) != t)
+            {
+                // After the rings and the prints before it, or beside its ring in a group.
+                const bool beside = ring.isAudio() && ring.groupId >= 0;
+                t = edit->addTrackBelow (beside ? ring : *above, take->targetName);
+                t->groupId = beside ? ring.groupId : -1;
+                t->output = ring.output;
+                t->colour = ring.colour;
+                t->input = {};
+                for (auto& s : ring.sends)
+                    if (s->levelDb.load() > kSilenceDb)
+                    {
+                        auto send = std::make_shared<Send>();
+                        send->busId = s->busId;
+                        send->levelDb = s->levelDb.load();
+                        t->sends.push_back (send);
+                    }
+                above = t;
+            }
+            // It begins with its first sound: a loop's on a beat, if that's where it came in.
+            auto start = take->startSample.load();
+            int64 skip = take->offset;
+            const auto heard = start + jmax ((int64) 0, take->firstSound - take->offset);
+            const auto line = map.samplesAt (std::round (map.beatAt ((double) heard) * 4.0) / 4.0);
+            if (line >= start && std::abs (heard - line) <= 96)
+            {
+                skip += line - start;
+                start = line;
+            }
+            Clip c;
+            c.id = edit->newId();
+            c.kind = ClipKind::audio;
+            c.name = take->file.getFileNameWithoutExtension();
+            c.file = take->file;
+            c.sourceOffset = skip;
+            c.start = map.beatAt ((double) start);
+            c.length = map.beatsBetween (start, start + take->numSamples - skip);
+            edit->clearRange (*t, jmin (c.start, map.beatAt ((double) from)), jmax (c.end(), map.beatAt ((double) to)));
+            t->clips.push_back (c);
+            // What the ring had on the arrangement there is in the print too.
+            edit->clearRange (ring, map.beatAt ((double) from), map.beatAt ((double) to));
+            ++placed;
+        }
+        if (take->overflow)
+            status ("Warning: the disk couldn't keep up while printing; parts of it may be missing.");
+    }
+    // An earlier print of one that was silent this time is replaced by that silence.
+    for (auto& take : session.audio)
+        if (placed > 0 && take->print && take->startSample < 0 && take->target != nullptr)
+            edit->clearRange (*take->target, map.beatAt ((double) from), map.beatAt ((double) to));
+    return placed;
+}
+
 void Engine::finishRecording()
 {
     std::unique_ptr<RecordSession> session;
@@ -2743,7 +3028,7 @@ void Engine::finishRecording()
         session = std::move (recordSession);
         if (graph != nullptr)
             for (auto& rt : graph->tracks)
-                rt.take = nullptr, rt.midiTake = nullptr;
+                rt.take = nullptr, rt.midiTake = nullptr, rt.print = nullptr, rt.printedOver = false;
     }
 
     if (session == nullptr || edit == nullptr)
@@ -2769,6 +3054,12 @@ void Engine::finishRecording()
     for (auto& take : session->audio)
     {
         take->close();
+        if (take->print)
+        {
+            // (Nothing else of what this track played is written: it's all in the print.)
+            spans.erase (std::remove_if (spans.begin(), spans.end(), [&] (const Edit::LaunchSpan& sp) { return sp.trackId == take->track->id; }), spans.end());
+            continue;
+        }
         if (launchedOn.count (take->track->id) > 0)
         {
             take->file.deleteFile();
@@ -2840,6 +3131,9 @@ void Engine::finishRecording()
                             + take->generatedBy + " now, or it plays along with the new clip.";
     }
 
+    const int printed = session->prints ? placePrints (*session, map, addedAny) : 0;
+    addedAny = addedAny || printed > 0;
+
     // What was launched goes onto the arrangement, in the same undo step as any takes.
     bool launched = false;
     if (session->launches != nullptr && session->launches->count > 0)
@@ -2848,7 +3142,7 @@ void Engine::finishRecording()
         // clips launched on it was silent until they played, as a take replaces what's under it:
         // its arrangement is cleared over the whole recording.
         std::set<int> wasRecording;
-        for (auto& t : session->audio) wasRecording.insert (t->track->id);
+        for (auto& t : session->audio) if (! t->print) wasRecording.insert (t->track->id);
         for (auto& t : session->midi)  wasRecording.insert (t->track->id);
         spans.erase (std::remove_if (spans.begin(), spans.end(), [&] (const Edit::LaunchSpan& sp) { return tookInput.count (sp.trackId) > 0; }),
                      spans.end());
@@ -2878,8 +3172,9 @@ void Engine::finishRecording()
                 status ("What you launched is on the arrangement now (" + where + "), and the tracks play their arrangement again.");
                 addedAny = launched = true;
             }
-            // So the result plays straight away.
-            backToArrangement();
+            // So the result plays straight away. (Printing, the loops play on: once the song has stopped.)
+            if (! session->prints)
+                backToArrangement();
         }
         if (session->launches->overflow)
             status ("Warning: that was a lot of launching in one go; only the first part went onto the arrangement.");
@@ -2892,7 +3187,17 @@ void Engine::finishRecording()
 
     if (addedAny)
         edit->changed();
-    if (launched)
+    if (printed > 0)
+    {
+        edit->labelNextStep ("Printed " + String (printed) + (printed == 1 ? " track" : " tracks") + " of the looper", false);
+        status ("Printed " + String (printed) + (printed == 1 ? " track" : " tracks") + " onto the arrangement, as you heard "
+                + (printed == 1 ? "it" : "them") + ", effects and levels included. Undo takes " + (printed == 1 ? "it" : "them") + " away.");
+    }
+    else if (session->prints && ! addedAny)
+        status ("No loop was heard, so nothing was printed.");
+    if (session->prints && (printed > 0 || launched))
+        arrangeOnStop = true;
+    if (launched || printed > 0)
         edit->commitUndoStep();   // one step for the whole recording, under its label
 
     if (onRecordingFinished)
@@ -2942,7 +3247,7 @@ bool Engine::isRecordingOn (int trackId) const
 {
     if (recordSession != nullptr)
     {
-        for (auto& t : recordSession->audio) if (t->track->id == trackId) return true;
+        for (auto& t : recordSession->audio) if (! t->print && t->track->id == trackId) return true;
         for (auto& t : recordSession->midi)  if (t->track->id == trackId) return true;
     }
     for (auto& t : slotTakes)
@@ -3036,7 +3341,10 @@ void Engine::noteTakes()
     {
         for (auto& t : session->audio)
             if (const auto start = t->startSample.load(); start >= 0)
-                note.audio.push_back ({ t->track->uid, t->track->name, t->file, positionMap.beatAt ((double) start), t->offset });
+            {
+                const auto* to = t->print ? t->target.get() : t->track.get();
+                note.audio.push_back ({ to != nullptr ? to->uid : String(), to != nullptr ? to->name : t->targetName, t->file, positionMap.beatAt ((double) start), t->offset });
+            }
         for (auto& t : session->midi)
         {
             const auto start = t->startSample.load();
@@ -3617,6 +3925,18 @@ void Engine::renderChunk (RenderGraph& g, int64 pos, int len, int offset, bool r
                 c.sum.addFrom (ch, 0, c.trackSum, ch, 0, len);
         }
 
+    if (realtime && rolling)
+    {
+        if (foldJob != nullptr)
+            foldJob->advance (len);
+        if (recordSession != nullptr && recordSession->prints && recording.load())
+        {
+            if (recordSession->from.load (std::memory_order_relaxed) < 0)
+                recordSession->from = pos;
+            recordSession->to = pos + len;
+        }
+    }
+
     renderBuses (g, pos, len);
     for (auto& rt : g.buses)
         mixBus (g, rt, pos, len, offset, outDev, numOut, anySoloBus, realtime);
@@ -4090,7 +4410,11 @@ void Engine::renderTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, i
         if (listening)
             rt.ring->listen (left, right, len, rawClock + offset);
 
-        if (rolling && ! recordingHere)
+        if (rt.printedOver && rolling && realtime && recording.load())
+        {
+            // (a print is about to replace it)
+        }
+        else if (rolling && ! recordingHere)
         {
             if (rt.numSegs == 0)
                 renderClips (g, rt, pos, len);
@@ -4329,6 +4653,11 @@ void Engine::mixTrack (RenderGraph& g, RenderTrack& rt, int64 pos, int len, int 
         mixSends (g, rt, len, true, at);
 
     applyFader (g, rt, len, silenced, at);
+
+    if (realtime && rt.print != nullptr && sessionWasRolling && recording.load())
+        rt.print->addPrint (buf, pos, len);
+    if (realtime && foldJob != nullptr && sessionWasRolling)
+        foldJob->add (t.id, buf, rt.chunkClock - g.trackLatency, len);
 
     mixSends (g, rt, len, false, at);
 
@@ -5077,6 +5406,8 @@ void Engine::applySessionCommand (RenderGraph& g, const SessionCommand& c, int64
                 s.overriding = false;
                 s.queued = -1;
                 s.queuedRecord = false;
+                if (rt.ring != nullptr)
+                    rt.ring->forgetPlaying();
                 if (s.playing >= 0 || s.awaitingClip)
                 {
                     if (const auto* sl = rt.slotAt (s.playing); sl != nullptr && ! sl->midi)

@@ -1663,16 +1663,507 @@ void looperThreadTests (PluginHost& host, AudioPool& pool, PropertiesFile& props
     }
     rig.engine.changeTempo (0.0, 126.0);
     good = good && until ([&] { return ! rig.engine.isTempoWaiting() && rig.edit.tempo == 126.0; });
+    // Loops into a song, while it all runs.
+    for (auto& t : rig.loops)   // (both at their own speed again, so they meet soon)
+        rig.edit.setLoopSpeed (*rig.clip (t == rig.loops[0] ? 0 : 1), false, false);
+    rig.engine.printWhenRecording = true;
+    rig.engine.rebuild();
+    go (40);
+    good = good && until ([&] { return rig.state (0) == State::playing && rig.state (1) == State::playing && ! rig.engine.getLoopStatus (rig.loops[0]->id).busy; });
+    rig.engine.toggleRecord();
+    good = good && rig.engine.isPrinting();
+    int kept = -1;
+    rig.engine.keepScene ("Kept", &kept);
+    good = good && kept > 0;
+    const auto split = rig.engine.splitLoop (rig.loops[0]->id, 0);
+    good = good && split.isEmpty() && rig.edit.rings().size() > 2;
+    go (40);
+    rig.engine.toggleRecord();
+    good = good && ! rig.engine.isRecording() && until ([&] { return rig.state (0) == State::playing; });
+    const auto fold = rig.engine.startFold (rig.loops[0]->id, { rig.loops[1]->id });
+    good = good && fold.isEmpty() && until ([&] { return ! rig.engine.getFoldStatus().going; }) && rig.clip (1) == nullptr;
+    check (good, "a print, a kept scene, a split and a fold while it runs on four threads" + (split + fold).substring (0, 100));
+    rig.engine.rebuild();
     tap (0);
     go (20);
     rig.engine.stop();
     good = good && until ([&] { return ! rig.engine.getLoopStatus (rig.loops[0]->id).busy; });
     stop = true;
     audio.join();
-    check (good && rig.clip (0) != nullptr && rig.clip (1) != nullptr, "two rings recorded, layered, undone and retimed while the audio runs on its own thread");
+    check (good && rig.clip (0) != nullptr, "two rings recorded, layered, undone and retimed while the audio runs on its own thread");
 }
 
-/** The whole looper. `only`: one part of it (they can run side by side). */
+/** Loops into a song: keeping scenes, printing, splitting, folding, and clips onto rings. */
+void looperIntoSongTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir)
+{
+    std::cout << "Looper: loops into songs" << std::endl;
+    namespace fx = devices::loopfx;
+    /** A loop of noise, as if it had been recorded: each layer its own. */
+    auto addLoop = [] (LooperRig& rig, int ring, int row, int beats, int layers = 1, float level = 0.2f)
+    {
+        const int64 length = 24000 * beats;
+        Clip c;
+        c.kind = ClipKind::audio;
+        c.name = "Loop";
+        c.loop.length = beats;
+        for (int l = 0; l < layers; ++l)
+        {
+            AudioBuffer<float> b (2, (int) length + 960);
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                b.setSample (0, i, level * loopNoise (i + ring * 1000003 + row * 3000017 + l * 7000001));
+                b.setSample (1, i, -0.5f * b.getSample (0, i));
+            }
+            const auto f = rig.edit.getAudioDir().getNonexistentChildFile ("into " + String (ring) + " " + String (l), ".wav");
+            f.getParentDirectory().createDirectory();
+            std::unique_ptr<OutputStream> stream (f.createOutputStream());
+            WavAudioFormat wav;
+            auto w = wav.createWriterFor (stream, AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (32)
+                                                      .withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            LoopLayer layer;
+            layer.uid = newLoopUid();
+            layer.file = f;
+            layer.offset = 240;
+            layer.length = length - 240;
+            layer.fade = 240;
+            layer.bpm = 120.0;
+            c.layers.push_back (layer);
+        }
+        rig.edit.updateLoopClip (c);
+        rig.edit.setSlotClip (*rig.loops[(size_t) ring], row, c);
+    };
+    auto start = [] (LooperRig& rig, int row = 0)
+    {
+        rig.engine.rebuild();
+        for (auto& t : rig.loops)
+            if (rig.edit.slotClip (*t, row) != nullptr)
+                rig.engine.launchSlot (t->id, row);
+        const auto at = rig.wall;
+        rig.run (rig.wall + 1);
+        return at;
+    };
+    auto worstNow = [] (LooperRig& rig, int64 from, int64 to, int64 back, int64* where = nullptr)
+    {
+        return worstError (rig.out, from, to, [&] (int64 x) { return rig.out[(size_t) (x - back)]; }, where);
+    };
+    auto counted = [] (LooperRig& rig, const String& name)
+    {
+        std::shared_ptr<Track> found;
+        for (auto& t : rig.edit.tracks)
+            if (t->name == name)
+                found = t;
+        return found;
+    };
+
+    // --- Keep as Scene
+    {
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 3);
+        addLoop (rig, 0, 0, 4, 2);
+        addLoop (rig, 1, 0, 4);
+        addLoop (rig, 2, 0, 4);
+        rig.edit.slotClip (*rig.loops[0], 0)->layers[1].undone = true;
+        start (rig);
+        rig.run (rig.wall + 24000);
+        rig.engine.stopTrackClips (rig.loops[2]->id);
+        rig.run (rig.wall + 96000);
+        const auto playing = rig.engine.playingClips();
+        check (playing.size() == 2, "what's playing: two of the three rings");
+        rig.edit.commitUndoStep();
+        const int row = rig.edit.keepAsScene (playing, "Verse");
+        rig.edit.commitUndoStep();
+        check (row == 1 && rig.edit.sceneName (1) == "Verse" && rig.clip (0, 1) != nullptr && rig.clip (1, 1) != nullptr && rig.clip (2, 1) == nullptr
+                   && rig.clip (0, 1)->layers.size() == 1 && rig.clip (0, 1)->id != rig.clip (0, 0)->id,
+               "Keep as Scene copies what plays into the next empty row, without the layers that were undone");
+        check (rig.edit.keepAsScene (playing, {}) == 2 && rig.edit.keepAsScene ({}, {}) == -1, "the next one goes in the row after; nothing playing keeps nothing");
+        rig.clip (0, 0)->layers[0].gainDb = -6.0f;
+        check (exactlyEqual (rig.clip (0, 1)->layers[0].gainDb, 0.0f), "changing the loops afterwards leaves the scene alone");
+        rig.engine.rebuild();
+        rig.engine.launchScene (1);
+        rig.run (rig.wall + 120000);
+        check (rig.engine.getSessionStatus (rig.loops[0]->id).playing == 1 && rig.engine.getLoopStatus (rig.loops[1]->id).row == 1
+                   && rig.engine.getLoopStatus (rig.loops[2]->id).state == State::stopped,
+               "launching it brings those loops back, and the ring that wasn't in it stays stopped");
+        rig.edit.undo();
+        rig.edit.undo();
+        check (rig.edit.sceneName (1) != "Verse", "undo takes the scene away");
+        for (int i = 0; i < Edit::kMaxScenes; ++i)
+            rig.edit.addScene();
+        for (int i = 0; i < (int) rig.edit.scenes.size(); ++i)
+            rig.edit.setSlotClip (*rig.loops[0], i, *rig.clip (0, 0));
+        check (rig.edit.keepAsScene ({ { rig.loops[0]->id, 0 } }, {}) == -1, "no room for another scene: nothing is kept");
+    }
+
+    // --- Printing: what comes out of the speakers, and then what the prints play back
+    for (int latency : { 0, 700 })
+    {
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 4);
+        addLoop (rig, 0, 0, 4, 2);
+        addLoop (rig, 1, 0, 6);
+        addLoop (rig, 2, 1, 4);   // (not playing)
+        rig.loops[0]->volumeDb = -5.0f;
+        rig.loops[1]->pan = -0.6f;
+        rig.engine.setLoopKnob (rig.loops[0], fx::kEcho, 0.5f);
+        if (latency > 0)
+            rig.loops[1]->plugins.push_back (makeTestSlot (std::make_unique<LatencyPlugin> (latency), "Latency"));
+        rig.engine.printWhenRecording = true;
+        rig.engine.rebuild();
+        for (int r : { 0, 1 })
+            rig.engine.launchSlot (rig.loops[(size_t) r]->id, 0);
+        const auto began = rig.wall;
+        rig.run (began + 48000);
+        const int tracksBefore = (int) rig.edit.tracks.size();
+        rig.engine.toggleRecord();
+        check (rig.engine.isRecording() && rig.engine.isPrinting() && ! rig.engine.isRecordingOn (rig.loops[0]->id), "Record prints the looper while its view is up");
+        const auto from = rig.wall;
+        rig.run (from + 192000);
+        rig.loops[0]->volumeDb = 0.0f;   // a level moved while it prints
+        rig.run (from + 288000);
+        const auto to = rig.wall;
+        rig.engine.toggleRecord();
+        check (rig.engine.isPlaying() && rig.state (0) == State::playing, "stopping the print leaves the loops playing");
+        auto a = counted (rig, "Ring 1 (printed)"), b = counted (rig, "Ring 2 (printed)");
+        check (a != nullptr && b != nullptr && counted (rig, "Ring 3 (printed)") == nullptr && counted (rig, "Input (printed)") == nullptr
+                   && (int) rig.edit.tracks.size() == tracksBefore + 2 && a->clips.size() == 1 && b->clips.size() == 1 && a->plugins.empty()
+                   && exactlyEqual (a->volumeDb.load(), 0.0f) && ! a->looper,
+               "each ring that was heard gets a track with one clip, and no effects of its own");
+        if (a == nullptr || b == nullptr || a->clips.empty())
+            continue;
+        check (std::abs (a->clips[0].start - 2.0) < 0.02 && a->clips[0].length > 11.5, "the clip starts where Record was pressed (" + String (a->clips[0].start, 4) + ")");
+        rig.engine.stop();
+        rig.run (rig.wall + 480000);   // (the echoes die away)
+        rig.edit.insertMarker = 0.0;
+        rig.engine.rebuild();
+        rig.engine.play();
+        const auto again = rig.wall;
+        rig.run (again + 48000 + 288000);
+        int64 where = 0;
+        const float worst = worstError (rig.out, from + 2000, to - 1000, [&] (int64 x) { return rig.out[(size_t) (x - began + again)]; }, &where);
+        check (worst < 2.0e-4f, "the song then plays exactly what was heard, and the loops don't play with it (" + String (worst, 6) + " at " + String (where - from) + ", "
+                                    + String (latency) + " of plug-in delay)");
+        rig.engine.stop();
+        rig.run (rig.wall + 4800);
+
+        // Over the same bars again: it replaces the first, which isn't heard meanwhile.
+        const auto firstFile = a->clips[0].file;
+        rig.engine.launchSlot (rig.loops[1]->id, 0);
+        rig.engine.toggleRecord();
+        rig.run (rig.wall + 480000);
+        rig.engine.stop();
+        rig.run (rig.wall + 4800);
+        check (counted (rig, "Ring 1 (printed)") == a && a->clips.empty() && b->clips.size() == 1 && b->clips[0].file != firstFile && (int) rig.edit.tracks.size() == tracksBefore + 2,
+               "printing the same bars again replaces what was there, on the same tracks");
+        rig.edit.undo();
+        check (a->clips.size() == 1 && a->clips[0].file == firstFile, "undo brings the first print back");
+        rig.edit.undo();
+        check (counted (rig, "Ring 1 (printed)") == nullptr && (int) rig.edit.tracks.size() == tracksBefore, "and again takes the tracks away");
+    }
+    {
+        // What you play to the loops is printed as well, in time with them.
+        LooperRig rig (host, pool, props, dir, 256, 300, 100, 200, 1);
+        rig.source->mute = false;
+        rig.play = loopNoise;
+        rig.engine.printWhenRecording = true;
+        rig.engine.rebuild();
+        rig.run (4800);
+        rig.engine.toggleRecord();
+        const auto began = rig.wall;
+        rig.run (began + 96000);
+        rig.engine.stop();
+        auto t = counted (rig, "Input (printed)");
+        bool right = t != nullptr && t->clips.size() == 1;
+        float worst = 1.0f;
+        if (right)
+        {
+            auto src = pool.get (t->clips[0].file);
+            AudioBuffer<float> got (2, 40000);
+            const auto at = (int64) std::llround (t->clips[0].start * 24000.0);
+            src->reader->read (got.getArrayOfWritePointers(), 2, t->clips[0].sourceOffset + 20000 - at, 40000);
+            worst = 0.0f;
+            // Played at a moment of the wall, to what was heard then: outLat (and the graph's delay) behind the song.
+            for (int i = 0; i < 40000; ++i)
+                worst = jmax (worst, std::abs (got.getSample (0, i) - loopNoise (began + 20000 + i + rig.outLat + rig.graph)));
+        }
+        check (right && worst < 1.0e-4f, "what's played live is printed where it belongs to the loops (" + String (worst, 5) + ")");
+        rig.edit.undo();
+        rig.source->arm = true;
+        rig.engine.toggleRecord();
+        rig.run (rig.wall + 48000);
+        rig.engine.stop();
+        check (counted (rig, "Input (printed)") == nullptr && rig.source->clips.size() == 1, "an armed Input records itself instead");
+        rig.engine.printWhenRecording = false;
+        rig.source->arm = false;
+        rig.engine.toggleRecord();
+        check (! rig.engine.isPrinting(), "away from the Looper, Record records as always");
+        rig.engine.stop();
+        check (std::abs (Engine::printMinutes ((int64) 48000 * 6 * 60 * 10, 48000.0, 2) - 5.0) < 1.0e-9, "how long the disk has room for");
+    }
+
+    // --- Split
+    for (int latency : { 0, 500 })
+    {
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 3);
+        addLoop (rig, 0, 0, 4, 3);
+        auto& layers = rig.clip (0)->layers;
+        layers[0].gainDb = -3.0f;
+        layers[2].fades = { { 1, 0.4f } };
+        rig.loops[0]->volumeDb = -4.0f;
+        rig.loops[0]->pan = 0.3f;
+        if (latency > 0)
+            rig.source->plugins.push_back (makeTestSlot (std::make_unique<LatencyPlugin> (latency), "Latency"));
+        start (rig);
+        rig.run (rig.wall + 96000 * 3 + 31000);
+        check (rig.engine.splitLoop (rig.loops[1]->id, 0).isNotEmpty(), "an empty ring can't be split");
+        const auto at = rig.wall;
+        const auto why = rig.engine.splitLoop (rig.loops[0]->id, 0);
+        rig.run (at + 96000 * 2);
+        const auto rings = rig.edit.rings();
+        check (why.isEmpty() && rings.size() == 5 && rings[0] == rig.loops[0] && rings[1] == rig.loops[1] && rings[3]->name == "Ring 1 layer 2" && rings[4]->name == "Ring 1 layer 3"
+                   && rig.clip (0)->layers.size() == 1 && rig.edit.slotClip (*rings[4], 0)->layers.size() == 1,
+               "each layer gets a ring of its own, after the others (" + why + ")");
+        int64 where = 0;
+        const float worst = worstNow (rig, at - 4000, at + 96000 * 2 - 256, 96000, &where);
+        check (worst < 3.0e-4f, "nobody hears it happen (" + String (worst, 6) + " at " + String (where - at) + ")");
+        check (rig.engine.getLoopStatus (rings[4]->id).state == State::playing, "and they're playing, each with its own button");
+        rig.edit.undo();
+        rig.engine.rebuild();
+        rig.run (rig.wall + 96000 * 2);
+        check (rig.edit.rings().size() == 3 && rig.clip (0)->layers.size() == 3 && worstNow (rig, rig.wall - 90000, rig.wall, 96000 * 2) < 3.0e-4f, "undo puts them back, still in time");
+        addLoop (rig, 1, 0, 1, 8, 0.05f);
+        check (rig.engine.splitLoop (rig.loops[1]->id, 0).contains ("room for 5"), "more layers than there's room for: it says so");
+    }
+
+    // --- Fold
+    for (int which = 0; which < 3; ++which)
+    {
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 4);
+        addLoop (rig, 0, 0, 4, 2);
+        addLoop (rig, 1, 0, which == 1 ? 4 : 6);
+        addLoop (rig, 2, 0, 4);
+        rig.edit.setLoopSpeed (*rig.clip (2), which != 1, false);
+        rig.loops[0]->volumeDb = -4.0f;
+        rig.loops[1]->pan = 0.5f;
+        rig.loops[0]->loopSetup.beatsInBar = 4;
+        if (which == 2)
+        {
+            rig.engine.setLoopKnob (rig.loops[0], fx::kFilter, 0.3f);
+            rig.engine.setLoopKnob (rig.loops[1], fx::kEcho, 0.4f);
+            rig.loops[2]->eq.bands[2].gainDb = 6.0f;
+        }
+        check (rig.engine.startFold (rig.loops[0]->id, { rig.loops[1]->id }).contains ("Play the loops"), "folding needs them to be playing");
+        const auto began = start (rig);
+        const int64 period = which == 1 ? 96000 : 24 * 24000;
+        rig.run (began + period + 37000);
+        check (rig.engine.startFold (rig.loops[0]->id, { rig.loops[3]->id }).contains ("isn't playing") && rig.engine.startFold (rig.loops[0]->id, {}).contains ("two or more"),
+               "...and two or more of them");
+        const auto why = rig.engine.startFold (rig.loops[0]->id, { rig.loops[1]->id, rig.loops[2]->id });
+        check (why.isEmpty() && rig.engine.getFoldStatus().going && rig.engine.startFold (rig.loops[0]->id, { rig.loops[1]->id }).isNotEmpty(), "it starts (" + why + ")");
+        const auto from = rig.wall;
+        while (rig.engine.getFoldStatus().going && rig.wall < from + period * 2)
+            rig.run (rig.wall + 4800);
+        const auto at = rig.wall;
+        rig.run (at + period * 2);
+        const auto* c = rig.clip (0);
+        check (c != nullptr && c->layers.size() == 1 && std::abs (c->length - (double) period / 24000.0) < 1.0e-9 && rig.clip (1) == nullptr && rig.clip (2) == nullptr
+                   && exactlyEqual (rig.loops[0]->volumeDb.load(), 0.0f) && rig.loops[0]->plugins.empty(),
+               "the rings are one loop, as long as it takes them to meet, and the others are free");
+        if (which < 2)
+        {
+            int64 where = 0;
+            const float worst = worstNow (rig, from + 1000, rig.wall - 256, period, &where);
+            check (worst < 3.0e-4f, "it sounds as they did together, right through (" + String (worst, 6) + " at " + String (where - at) + ")");
+        }
+        else
+        {
+            // (Echo's tape wavers, so no two rounds are the same: as loud, every 10 ms, as the round before.)
+            auto level = [&] (int64 x) { double sum = 0.0; for (int i = 0; i < 480; ++i) sum += square (rig.out[(size_t) (x + i)]); return std::sqrt (sum / 480.0); };
+            double most = 0.0, usual = 0.0;
+            for (int64 x = at - 9600; x < at + period - 9600; x += 480)
+            {
+                const double d = std::abs (level (x) / level (x - period) - 1.0);
+                most = jmax (most, d);
+                usual += d;
+            }
+            usual /= (double) (period / 480);
+            check (most < 0.25 && usual < 0.04, "with effects it's as loud as they were, right through (" + String (most, 3) + " at most, " + String (usual, 4) + " as a rule)");
+        }
+        check (rig.state (0) == State::playing && std::abs (std::fmod ((double) (rig.wall - began) / 24000.0, (double) period / 24000.0) - rig.engine.getLoopStatus (rig.loops[0]->id).beats) < 0.05,
+               "it starts where they all started together");
+        rig.edit.undo();
+        rig.engine.rebuild();
+        check (rig.clip (0)->layers.size() == 2 && rig.clip (1) != nullptr && rig.clip (2) != nullptr && std::abs (rig.loops[0]->volumeDb.load() + 4.0f) < 1.0e-6f
+                   && rig.loops[0]->plugins.size() == (which == 2 ? 1u : 0u) && rig.loops[0]->eq.enabled,
+               "undo takes them apart again, effects and level too");
+    }
+    {
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 3);
+        addLoop (rig, 0, 0, 7);
+        addLoop (rig, 1, 0, 4);
+        addLoop (rig, 2, 0, 4);
+        start (rig);
+        rig.run (rig.wall + 48000);
+        check (rig.engine.startFold (rig.loops[0]->id, { rig.loops[1]->id }).isEmpty(), "seven beats and four fold into 28");
+        rig.run (rig.wall + 48000);
+        rig.clip (1)->layers[0].gainDb = -2.0f;
+        rig.engine.rebuild();
+        rig.run (rig.wall + 9600);
+        check (! rig.engine.getFoldStatus().going && rig.clip (1) != nullptr && rig.clip (0)->layers.size() == 1 && std::abs (rig.clip (0)->length - 7.0) < 1.0e-9,
+               "a loop that changes meanwhile: nothing is folded");
+        rig.engine.startFold (rig.loops[0]->id, { rig.loops[1]->id });
+        rig.engine.stop();
+        rig.run (rig.wall + 9600);
+        check (! rig.engine.getFoldStatus().going && rig.clip (1) != nullptr, "nor when the song stops");
+        rig.clip (1)->loop.length = 401.0;
+        rig.edit.updateLoopClip (*rig.clip (1));
+        start (rig);
+        rig.run (rig.wall + 9600);
+        check (rig.engine.startFold (rig.loops[0]->id, { rig.loops[1]->id }).contains ("minutes"), "ones that hardly ever meet: it says so");
+        rig.clip (2)->loop.samples = 50000;
+        rig.edit.updateLoopClip (*rig.clip (2));
+        rig.engine.rebuild();
+        rig.run (rig.wall + 9600);
+        check (rig.engine.startFold (rig.loops[0]->id, { rig.loops[2]->id }).contains ("Free"), "a Free loop doesn't fold");
+    }
+
+    // --- The same for the assistant and a controller
+    {
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 4);
+        addLoop (rig, 0, 0, 4, 2);
+        addLoop (rig, 1, 0, 4);
+        start (rig);
+        rig.run (rig.wall + 48000);
+        assistant::Tools tools (rig.edit, rig.engine);
+        String said;
+        auto call = [&] (const String& json) { return tools.call ("looper", JSON::parse (json), said); };
+        auto text = [] (const var& r) { return r["content"][0]["text"].toString(); };
+        auto failed = [] (const var& r) { return (bool) r.getProperty ("isError", false); };
+        auto r = call (R"({"action":"keep_scene","name":"Verse"})");
+        check (! failed (r) && rig.edit.sceneName (1) == "Verse" && rig.clip (1, 1) != nullptr, "the assistant keeps a scene");
+        r = call (R"({"action":"keep_scene","scene":1})");
+        check (failed (r), "but not over the one that's playing");
+        rig.engine.stopTrackClips (rig.loops[1]->id);
+        rig.run (rig.wall + 120000);
+        r = call (R"({"action":"keep_scene","scene":2})");
+        check (! failed (r) && rig.clip (0, 1) != nullptr && rig.clip (1, 1) == nullptr && rig.edit.sceneName (1) == "Verse", "over another one it replaces it, and the name stays");
+        rig.edit.undo();
+        check (rig.clip (1, 1) != nullptr, "...as one undo step");
+        rig.engine.rebuild();
+        rig.engine.launchSlot (rig.loops[1]->id, 0);
+        rig.run (rig.wall + 120000);
+        const auto got = JSON::parse (text (call (R"({"action":"get"})")));
+        check (got["scenes"].size() == 2 && (bool) got["scenes"][0]["playing"] && got["scenes"][1]["name"] == "Verse", "get lists the scenes");
+        r = call (R"({"action":"split_layers","track":"Ring 1"})");
+        check (! failed (r) && rig.edit.rings().size() == 5 && text (r).contains ("Ring 1 layer 2"), "it splits a loop's layers");
+        rig.edit.undo();
+        rig.engine.rebuild();
+        rig.run (rig.wall + 9600);
+        r = call (R"({"action":"fold","track":"Ring 1","with":["Ring 2"]})");
+        check (! failed (r) && text (call (R"({"action":"get"})")).contains ("seconds to go"), "it folds rings, and get says how far that is (" + text (r).substring (0, 80) + ")");
+        for (int i = 0; i < 60 && rig.engine.getFoldStatus().going; ++i)
+            rig.run (rig.wall + 4800);
+        check (rig.clip (1) == nullptr && rig.clip (0)->layers.size() == 1, "...and they're one");
+        auto drums = rig.edit.addTrack (TrackKind::audio, "Drums");
+        Clip c;
+        c.kind = ClipKind::audio;
+        c.name = "Beat";
+        c.file = rig.clip (0)->layers[0].file;
+        c.start = 0.0;
+        c.length = 2.0;
+        c.id = rig.edit.newId();
+        drums->clips.push_back (c);
+        r = call ("{\"action\":\"load_clip\",\"track\":\"Ring 3\",\"from_track\":\"Drums\",\"clip\":" + String (c.id) + "}");
+        check (! failed (r) && rig.clip (2) != nullptr && drums->clips.size() == 1, "it puts a clip on a ring (" + text (r).substring (0, 60) + ")");
+        check (failed (call (R"({"action":"load_clip","track":"Ring 3","from_track":"Drums","clip":99999})")) && failed (call (R"({"action":"print"})")), "a clip that isn't there, and printing, which is the person's: it says so");
+        r = call (R"({"action":"to_arrangement","track":"Ring 3","bar":5})");
+        check (! failed (r) && rig.loops[2]->clips.size() == 1 && std::abs (rig.loops[2]->clips[0].start - 16.0) < 1.0e-9 && std::abs (rig.loops[2]->clips[0].length - 2.0) < 1.0e-9,
+               "and a loop on the arrangement");
+        rig.engine.stop();
+        rig.run (rig.wall + 4800);
+        check (failed (call (R"({"action":"fold","track":"Ring 1"})")) && failed (call (R"({"action":"keep_scene"})")), "with nothing playing there's nothing to fold or keep");
+    }
+    {
+        using namespace lathe::control;
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 2);
+        addLoop (rig, 0, 0, 4);
+        start (rig);
+        rig.run (rig.wall + 24000);
+        UserMaps mine (File::createTempFile ("into-maps"));
+        ControlSurfaces s (rig.edit, rig.engine, nullptr);
+        s.openOutput = [] (const String&) { return std::unique_ptr<SurfaceOutput>(); };
+        s.setUserMaps (&mine);
+        s.refresh ({ "Pedals" }, {});
+        String id;
+        Map m;
+        const bool made = s.newUserMap ("Pedals", {}, "Pedals", id).wasOk()
+            && parseMap (R"({"format":1,"id":")" + id + R"(","name":"Pedals","ports":{"in":["Pedals"]},"controls":[
+                {"label":"Keep","midi":"cc","channel":1,"number":64,"kind":"button","action":"loop_keep_scene"}]})", m).wasOk() && s.updateUserMap (m).wasOk();
+        s.handleMidi (0, MidiMessage::controllerEvent (1, 64, 127));
+        check (made && rig.clip (0, 1) != nullptr, "a pedal keeps a scene");
+    }
+    {
+        // Keeping while a loop is closing waits for it.
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 2);
+        rig.source->mute = false;
+        rig.play = loopNoise;
+        addLoop (rig, 1, 0, 4);
+        start (rig);
+        rig.run (rig.wall + 48000);
+        rig.tap (rig.wall + 256);
+        for (int i = 0; i < 200 && rig.state (0) != State::recording; ++i)
+            rig.run (rig.wall + 1200);
+        rig.run (rig.wall + 60000);
+        rig.tap (rig.wall + 256);
+        check (rig.state (0) == State::closing, "(a loop that's closing)");
+        int row = 0;
+        rig.engine.keepScene ("Chorus", &row);
+        check (row == -1 && rig.edit.sceneName (1) != "Chorus", "keeping a scene waits for it");
+        for (int i = 0; i < 100 && rig.edit.sceneName (1) != "Chorus"; ++i)
+            rig.run (rig.wall + 4800);
+        check (rig.edit.sceneName (1) == "Chorus" && rig.clip (0, 1) != nullptr && rig.clip (1, 1) != nullptr, "...and then it's in it");
+    }
+
+    // --- Clips onto a ring
+    {
+        LooperRig rig (host, pool, props, dir, 256, 0, 100, 200, 3);
+        addLoop (rig, 0, 0, 8);
+        const auto file = rig.clip (0)->layers[0].file;
+        auto t = rig.edit.addTrack (TrackKind::audio, "Drums");
+        Clip c;
+        c.kind = ClipKind::audio;
+        c.name = "Beat";
+        c.file = file;
+        c.start = 5.0;
+        c.length = 3.98;
+        c.sourceOffset = 24000;
+        c.gainDb = -6.0f;
+        check (rig.engine.putOnRing (rig.loops[1], c, true).isEmpty(), "a clip goes on a ring");
+        auto* loop = rig.clip (1);
+        check (loop != nullptr && loop->isLoop() && std::abs (loop->loop.length - 4.0) < 1.0e-9 && loop->loop.bars == 1, "cut a little short, it still loops over whole beats");
+        rig.edit.clearSlot (*rig.loops[0], 0);
+        const auto began = start (rig);
+        rig.run (began + 96000 * 3);
+        const float half = Decibels::decibelsToGain (-6.0f);
+        const float worst = worstError (rig.out, began + 96000 + 400, began + 96000 + 90000, [&] (int64 x) { return half * 0.2f * loopNoise (x - began - 96000 + 24000); });
+        check (worst < 1.0e-4f, "and it plays the clip's audio (" + String (worst, 6) + ")");
+        check (rig.engine.putOnRing (rig.loops[2], *loop, false).isEmpty() && rig.clip (2)->layers[0].uid != loop->layers[0].uid, "a loop goes on another ring as its own");
+        rig.run (rig.wall + 120000);
+        check (rig.state (2) == State::playing, "with the song playing it comes in by itself");
+        Clip m;
+        m.kind = ClipKind::midi;
+        check (rig.engine.putOnRing (rig.loops[2], m, true).contains ("MIDI") && rig.engine.putOnRing (t, c, true).isNotEmpty(), "MIDI doesn't, and only rings take one");
+        String why;
+        c.warp = true;
+        c.sourceBpm = 100.0;
+        const auto warped = rig.edit.loopFrom (c, true, 192960, 48000.0, why);
+        check (warped.has_value() && std::abs (warped->layers[0].bpm - 100.0) < 1.0e-9 && std::abs (warped->loop.length - 4.0) < 1.0e-9, "one that follows the tempo goes on following it");
+        c.warp = false;
+        for (int i = 0; i < 4 && rig.clip (1) != nullptr; ++i)
+            rig.edit.undo();
+        check (rig.clip (1) == nullptr, "undo empties the ring again");
+    }
+}
+
+/** The whole looper. `only`: one part of it. */
 void looperTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, const File& dir, const String& only = {})
 {
     auto want = [&] (const char* part) { return only.isEmpty() || only == part; };
@@ -1684,5 +2175,6 @@ void looperTests (PluginHost& host, AudioPool& pool, PropertiesFile& props, cons
     if (want ("view"))    looperViewTests (host, pool, props, dir);
     if (want ("song"))    looperSongTests (host, pool, props, dir);
     if (want ("effects")) looperEffectsTests (host, pool, props, dir);
+    if (want ("into"))    looperIntoSongTests (host, pool, props, dir);
 }
 } // namespace

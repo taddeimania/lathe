@@ -298,13 +298,14 @@ void TransportBar::record()
 {
     // Nothing armed? Arm the selected track, so record "just works". Not while you're launching
     // clips: then Record records every track's launches (docs/launch.md), and arming one track
-    // would record only that one.
+    // would record only that one. Nor in the Looper, where Record prints the rings (docs/looper.md).
     bool anyArmed = false;
     for (auto& t : ctx.edit.tracks)
         anyArmed = anyArmed || t->arm.load();
     const bool launching = ctx.edit.hasSessionClips() && (sessionButton.getToggleState() || ctx.engine.isSessionActive());
 
-    if (! anyArmed && ! launching && ! ctx.engine.isRecording())
+    const bool printing = ctx.engine.printWhenRecording.load() && ! ctx.edit.rings().empty();
+    if (! anyArmed && ! launching && ! printing && ! ctx.engine.isRecording())
     {
         if (auto t = ctx.edit.findTrack (ctx.selection.trackId); t != nullptr && t->holdsClips())
         {
@@ -333,6 +334,7 @@ void TransportBar::itemDragMove (const SourceDetails& d)
 {
     if (arrangeButton.getBounds().contains (d.localPosition))      dragOver = MainView::arrange;
     else if (sessionButton.getBounds().contains (d.localPosition)) dragOver = MainView::session;
+    else if (loopsButton.getBounds().contains (d.localPosition))   dragOver = MainView::loops;
     else                                                           dragOver.reset();
 }
 

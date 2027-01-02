@@ -843,8 +843,19 @@ var toolDefinitions()
                          "time round while the person adds a layer, never while it just plays; without a track, the song's own settings: loops_start_on and then_add); set_loop (a "
                          "loop's half_speed, reverse and once); set_layer (layer: its gain_db, muted, or remove); undo and redo (takes off the "
                          "newest layer, or brings it back); clear (removes the loop); play and stop (play starts the song if it's stopped; "
-                         "these aren't undo steps). Every other change is one undo step, except the four knobs: as with any device, only adding Loop Effects to the ring is, so the reply says what they were before. In a song with tempo changes only Free loops can be recorded.",
-                         schema ({ { "action", prop ("string", "get (default), setup, set, set_loop, set_layer, undo, redo, clear, play or stop") },
+                         "these aren't undo steps). Every other change is one undo step, except the four knobs: as with any device, only adding Loop Effects to the ring is, so the reply says what they were before. In a song with tempo changes only Free loops can be recorded. "
+                         "From loops to a song: keep_scene (copies what's playing into a new scene, name optional, or over an existing one with scene; the person carries on and it stays as it was); "
+                         "split_layers (each layer of a loop onto a ring of its own); fold (records track and the playing rings in with, or all of them, into one loop on "
+                         "track, which frees the others; it happens in real time, once round until they all meet again, so it needs the song playing); load_clip (puts a "
+                         "copy of an audio clip from the arrangement or the Launch view on the ring: from_track, and clip or from_scene); to_arrangement (a copy of a ring's loop on its track's arrangement, at bar or the start marker). Printing the rings onto "
+                         "tracks is a recording, so the person does it: R or Print in the Looper.",
+                         schema ({ { "action", prop ("string", "get (default), setup, set, set_loop, set_layer, undo, redo, clear, play, stop, keep_scene, split_layers, fold, load_clip or to_arrangement") },
+                                   { "bar", prop ("number", "to_arrangement: where (1-based; default the start marker)") },
+                                   { "name", prop ("string", "keep_scene: the scene's name (Verse, say)") },
+                                   { "with", object ({ { "type", "array" }, { "items", object ({ { "type", "string" } }) }, { "description", "fold: the rings that go into track (default: every other one that's playing)" } }) },
+                                   { "from_track", prop ("string", "load_clip: the track the clip is on") },
+                                   { "clip", prop ("integer", "load_clip: an arrangement clip's id") },
+                                   { "from_scene", prop ("integer", "load_clip: a launch clip, by its scene's row") },
                                    { "track", prop ("string", "The ring's track: name or id. setup: an existing track (an instrument, say) to be the Input") },
                                    { "scene", prop ("integer", "Which of the track's loops, by its scene's row (1 is the top). Default: the one playing, or its first") },
                                    { "on", prop ("boolean", "set: the track's looper on or off (off keeps its loops)") },

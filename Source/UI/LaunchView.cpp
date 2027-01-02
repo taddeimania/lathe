@@ -1292,6 +1292,8 @@ void LaunchView::showSlotMenu (int track, int row)
         m.addItem (7, "Duplicate" + clips);
         m.addSeparator();
         m.addItem (8, "Copy to Arrangement at Start Marker");
+        if (c->kind == ClipKind::audio && ! t->looper)
+            addRingsMenu (m, ctx, kPutOnRing);
         m.addSeparator();
         m.addItem (9, "Delete" + clips);
     }
@@ -1323,7 +1325,12 @@ void LaunchView::showSlotMenu (int track, int row)
         auto* clip = context.edit.slotClip (*onTrack, row);
         const int clipId = clip != nullptr ? clip->id : -1;
 
-        if (r == 1)       self.launch (at, row);
+        if (r >= kPutOnRing)
+        {
+            if (clip != nullptr)
+                putOnRing (context, r - kPutOnRing, *clip, false);
+        }
+        else if (r == 1)  self.launch (at, row);
         else if (r == 2)  self.openClip (at, row);
         else if (r == 3)  self.renameClip (trackId, row);
         else if (r == 4)  self.copySelected();
@@ -1456,7 +1463,7 @@ void LaunchView::itemDropped (const SourceDetails& d)
     }
 
     // Between slots it moves (Alt copies); from the arrangement it's always a copy.
-    const bool move = drag->fromSession && ! ModifierKeys::currentModifiers.isAltDown();
+    const bool move = drag->fromSession && ! drag->copies && ! ModifierKeys::currentModifiers.isAltDown();
     if (drag->fromSession && track == drag->topTrack && row == drag->topRow)
         return;
     ctx.edit.commitUndoStep();

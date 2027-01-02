@@ -72,6 +72,13 @@ public:
     /** During a count-in it cancels it, as Stop does. */
     void togglePlay()                  { if (isPlaying() || isCountingIn()) stop(); else play(); }
     void toggleRecord();
+    /** Record prints the looper: each ring, and the Input, is recorded as it sounds (after its plug-ins, fader
+        and pan) onto an audio track of its own, "<ring> (printed)", one clip each. The Looper view sets it while
+        it's showing. Armed tracks still record their input, and the other tracks' launches are written as always. */
+    std::atomic<bool> printWhenRecording { false };
+    bool isPrinting() const;
+    /** How many minutes of this many stereo tracks fit in this many bytes. */
+    static double printMinutes (int64 bytesFree, double sampleRate, int tracks) noexcept;
     /** Ends whatever is being recorded, into launch slots too, and puts it in the song: before the
         song is closed or replaced. Message thread. */
     void finishAllRecording();
@@ -198,6 +205,32 @@ public:
     bool changeTempo (double beat, double bpm);
     /** Tests, which render faster than a disk writes: waits until the recordings so far are in their files. */
     void waitForLoopFiles();
+
+    // --- loops into songs (docs/looper-engine.md, "Into a song"). Message thread.
+    /** The slots that are playing, for Edit::keepAsScene. */
+    std::vector<Edit::SlotRef> playingClips() const;
+    /** What's playing as a scene of its own (Edit::keepAsScene), as one undo step; says so in the status line,
+        and returns that. A loop that's just closing is waited for: then it's kept a moment later. `row` gets the
+        scene's row, or -1. */
+    String keepScene (const String& name = {}, int* row = nullptr);
+    /** A ring is closing its loop, or putting it in the song. */
+    bool isLoopGoingIn();
+    /** Gives a playing loop's layers a ring each (Edit::splitLayers); they play on, in time. An undo step.
+        Returns what went wrong, or nothing. */
+    String splitLoop (int trackId, int row);
+    /** Folds rings into one: records what they sound like together for as long as they take to come round
+        together, then puts that in `into` as one loop, in time, and empties the others. They play on
+        meanwhile, and nothing changes if one of them does something else. An undo step, when it's done.
+        Returns why it can't, or nothing. */
+    String startFold (int intoTrackId, const std::vector<int>& trackIds);
+    void cancelFold (const String& why = {});
+    struct FoldStatus { bool going = false; int into = -1; std::vector<int> tracks; double progress = 0.0, secondsLeft = 0.0; };
+    FoldStatus getFoldStatus() const;
+    /** Puts a clip on a ring as its loop, replacing what's there; it starts on the next start point if the song
+        is playing. MIDI can't go on one (bounce it first). An undo step. Returns why not, or nothing. */
+    String putOnRing (const std::shared_ptr<Track>& ring, const Clip&, bool fromArrangement);
+    /** The row a ring's button works on: the loop it has, or where it would record. */
+    int ringRow (const Track&);
     bool isTempoWaiting() const noexcept     { return tempoWaiting.bpm > 0.0; }
     double getWaitingTempo() const noexcept  { return tempoWaiting.bpm; }
 
@@ -438,6 +471,8 @@ private:
     MidiOutput* getMidiOutput (const String& name);
     void startRecording();
     void finishRecording();
+    String addPrints (RecordSession&, String& said);
+    int placePrints (RecordSession&, const TempoMap&, bool begun);
     void watchTakes();
     void noteTakes();
     void noteLoops (takes::Note&, String& which) const;
@@ -592,6 +627,25 @@ private:
     struct LoopFeeder;
     std::unique_ptr<LoopFeeder> loopFeeder;
     std::vector<std::unique_ptr<LoopRing>> loopRings;   // message thread
+    struct FoldJob;
+    std::unique_ptr<FoldJob> foldJob;   // guarded by graphLock
+    /** A track that plays a loop from the next snapshot on, as if it had since `at` (or since the track `from` has). */
+    struct LoopJoin
+    {
+        static constexpr int64 kAsItWas = std::numeric_limits<int64>::min();
+        int trackId = -1, row = -1, from = -1;
+        int64 at = kAsItWas;
+        std::shared_ptr<loops::LoopPlay> silence;   // what it was playing before, when that's nothing
+    };
+    uint32 keepSince = 0;               // keepScene is waiting for a loop, since then (ms), to be called this
+    String keepName;
+    std::vector<LoopJoin> loopJoins;    // message thread, until the snapshot is installed
+    std::function<void()> atLoopJoin;   // ...and what has to happen at that very moment (a few settings)
+    std::vector<std::shared_ptr<PluginSlot>> loopsToQuiet;   // ...and the devices whose echoes end there: they're in the fold
+    void joinLoops (RenderGraph* from, RenderGraph* to);
+    bool readFoldTimes (FoldJob&, std::vector<int64>& launched);
+    void serviceFold();
+    bool arrangeOnStop = false;         // something was printed: once the song stops, it plays the arrangement
     std::map<String, std::shared_ptr<loops::Fold>> loopFolds;
     bool loopFoldsWaiting = false;
     struct { double beat = 0.0, bpm = 0.0; std::vector<std::shared_ptr<StretchedAudio>> renders; } tempoWaiting;

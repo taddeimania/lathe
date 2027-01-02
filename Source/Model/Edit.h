@@ -732,6 +732,30 @@ public:
         plug-ins as loading a song does. Null for a return or the master, or an unknown id. */
     std::shared_ptr<Track> duplicateTrack (int trackId, const PluginFactory& makePlugin);
 
+    // --- loops into songs (Model/LoopSong.cpp). Call changed() after each.
+    /** Keeps the clips playing in these slots as a scene: copies go into the first empty row below them (or
+        a new one). The loops being played stay where they are. Returns the row, or -1 (nothing, or no room). */
+    int keepAsScene (const std::vector<SlotRef>& playing, const String& name = {});
+    /** The same over a scene that's there already, which keeps its name. False if nothing plays, or it's the
+        scene that's playing. */
+    bool keepOverScene (int row, const std::vector<SlotRef>& playing);
+    /** Why a loop's layers can't each have a ring (one layer, not enough room); empty if they can. */
+    String whyNotSplit (const Track&, int row) const;
+    /** Gives each of a loop's layers after the first a ring of its own, after the other rings: a copy of the
+        track, with the layer as loud as it was. Returns the new rings. */
+    std::vector<std::shared_ptr<Track>> splitLayers (const std::shared_ptr<Track>&, int row, const PluginFactory&);
+    /** Puts a recording of several rings (Engine::startFold) in one of them as its loop, and empties the
+        others' slots. Its Loop Effects come off the ring: they're in the recording. So are its other
+        plug-ins, EQ, fader and pan, which `flatten` turns off; that's heard at once, so the engine does it
+        at the moment the loop changes. */
+    void placeFold (Track& into, int row, const File&, int64 offset, int64 length, int fade, double beats, int beatsInBar, double bpm,
+                    const std::vector<SlotRef>& from);
+    /** Plug-ins bypassed, EQ off, fader at 0 dB and pan in the middle. */
+    static void flatten (Track&);
+    /** A clip as a ring's loop: a loop is copied; other audio loops over the whole beats it covers. Nothing
+        (and why) if it can't be. */
+    std::optional<Clip> loopFrom (const Clip&, bool onArrangement, int64 fileLength, double fileRate, String& why) const;
+
     // --- groups
     std::shared_ptr<TrackGroup> findGroup (int groupId) const;
     std::vector<std::shared_ptr<Track>> groupMembers (int groupId) const;
