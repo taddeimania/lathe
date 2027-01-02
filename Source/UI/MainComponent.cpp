@@ -3555,6 +3555,42 @@ void MainComponent::runDawShots (const File& outDir, const File& work, const Fil
                                 self->arrangement.refresh();
                                 self->transport.refresh();
                             }
+                            if (self->edit.tracks.size() > 1)
+                            {
+                                // Automation (docs/automation.md): a ride on the first track, and an LFO on the second's.
+                                const double bar = self->edit.beatsPerBar();
+                                auto& ride = *self->edit.tracks[0];
+                                auto& wobble = *self->edit.tracks[1];
+                                const auto rideWas = ride.automation, wobbleWas = wobble.automation;
+                                const bool rideShown = ride.showAutomation, wobbleShown = wobble.showAutomation;
+                                AutoLane a, b;
+                                a.target = b.target = AutoTarget::volume();
+                                a.height = b.height = 76.0f;
+                                a.points = { { 0.0, -24.0f, AutoShape::curve, 0.4f }, { 2.0 * bar, -3.0f, AutoShape::linear, 0.0f },
+                                             { 4.0 * bar, -3.0f, AutoShape::linear, 0.0f }, { 4.5 * bar, -12.0f, AutoShape::linear, 0.0f },
+                                             { 6.0 * bar, 0.0f, AutoShape::linear, 0.0f } };
+                                b.points = { { 0.0, -6.0f, AutoShape::linear, 0.0f }, { 2.0 * bar, -18.0f, AutoShape::linear, 0.0f },
+                                             { 5.0 * bar, -4.0f, AutoShape::linear, 0.0f } };
+                                LfoRegion lfo;
+                                lfo.start = 2.0 * bar;
+                                lfo.end = 5.0 * bar;
+                                lfo.shape = LfoShape::triangle;
+                                lfo.rate = "1/4";
+                                lfo.depth = 0.35f;
+                                b.lfos = { lfo };
+                                ride.automation = { a };
+                                wobble.automation = { b };
+                                ride.showAutomation = wobble.showAutomation = true;
+                                self->arrangement.refresh();
+                                if (saveShot (self->arrangement, run->outDir.getChildFile ("daw-automation.jpg"),
+                                              { 0, 0, jmin (self->arrangement.getWidth(), 900), jmin (self->arrangement.getHeight(), 410) }))
+                                    run->written.add ("daw-automation.jpg");
+                                ride.automation = rideWas;
+                                wobble.automation = wobbleWas;
+                                ride.showAutomation = rideShown;
+                                wobble.showAutomation = wobbleShown;
+                                self->arrangement.refresh();
+                            }
                             {
                                 // A range of bars across two tracks (docs/arranging.md, "Selecting a range").
                                 Edit::TimeRange r;

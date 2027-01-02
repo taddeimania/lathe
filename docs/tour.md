@@ -38,6 +38,10 @@ Each track has a header on the left and a lane of clips on the right. In the hea
 
 Clips are the coloured blocks in the lanes: audio clips show their waveform, MIDI clips their notes. Click empty lane space to put the **start marker** there (where Play starts and Paste goes). **+ Audio** and **+ MIDI** under the tracks add a track. [Arranging](arranging.md) has the rest.
 
+**A** in a track's header shows its [automation](automation.md): lines you draw for its volume, pan, sends or a plug-in's knob to follow.
+
+The **Tempo** lane under the bar numbers is for [tempo changes](automation.md#the-tempo-lane), and **View > Tempo Lane** shows or hides it.
+
 The **Key** strip under the bar numbers shows the song's key, bar by bar. Click it to set the key; **View > Play Along** then shows those notes on your instrument. See [Play Along](play-along.md).
 
 Speech bubbles on a lane are comments about that moment in the song. Click one to open the conversation.
@@ -46,7 +50,13 @@ Speech bubbles on a lane are comments about that moment in the song. Click one t
 
 ![The Launch view: a column of clips per track, with scenes on the right.](https://getlathe.app/img/docs/docs-launch.jpg)
 
-**Tab** (or **Launch** in the transport) shows a grid of clips to start with a click, in time with the song. See [The Launch view](launch.md).
+**Tab** (or **Launch** in the transport) shows a grid of clips to start with a click, in time with the song. See [The Launch view](launch.md). You can play it from a pad controller too: see [Control surfaces](controllers.md).
+
+## The Looper
+
+![The Looper: what you play on the left, five rings with their layers, and a strip along the bottom that shows when the loops meet.](https://getlathe.app/img/docs/docs-looper.jpg)
+
+**Looper** in the transport shows a ring for each loop. Tap one to record, tap again to close the loop, and play over it to add layers. See [The Looper](looper.md).
 
 ## The device panel
 
@@ -65,6 +75,10 @@ Below the song, the selected track's plug-ins and its channel EQ, in signal orde
 ![The piano roll, open on a MIDI clip of the lead line.](https://getlathe.app/img/daw/daw-pianoroll.jpg)
 
 Double-click a MIDI clip (or right-click it and choose **Edit notes...**) to open its notes in the piano roll. See [MIDI and the piano roll](midi.md).
+
+For drums, the menu at the top right of the notes switches to the [Drum Sequencer](midi.md#the-drum-sequencer): a row for each drum, and steps to click on.
+
+![The Drum Sequencer: a row for each drum, its hits on a grid of steps, and their velocities along the bottom.](https://getlathe.app/img/docs/docs-drum-sequencer.jpg)
 
 ## The status bar
 

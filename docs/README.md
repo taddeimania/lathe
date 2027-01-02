@@ -15,16 +15,16 @@ Everything Lathe does, one task at a time: setting it up, recording, arranging, 
 
 | Page | What's in it |
 |---|---|
-| [Arranging](arranging.md) | Tracks and clips: selecting, moving, copying, splitting and joining, the loop, track groups |
+| [Arranging](arranging.md) | Tracks and clips: selecting, moving, copying, splitting and joining, ranges of bars, the loop, track groups |
 | [The Launch view](launch.md) | A grid of clips to launch in time: scenes, recording loops, and what plays next |
 | [The Looper](looper.md) | Loops you play and build up in layers, each its own length, with keys, pedals or pads |
-| [Control surfaces](controllers.md) | Playing the Launch view with an APC mini mk2, APC Key 25 mk2 or Launchpad Pro MK3: pads, the session box, faders, controller maps |
+| [Control surfaces](controllers.md) | Playing the Launch view and the Looper with an APC mini mk2, APC Key 25 mk2 or Launchpad Pro MK3: pads, the session box, faders, controller maps |
 | [Recording](recording.md) | Arming, count-in, latency, recording one track into another, recording a note generator |
 | [Tempo and pitch](tempo-and-pitch.md) | An audio clip's own tempo and key: stretch it to the song's tempo, shift it to the song's key, for mashups |
-| [MIDI and the piano roll](midi.md) | Writing and editing notes in the piano roll and the Drum Sequencer, importing and exporting MIDI files |
-| [Instruments and effects](devices.md) | Lathe's own synths, drums and effects, your VST3 plug-ins, and the plug-in browser |
+| [MIDI and the piano roll](midi.md) | Writing and editing notes in the piano roll and the Drum Sequencer, turning audio into notes, importing and exporting MIDI files |
+| [Instruments and effects](devices.md) | Lathe's own synths, drums, samplers and effects, your VST3 plug-ins, and the plug-in browser |
 | [Mixing](mixing.md) | The mixer, routing, sends and returns, group buses, monitor mixes and the channel EQ |
-| [Automation](automation.md) | Fades and rides: lanes that move volume, pan, mute and sends over the song |
+| [Automation](automation.md) | Fades and rides: lanes that move volume, pan, mute, sends and plug-in knobs over the song, LFOs on them, and tempo changes |
 | [Compare and Undo History](compare-and-undo.md) | Hearing what a change did, and going back to any step |
 | [Play Along](play-along.md) | The key lane, and seeing the song's notes on guitar, bass, ukulele and keyboard as it plays |
 | [Exporting](exporting.md) | Mixes and stems in WAV, AIFF, FLAC, MP3 or Ogg |
@@ -43,7 +43,7 @@ Everything Lathe does, one task at a time: setting it up, recording, arranging, 
 |---|---|
 | [Keys and mouse](keys.md) | Every shortcut in one table |
 | [Performance](performance.md) | Processing cores, buffer size, the CPU meter and the benchmark |
-| [Project files](project-files.md) | What's in a project folder, saving, autosave and recovery |
+| [Project files](project-files.md) | What's in a project folder, saving, autosave and recovery, missing files |
 | [Updating Lathe](updating.md) | Lathe Patcher and the automatic update check |
 
 ## Getting help

@@ -4,6 +4,8 @@ Automation moves a control over the song: a fade-out at the end, a vocal ride, a
 
 Every track, return and group bus, and the master, can have lanes for its **volume**, **pan** and **mute** (the master has no mute lane). Audio and MIDI tracks also have a lane for each **send**. And any of them can have a lane for a knob on one of its **plug-ins**: Lathe's own devices and VST3s, including plug-ins that run separately (since 0.17.1).
 
+![Two volume lanes: a fade-in and a dip on the Drums, and on the Bass a slow rise with an LFO riding on it.](https://getlathe.app/img/daw/daw-automation.jpg)
+
 ## Show a track's lanes
 
 - Click **A** in the track's header. A track without lanes opens on an empty **Volume** lane.
@@ -70,6 +72,8 @@ A plug-in lane runs from the knob's lowest setting at the bottom to its highest 
 ## The tempo lane
 
 The song's tempo can change over time, in steps or gradually (since 0.30.0). There's one Tempo lane for the whole song; tracks don't have their own. It sits under the bar numbers and stays there while the tracks scroll. **View > Tempo Lane** shows or hides it. A song that has tempo changes shows it already.
+
+![The Tempo lane: 96 BPM for four bars, then 104.](https://getlathe.app/img/daw/daw-tempo-lane.jpg)
 
 - **Click where the tempo should change.** The song plays at the new tempo from there on, and as before up to there. Points land on the grid and on whole BPM; hold Cmd/Ctrl for anywhere, and tenths.
 - **For a gradual change,** right-click between two points and choose **Straight** or **Curve** instead of **Step**. Alt-drag between them bends it.
